@@ -20,6 +20,17 @@ export const salonSubscriptionRepository = {
         return rows[0] ?? null;
     },
 
+    // The saved countries that decide a salon's billing currency: its owner's account and the salon itself.
+    async billingCountries(salonId: string): Promise<{ user_country: string | null; salon_country: string | null }> {
+        const { rows } = await pool.query(
+            `SELECT u.country AS user_country, sa.country AS salon_country
+             FROM salons sa LEFT JOIN users u ON u.id = sa.owner_id
+             WHERE sa.id = $1`,
+            [salonId]
+        );
+        return rows[0] ?? { user_country: null, salon_country: null };
+    },
+
     // Who to tell when a plan is given to the salon: its owner.
     async ownerContact(salonId: string): Promise<{ email: string | null; salon_name: string } | null> {
         const { rows } = await pool.query(

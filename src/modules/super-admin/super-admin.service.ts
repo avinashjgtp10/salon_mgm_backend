@@ -1,3 +1,4 @@
+import { accountCountry } from "./account-country";
 import { superAdminRepository } from "./super-admin.repository";
 import { getSuperAdminOverview } from "./super-admin.overview";
 import { getAllTimeRevenueBySalon } from "../salon-dashboard/salon-revenue";
@@ -244,7 +245,7 @@ export const superAdminService = {
 
   // ── USERS ─────────────────────────────────────────────────────────────────────
 
-  async createUser(data: { first_name: string; last_name?: string; email: string; password: string; phone?: string; role: string; business_name?: string; address?: string; is_dummy?: boolean }, createdByUserId?: string) {
+  async createUser(data: { first_name: string; last_name?: string; email: string; password: string; phone?: string; role: string; business_name?: string; address?: string; is_dummy?: boolean; country?: string; country_code?: string }, createdByUserId?: string) {
     const allowed = ["salon_owner", "admin", "staff", "client", "branch_owner"];
     if (!allowed.includes(data.role)) throw new AppError(400, "Invalid role", "VALIDATION_ERROR");
     if (!data.email?.trim()) throw new AppError(400, "Email is required", "VALIDATION_ERROR");
@@ -252,9 +253,13 @@ export const superAdminService = {
     if (/\s/.test(data.password)) throw new AppError(400, "Password cannot contain spaces", "VALIDATION_ERROR");
     if (!data.first_name?.trim()) throw new AppError(400, "First name is required", "VALIDATION_ERROR");
     if (data.role === "salon_owner" && !data.business_name?.trim()) throw new AppError(400, "Business name is required for Salon Owner", "VALIDATION_ERROR");
+    // The account's country decides what it is billed in, exactly as for a self-registered account.
+    const { country, countryCode } = accountCountry(data.country, data.country_code);
 
     const password_hash = await bcrypt.hash(data.password, 10);
-    const user = await superAdminRepository.createUser({
+    const { salon, ...user } = await superAdminRepository.createUser({
+      country,
+      country_code: countryCode,
       first_name: data.first_name.trim(),
       last_name: data.last_name?.trim(),
       email: data.email,
@@ -266,6 +271,18 @@ export const superAdminService = {
       is_dummy: data.is_dummy === true,
       createdByUserId: createdByUserId?.trim() || undefined,
     });
+
+    // The same starting settings registration gives a salon from this country (time zone and currency, UAE VAT).
+    // Best effort: the account exists already, and these can be changed in the salon's Settings.
+    if (salon) {
+      try {
+        // Loaded here, not at the top, to keep the super-admin and salons modules from importing each other in a loop.
+        const { applyRegionalDefaults } = require("../salons/salons.service") as typeof import("../salons/salons.service");
+        await applyRegionalDefaults(salon, {});
+      } catch (err: any) {
+        logger.error("[superAdmin.createUser] country defaults failed", { salonId: salon.id, error: err?.message });
+      }
+    }
 
     // Send credentials email (fire-and-forget — don't fail account creation if mail fails)
     emailService.sendAccountCreatedEmail({

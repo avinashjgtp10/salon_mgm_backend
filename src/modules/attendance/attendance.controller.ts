@@ -5,7 +5,8 @@ import { attendanceRepository } from "./attendance.repository";
 import { Request, Response, NextFunction } from "express";
 import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
-import { attendanceService } from "./attendance.service";
+import { attendanceService, emitAttendanceUpdated } from "./attendance.service";
+import { attendanceUndoService } from "./attendance.undo";
 import { isMobileStaffRequest } from "../notifications/staffNotificationScope";
 import { staffAttendanceState, staffSelfCheckIn, staffSelfCheckOut } from "./staffAttendance.service";
 import {
@@ -66,7 +67,7 @@ export const attendanceController = {
                 const record = (await staffSelfCheckIn(req.user!.userId, salonId)).record;
                 return sendSuccess(res, 200, record, "Checked in successfully");
             }
-            const record = await attendanceService.checkIn(salonId, req.body as CheckInBody);
+            const record = await attendanceService.checkIn(salonId, req.body as CheckInBody, req.user?.userId);
             // Today's check-in is saved. Any earlier day still missing its check-out is reported alongside (oldest first) so the
             // screen can now ask for it; it never blocks today's check-in.
             // This lookup is secondary: today's check-in is already committed, so a failure here must not turn the request into a
@@ -95,7 +96,7 @@ export const attendanceController = {
             if (!isMobileStaffRequest(req)) await assertStaffScope(req, req.body.staff_id);
             const record = isMobileStaffRequest(req)
                 ? (await staffSelfCheckOut(req.user!.userId, salonId)).record
-                : await attendanceService.checkOut(salonId, req.body as CheckOutBody);
+                : await attendanceService.checkOut(salonId, req.body as CheckOutBody, req.user?.userId);
             return sendSuccess(res, 200, record, "Checked out successfully");
         } catch (err) { return next(err); }
     },
@@ -144,8 +145,32 @@ export const attendanceController = {
             if (breakAction !== undefined && breakAction !== "end" && breakAction !== "discard") throw new AppError(400, "break_action must be \"end\" or \"discard\"", "VALIDATION_ERROR");
             if (breakAction === "end" && !String(req.body?.break_end || "").trim()) throw new AppError(400, "break_end is required to end the break", "VALIDATION_ERROR");
             const record = await attendanceService.completeMissedCheckOut(salonId, id, checkOut, typeof req.body?.note === "string" ? req.body.note : undefined,
-                { action: breakAction, breakEnd: breakAction === "end" ? String(req.body.break_end).trim() : undefined });
+                { action: breakAction, breakEnd: breakAction === "end" ? String(req.body.break_end).trim() : undefined }, req.user?.userId);
             return sendSuccess(res, 200, record, "Previous check-out completed");
+        } catch (err) { return next(err); }
+    },
+
+    // ── Activity log and Undo ─────────────────────────────────────────────────
+
+    async listActions(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const salonId = req.user?.salonId;
+            if (!salonId) throw new AppError(403, "Salon context required", "NO_SALON_CONTEXT");
+            if (isMobileStaffRequest(req)) throw new AppError(403, "Use the web app to see the attendance activity log", "FORBIDDEN");
+            const date = String(req.query.date || "").trim();
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new AppError(400, "date must be YYYY-MM-DD", "VALIDATION_ERROR");
+            return sendSuccess(res, 200, await attendanceUndoService.listDay(salonId, date), "Attendance activity fetched");
+        } catch (err) { return next(err); }
+    },
+
+    async undoAction(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const salonId = req.user?.salonId;
+            if (!salonId || !req.user?.userId) throw new AppError(403, "Salon context required", "NO_SALON_CONTEXT");
+            if (isMobileStaffRequest(req)) throw new AppError(403, "Only the web app can undo a punch", "FORBIDDEN");
+            const result = await attendanceUndoService.undo(salonId, String(req.params.actionId || ""), req.user.userId);
+            emitAttendanceUpdated(salonId);
+            return sendSuccess(res, 200, result, result.action === "check_in" ? "Check-in undone" : "Check-out undone");
         } catch (err) { return next(err); }
     },
 
@@ -163,7 +188,7 @@ export const attendanceController = {
                 throw new AppError(400, "source must be biometric, qr, or gps", "VALIDATION_ERROR");
             await assertStaffScope(req, body.staff_id);
             if (isMobileStaffRequest(req)) throw new AppError(403, "Use self attendance to punch", "FORBIDDEN");
-            const record = await attendanceService.push(salonId, body);
+            const record = await attendanceService.push(salonId, body, req.user?.userId);
             return sendSuccess(res, 200, record, "Attendance recorded");
         } catch (err) { return next(err); }
     },

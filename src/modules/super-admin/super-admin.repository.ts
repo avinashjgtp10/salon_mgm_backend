@@ -554,14 +554,17 @@ export const superAdminRepository = {
     address?: string;
     is_dummy?: boolean;
     createdByUserId?: string;
+    /** ISO country code ("AE") and dial code ("+971"), saved as registration saves them. */
+    country?: string | null;
+    country_code?: string | null;
   }) {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
 
       const { rows: userRows } = await client.query(`
-        INSERT INTO users (first_name, last_name, email, password_hash, phone, role, is_active, is_onboarding_complete)
-        VALUES ($1, $2, $3, $4, $5, $6, true, false)
+        INSERT INTO users (first_name, last_name, email, password_hash, phone, role, country, country_code, is_active, is_onboarding_complete)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, false)
         RETURNING id, first_name, last_name, email, phone, role, is_active, created_at
       `, [
         data.first_name,
@@ -570,20 +573,24 @@ export const superAdminRepository = {
         data.password_hash,
         data.phone ?? null,
         data.role,
+        data.country ?? null,
+        data.country_code ?? null,
       ]);
       const user = userRows[0];
+      let salon: any = null;
 
       if (data.business_name?.trim() && data.role === "salon_owner") {
         const slug = data.business_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") + "-" + Date.now();
-        await client.query(`
-          INSERT INTO salons (owner_id, business_name, slug, address, is_active, onboarding_completed, is_dummy)
-          VALUES ($1, $2, $3, $4, true, false, $5)
-          RETURNING id
-        `, [user.id, data.business_name.trim(), slug, data.address?.trim() ?? null, data.is_dummy === true]);
+        const { rows: salonRows } = await client.query(`
+          INSERT INTO salons (owner_id, business_name, slug, address, country, is_active, onboarding_completed, is_dummy)
+          VALUES ($1, $2, $3, $4, $5, true, false, $6)
+          RETURNING *
+        `, [user.id, data.business_name.trim(), slug, data.address?.trim() ?? null, data.country ?? null, data.is_dummy === true]);
+        salon = salonRows[0] ?? null;
       }
 
       await client.query("COMMIT");
-      return user;
+      return { ...user, salon };
     } catch (err) {
       await client.query("ROLLBACK");
       throw err;
