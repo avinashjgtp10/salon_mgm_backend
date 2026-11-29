@@ -239,9 +239,9 @@ export const superAdminController = {
 
   async createUser(req: Request & { user?: { userId: string } }, res: Response, next: NextFunction) {
     try {
-      const { first_name, last_name, email, password, phone, role, business_name, address, is_dummy } = req.body;
+      const { first_name, last_name, email, password, phone, role, business_name, address, is_dummy, country, country_code } = req.body;
       const createdByUserId = req.user?.userId ?? "";
-      const data = await superAdminService.createUser({ first_name, last_name, email, password, phone, role, business_name, address, is_dummy: is_dummy === true }, createdByUserId);
+      const data = await superAdminService.createUser({ first_name, last_name, email, password, phone, role, business_name, address, is_dummy: is_dummy === true, country, country_code }, createdByUserId);
       return res.status(201).json({ success: true, data });
     } catch (err) { return next(err); }
   },

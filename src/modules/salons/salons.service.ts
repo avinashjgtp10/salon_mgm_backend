@@ -98,7 +98,7 @@ function normalizeAdditionalPhones(input: unknown, primary: string | null | unde
 // A salon signing up from a country we support (e.g. UAE) starts with that country's
 // timezone and currency instead of the India defaults — unless the body already chose its own.
 // India (and any unlisted country) is left exactly as before.
-async function applyRegionalDefaults(salon: Salon, body: { timezone?: unknown; currency?: unknown }) {
+export async function applyRegionalDefaults(salon: Salon, body: { timezone?: unknown; currency?: unknown }) {
     const regional = regionalDefaultsForCountry(salon.country);
     if (regional && !body.timezone && !body.currency) {
         await salonsRepository.update(salon.id, regional).catch((err) =>

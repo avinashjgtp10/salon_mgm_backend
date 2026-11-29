@@ -4,6 +4,9 @@ import { tierOfPlan } from "../subscription-billing/plan-tier";
 import { emailService } from "../utils/email.service";
 import { subscriptionInvoicesService } from "../subscription-invoices/subscription-invoices.service";
 import logger from "../../config/logger";
+import { PLATFORM_BILLING_CURRENCY } from "../../config/currency";
+import { currencyForCountry } from "../subscription-pricing/country-currency";
+import { loadBasePlans, subscriptionPricingService } from "../subscription-pricing/pricing.service";
 import { cancelPendingReplacements, stopRecurring } from "../billing-issues/billing-issues";
 // salons.service reaches this file through subscription-checkout.service; each only uses the other inside functions, so the cycle is safe.
 import { salonsService } from "../salons/salons.service";
@@ -88,21 +91,41 @@ export const salonSubscriptionService = {
         return { ends_at: result.updated.current_period_end, previous_end: result.previous_end };
     },
 
-    // "Give plan": issue a numbered invoice for the plan at its listed price (+GST), recorded as admin-granted; creating it emails the
-    // owner the invoice PDF. A free plan (no price) can't be invoiced, so the owner gets the plain confirmation instead.
-    async billAndEmailGrant(salonId: string, plan: { name: string; price: unknown; billing_cycle: string | null }, start: Date, end: Date) {
-        const subtotal = Number(plan.price);
-        if (Number.isFinite(subtotal) && subtotal > 0) {
+    // What a granted plan is invoiced at, by the owner's billing country. India, and a custom plan that has no country price, keep the
+    // listed INR price. Any other country gets the price its Billing page shows (Super Admin's country price, else the converted one),
+    // in its own currency. null = that price can't be worked out right now, so no invoice must be issued.
+    async grantPrice(salonId: string, plan: { id: string; price: unknown }): Promise<{ subtotal: number; currency: string } | null> {
+        const listed = { subtotal: Number(plan.price), currency: PLATFORM_BILLING_CURRENCY };
+        const saved = await repo.billingCountries(salonId);
+        // The same order checkout uses: the owner's country, else the salon's, else India.
+        const billing = currencyForCountry(saved.user_country) ?? currencyForCountry(saved.salon_country);
+        if (!billing || billing.country === "IN") return listed;
+        const base = (await loadBasePlans()).find((p) => p.id === plan.id);
+        if (!base) return listed;
+        const { quote } = await subscriptionPricingService.quote(base.tier, base.cycle, billing.country);
+        // With no country price and no exchange rate the quote falls back to rupees, which would be the wrong bill for this owner.
+        if (quote.display.currency !== billing.currency) return null;
+        return { subtotal: quote.display.subtotal, currency: quote.display.currency };
+    },
+
+    // "Give plan": issue a numbered invoice for the plan (INR + GST in India, the country's own price elsewhere), recorded as
+    // admin-granted; creating it emails the owner the invoice PDF. A free plan (no price) can't be invoiced, and neither can one whose
+    // country price is unavailable, so then the owner gets the plain confirmation instead.
+    async billAndEmailGrant(salonId: string, plan: { id: string; name: string; price: unknown; billing_cycle: string | null }, start: Date, end: Date) {
+        const listPrice = Number(plan.price);
+        if (Number.isFinite(listPrice) && listPrice > 0) {
             try {
+                const price = await this.grantPrice(salonId, plan);
+                if (!price) throw new Error("The price in the owner's currency is unavailable");
                 await subscriptionInvoicesService.createManual({
                     salon_id: salonId,
                     plan_name: plan.name,
                     billing_cycle: plan.billing_cycle,
-                    subtotal,
+                    subtotal: price.subtotal,
                     period_start: start.toISOString().slice(0, 10),
                     period_end: end.toISOString().slice(0, 10),
                     payment_mode: "Admin Granted",
-                }, null);
+                }, null, price.currency);
                 return;
             } catch (err: any) {
                 logger.error("Invoice for granted plan failed", { salonId, error: err?.message });
