@@ -97,6 +97,16 @@ export const marketplaceProfileRepo = {
     return rows[0] || null;
   },
 
+  // The salon's own booking link. Same contract as upsertTheme.
+  async upsertBookingUrl(salonId: string, url: string | null): Promise<MarketplaceProfile | null> {
+    const { rows } = await pool.query(
+      `UPDATE marketplace_profiles SET custom_booking_url = $1, updated_at = NOW()
+       WHERE salon_id = $2 RETURNING *`,
+      [url, salonId]
+    );
+    return rows[0] || null;
+  },
+
   async upsertBookingPolicy(salonId: string, data: UpsertBookingPolicyBody): Promise<MarketplaceProfile | null> {
     const BASE_SET = `
            max_advance_days          = COALESCE($1, max_advance_days),

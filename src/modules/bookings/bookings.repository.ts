@@ -380,7 +380,7 @@ export const bookingsRepository = {
     async findAppointmentsForDate(salonId: string, dateStr: string) {
         const tz = await getSalonTimezone(salonId);
         const { rows } = await pool.query(
-            `SELECT staff_id,
+            `SELECT id, staff_id,
                     (EXTRACT(HOUR   FROM (scheduled_at AT TIME ZONE $3)) * 60 +
                      EXTRACT(MINUTE FROM (scheduled_at AT TIME ZONE $3)))::int AS start_minute,
                     duration_minutes
@@ -546,8 +546,9 @@ export const bookingsRepository = {
         durationMinutes: number;
         notes?: string | null;
         services: unknown[];
-    }) {
-        const { rows } = await pool.query(
+    }, client?: import("pg").PoolClient) {
+        // Online booking passes its locking transaction, so the new appointment is committed as the lock is released.
+        const { rows } = await (client ?? pool).query(
             `WITH n AS (
               INSERT INTO salon_booking_counters (salon_id, last_number) VALUES ($1, 1)
               ON CONFLICT (salon_id) DO UPDATE SET last_number = salon_booking_counters.last_number + 1

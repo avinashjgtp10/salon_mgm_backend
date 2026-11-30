@@ -29,7 +29,8 @@ export const REPORT_PERMISSIONS: Record<ReportKey, string> = {
     rebooking_rate: "view_report_rebooking_rate",
     daily_sheet: "view_report_daily_sheet",
 };
-export const isReportKey = (v: unknown): v is ReportKey => typeof v === "string" && v in REPORT_PERMISSIONS;
+// hasOwnProperty, not `in`: inherited names such as "toString" are not report keys.
+export const isReportKey = (v: unknown): v is ReportKey => typeof v === "string" && Object.prototype.hasOwnProperty.call(REPORT_PERMISSIONS, v);
 
 export type GenericInsight = {
     subtitle: string;
@@ -295,7 +296,7 @@ async function prepPendingPayment(c: Ctx, f: any): Promise<Prepared> {
     for (const r of rows) {
         const name = (r.customer_name ?? "").trim() || "Unknown client";
         // One person can have more than one client record; the phone number is the best way to tell it is the same person.
-        const phone = String(r.contact ?? "").replace(/D/g, "").slice(-10);
+        const phone = String(r.contact ?? "").replace(/\D/g, "").slice(-10);
         const key = phone.length >= 8 ? `tel:${phone}` : (r.client_id ?? `${name}|${r.contact ?? ""}`);
         const cur = byClient.get(key) ?? { name, due: 0, bills: 0 };
         byClient.set(key, { name, due: cur.due + num(r.due_amount), bills: cur.bills + 1 });

@@ -4,6 +4,7 @@ import { salonsService } from "../salons/salons.service";
 import { servicesRepository } from "../services/services.repository";
 import { staffRepository } from "../staff/staff.repository";
 import { linkBuilderRepository } from "./link-builder.repository";
+import { findCustomBookingUrl, withBookingParams } from "./custom-booking-url";
 import { GenerateLinkBody, GenerateLinkResult, SaveLinkBody } from "./link-builder.types";
 
 const bookingBaseUrl = () =>
@@ -33,7 +34,10 @@ export const linkBuilderService = {
         }
 
         const qs = query.toString();
-        const bookingUrl = `${bookingBaseUrl()}/book/${ensured.slug}${qs ? `?${qs}` : ""}`;
+        const custom = await findCustomBookingUrl(salonId);
+        const bookingUrl = custom
+            ? withBookingParams(custom, Object.fromEntries(query))
+            : `${bookingBaseUrl()}/book/${ensured.slug}${qs ? `?${qs}` : ""}`;
 
         return { bookingUrl, slug: ensured.slug as string };
     },

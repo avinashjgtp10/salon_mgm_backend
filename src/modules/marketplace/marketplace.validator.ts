@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { AppError } from "../../middleware/error.middleware";
+import { normalizeCustomBookingUrl } from "../link-builder/custom-booking-url";
 
 // ─── Limits ───────────────────────────────────────────────────────────────────
 
@@ -176,6 +177,15 @@ export const validateUpsertHeadline = (req: Request, _res: Response, next: NextF
     if ((headline && /[<>]/.test(headline)) || (sub && /[<>]/.test(sub)))
       throw new AppError(400, "Heading and subtitle can't contain < or >", "VALIDATION_ERROR");
     req.body = { booking_headline: headline, booking_subheadline: sub };
+    return next();
+  } catch (err) { return next(err); }
+};
+
+// ─── Own booking link ─────────────────────────────────────────────────────────
+
+export const validateUpsertBookingUrl = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    req.body = { custom_booking_url: normalizeCustomBookingUrl(req.body?.custom_booking_url) };
     return next();
   } catch (err) { return next(err); }
 };

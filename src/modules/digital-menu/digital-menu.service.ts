@@ -3,6 +3,7 @@ import { salonsRepository } from "../salons/salons.repository";
 import { salonsService } from "../salons/salons.service";
 import { bookingsRepository } from "../bookings/bookings.repository";
 import { digitalMenuRepository } from "./digital-menu.repository";
+import { findCustomBookingUrl } from "../link-builder/custom-booking-url";
 import {
   DigitalMenuWithCounts,
   PublicMenuResponse,
@@ -95,6 +96,7 @@ export const digitalMenuService = {
         currency: null,
         categories: [],
         booking_slug: null,
+        custom_booking_url: null,
       };
     }
 
@@ -140,6 +142,8 @@ export const digitalMenuService = {
       currency: salon.currency,
       categories: Array.from(byCategory.values()),
       booking_slug: bookingSlug,
+      // Only when the booking page itself can open: the salon's own page just shows it.
+      custom_booking_url: bookingSlug ? await findCustomBookingUrl(menu.salon_id) : null,
     };
   },
 };

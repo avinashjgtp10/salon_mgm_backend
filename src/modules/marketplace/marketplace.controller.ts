@@ -7,6 +7,7 @@ import {
     UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
     UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
     UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
+    UpsertBookingUrlBody,
 } from "./marketplace.types";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
@@ -56,6 +57,14 @@ export const marketplaceController = {
         try {
             const data = await marketplaceService.upsertHeadline(getSalonId(req), req.body as UpsertHeadlineBody);
             return sendSuccess(res, 200, data, "Booking page heading saved");
+        } catch (err) { return next(err); }
+    },
+
+    // ── Own booking link ─────────────────────────────────────────────────────────
+    async upsertBookingUrl(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const data = await marketplaceService.upsertBookingUrl(getSalonId(req), req.body as UpsertBookingUrlBody);
+            return sendSuccess(res, 200, data, "Booking link saved");
         } catch (err) { return next(err); }
     },
 

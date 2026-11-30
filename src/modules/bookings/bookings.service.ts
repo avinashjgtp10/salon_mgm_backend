@@ -1,3 +1,4 @@
+import { findCustomBookingUrl, withBookingParams } from "../link-builder/custom-booking-url";
 import crypto from "crypto";
 import { AppError } from "../../middleware/error.middleware";
 import { isModuleLocked } from "../../middleware/moduleLock.middleware";
@@ -190,6 +191,43 @@ const overlapsBreak = (breaks: BreakRange[], start: number, end: number): boolea
 // line only, resolved independently of every other line's pick.
 type ServiceStaffLine = { serviceId: string; durationMinutes: number; staffId?: string | null };
 
+// ── Changing an existing booking (customer link and WhatsApp chat) ────────────
+type ChangeableAppointment = {
+    id: string; salon_id: string; status: string; staff_id?: string | null; scheduled_at: string | Date;
+    duration_minutes?: number | null; services?: any; package_items?: any; source?: string | null;
+};
+
+// The stylists who must be free at the new time. Throws when the appointment can't safely be moved by changing its
+// start time alone — those stay with the salon.
+export function staffToMove(appointment: ChangeableAppointment): string[] {
+    const refuse = () => new AppError(409, "This booking can't be rescheduled online. Please contact the salon.", "NOT_RESCHEDULABLE");
+    if (appointment.status !== "booked") throw refuse();
+    const lines: any[] = Array.isArray(appointment.services) ? appointment.services : [];
+    if ((appointment.package_items?.length ?? 0) > 0 || lines.some((l) => l?.is_package_service || l?.client_package_id)) throw refuse();
+    // A row with its own start time would stay behind on the calendar.
+    if (lines.some((l) => l?.time || l?.start_time)) throw refuse();
+    // Several services start together only in an online booking; on the salon's calendar they may follow one another.
+    if (lines.length > 1 && appointment.source !== "online_booking") throw refuse();
+    const staff = Array.from(new Set([appointment.staff_id, ...lines.map((l) => l?.staff_id)].filter(Boolean).map(String)));
+    if (staff.length === 0) throw refuse();
+    return staff;
+}
+
+// The salon's notice period, measured against the appointment as it stands now.
+export function assertWithinNotice(appointment: ChangeableAppointment, noticeHoursSetting: unknown, verb: "cancel" | "reschedule"): void {
+    const noticeHours = Math.max(0, Number(noticeHoursSetting) || 0);
+    if (noticeHours <= 0) return;
+    if (Date.now() > new Date(appointment.scheduled_at).getTime() - noticeHours * 60 * 60 * 1000) {
+        throw new AppError(
+            409,
+            `This salon asks for at least ${noticeHours} hour${noticeHours === 1 ? "" : "s"} notice to ${verb} online. Please contact the salon directly.`,
+            verb === "cancel" ? "CANCELLATION_TOO_LATE" : "RESCHEDULE_TOO_LATE"
+        );
+    }
+}
+
+const durationOf = (appointment: ChangeableAppointment) => Math.max(15, Number(appointment.duration_minutes) || 30);
+
 // Shared by computeAvailableSlots (what the UI is offered) and createBooking's
 // server-side re-check (what a submitted time is validated against) — both
 // must agree on what "working that day" means, per staff, per date.
@@ -288,7 +326,7 @@ async function getStaffWindowsForDate(
 // ranges. Pulled out so a multi-service, multi-staff booking checks against
 // the exact same window/overlap rules a single-staff booking always has,
 // rather than a second, easily-drifting copy of the same logic.
-async function loadDayAvailabilityContext(salonId: string, dateStr: string, staffIds: string[]) {
+async function loadDayAvailabilityContext(salonId: string, dateStr: string, staffIds: string[], excludeAppointmentId?: string) {
     const [appointments, blockedTimes, policy] = await Promise.all([
         bookingsRepository.findAppointmentsForDate(salonId, dateStr),
         blockedTimesRepository.list({ salon_id: salonId, date: dateStr }),
@@ -310,6 +348,8 @@ async function loadDayAvailabilityContext(salonId: string, dateStr: string, staf
         busyByStaff.get(id)!.push({ start, end });
     };
     for (const appt of appointments) {
+        // The appointment being moved doesn't block its own new time.
+        if (excludeAppointmentId && appt.id === excludeAppointmentId) continue;
         const start = Number(appt.start_minute);
         if (!Number.isFinite(start)) continue;
         addBusy(appt.staff_id, start, start + (Number(appt.duration_minutes) || 30));
@@ -336,6 +376,7 @@ async function computeAvailableSlots(params: {
     // When no specific stylist is chosen, only staff who can perform these
     // services count towards "is anyone free" (BUG-OB-014).
     serviceIds?: string[] | null;
+    excludeAppointmentId?: string;
 }): Promise<string[]> {
     const { salonId, dateStr, staffId, durationMinutes } = params;
 
@@ -346,7 +387,7 @@ async function computeAvailableSlots(params: {
     const staffIds = staffList.map((s) => s.id);
 
     const { window, windowByStaff, stepMin, isStaffFreeAt } =
-        await loadDayAvailabilityContext(salonId, dateStr, staffIds);
+        await loadDayAvailabilityContext(salonId, dateStr, staffIds, params.excludeAppointmentId);
     // Outside the salon's booking window (past, same-day off, or beyond the
     // maximum advance) — offer nothing rather than a list nobody can submit.
     if (!window.bookable) return [];
@@ -584,7 +625,11 @@ export const bookingsService = {
         return { slots };
     },
 
-    async createBooking(body: PublicBookingRequest) {
+    /**
+     * `options` is for callers inside the app only; it is never read from the public request. `clientDialCode` ("+91")
+     * is saved on a client created here, when the caller knows it for certain, as from a WhatsApp sender number.
+     */
+    async createBooking(body: PublicBookingRequest, options: { clientDialCode?: string } = {}) {
         // findSalonById already excludes inactive/unpublished salons — reject
         // up front instead of letting an unpublished salon still take bookings
         // via a direct link (the marketplace Unpublish toggle must actually work).
@@ -680,6 +725,84 @@ export const bookingsService = {
         // there's no exclusion constraint underneath. All lines run at the
         // same start time (parallel scheduling), so every assigned staff
         // member must be distinct and simultaneously free.
+        // Runs inside the lock below, once every line has a free stylist.
+        const saveBooking = async (assignedByLine: string[], dbClient: import("pg").PoolClient) => {
+            // Every booking created here now carries a real stylist per service —
+            // "Any Stylist" no longer leaves an unassigned row for someone to
+            // notice later.
+            const assignedStaffByService = new Map(body.service_ids.map((id, i) => [id, assignedByLine[i]]));
+            // The appointment-level staff_id/is_any_staff stay meaningful for a
+            // single-staff booking (still the common case) and become a
+            // best-effort summary for a mixed one: the first assigned line, with
+            // is_any_staff true unless every line was a specific pick — the
+            // per-service `services` JSONB array below is the real source of
+            // truth either way (see bookingMapper.ts's anyServiceHasOwnStaff).
+            const assignedStaffId: string = assignedByLine[0];
+            const isAnyStaff = hasPerServiceStaff
+                ? lines.some((l) => !l.staffId)
+                : !body.staff_id;
+
+            // Find or create the client for this salon. Phone is the unique
+            // identifier here, not email: findExistingByEmailOrPhone (used
+            // elsewhere) checks email FIRST, which would silently attach this
+            // booking to an unrelated client that merely shares an email (a
+            // family/shared address) while never even looking at the phone number
+            // typed on this exact form. A phone number is entered fresh on every
+            // booking and, unlike email, may contain spaces/dashes the user typed
+            // — normalise to digits before matching or storing so "9876543210"
+            // and "987-654-3210" are recognised as the same client.
+            const phoneDigits = String(body.client_phone || "").replace(/\D/g, "");
+            let client = await clientsRepository.findActiveByPhone(phoneDigits, body.salon_id);
+
+            if (!client) {
+                const nameParts = body.client_name.trim().split(/\s+/);
+                const referralCode = await generateUniqueReferralCode(nameParts[0], body.salon_id);
+                client = await clientsRepository.create(
+                    {
+                        first_name: nameParts[0],
+                        last_name: nameParts.slice(1).join(" ") || null,
+                        email: body.client_email || null,
+                        phone_number: phoneDigits,
+                        ...(options.clientDialCode ? { phone_country_code: options.clientDialCode } : {}),
+                        // Only a client created here is stamped; an existing client matched
+                        // by phone keeps whatever source they already have.
+                        client_source: "online_booking",
+                    },
+                    body.salon_id,
+                    { code: referralCode, rewardStatus: null }
+                );
+            } else if (client.is_blocked) {
+                // The actual point of "Block" (Clients page) — a blocked client can
+                // still be booked in-person by staff (that flow doesn't go through
+                // here), just not through public online booking.
+                throw new AppError(403, "This client is blocked from booking online. Please contact the salon directly.", "CLIENT_BLOCKED");
+            }
+
+            // durationMinutes is computed once above, before the availability checks.
+            const title = services.map((s) => s!.name).join(", ");
+
+            const appointment = await bookingsRepository.createAppointment({
+                salonId: body.salon_id,
+                clientId: client.id,
+                staffId: assignedStaffId,
+                isAnyStaff,
+                serviceId: body.service_ids[0],
+                title,
+                scheduledAt: body.scheduled_at,
+                durationMinutes,
+                notes: body.notes || null,
+                services: services.map((s, i) => ({
+                    service_id: body.service_ids[i],
+                    name: s!.name,
+                    price: Number(s!.price) || 0,
+                    quantity: 1,
+                    staff_id: assignedStaffByService.get(body.service_ids[i]),
+                })),
+            }, dbClient);
+
+            return { appointment, isAnyStaff };
+        };
+
         const assignment = await bookingsRepository.withBookingLock(
             body.salon_id,
             dateStr,
@@ -732,16 +855,17 @@ export const bookingsService = {
                         assigned = staffId;
                         break;
                     }
-                    if (!assigned) return { assignedByLine: null, lastReason };
+                    if (!assigned) return { saved: null, lastReason };
                     claimed.add(assigned);
                     assignedByLine[i] = assigned;
                 }
 
-                return { assignedByLine, lastReason: null as { message: string; code: string } | null };
+                // Saved before the lock is released: the next booking for this day must see this one.
+                return { saved: await saveBooking(assignedByLine as string[], dbClient), lastReason: null as { message: string; code: string } | null };
             }
         );
 
-        if (!assignment.assignedByLine) {
+        if (!assignment.saved) {
             const reason = assignment.lastReason ?? {
                 message: "This time is no longer available. Please pick another slot.",
                 code: "SLOT_TAKEN",
@@ -749,77 +873,7 @@ export const bookingsService = {
             throw new AppError(409, reason.message, reason.code);
         }
 
-        // Every booking created here now carries a real stylist per service —
-        // "Any Stylist" no longer leaves an unassigned row for someone to
-        // notice later.
-        const assignedStaffByService = new Map(body.service_ids.map((id, i) => [id, assignment.assignedByLine![i]!]));
-        // The appointment-level staff_id/is_any_staff stay meaningful for a
-        // single-staff booking (still the common case) and become a
-        // best-effort summary for a mixed one: the first assigned line, with
-        // is_any_staff true unless every line was a specific pick — the
-        // per-service `services` JSONB array below is the real source of
-        // truth either way (see bookingMapper.ts's anyServiceHasOwnStaff).
-        const assignedStaffId: string = assignment.assignedByLine![0]!;
-        const isAnyStaff = hasPerServiceStaff
-            ? lines.some((l) => !l.staffId)
-            : !body.staff_id;
-
-        // Find or create the client for this salon. Phone is the unique
-        // identifier here, not email: findExistingByEmailOrPhone (used
-        // elsewhere) checks email FIRST, which would silently attach this
-        // booking to an unrelated client that merely shares an email (a
-        // family/shared address) while never even looking at the phone number
-        // typed on this exact form. A phone number is entered fresh on every
-        // booking and, unlike email, may contain spaces/dashes the user typed
-        // — normalise to digits before matching or storing so "9876543210"
-        // and "987-654-3210" are recognised as the same client.
-        const phoneDigits = String(body.client_phone || "").replace(/\D/g, "");
-        let client = await clientsRepository.findActiveByPhone(phoneDigits, body.salon_id);
-
-        if (!client) {
-            const nameParts = body.client_name.trim().split(/\s+/);
-            const referralCode = await generateUniqueReferralCode(nameParts[0], body.salon_id);
-            client = await clientsRepository.create(
-                {
-                    first_name: nameParts[0],
-                    last_name: nameParts.slice(1).join(" ") || null,
-                    email: body.client_email || null,
-                    phone_number: phoneDigits,
-                    // Only a client created here is stamped; an existing client matched
-                    // by phone keeps whatever source they already have.
-                    client_source: "online_booking",
-                },
-                body.salon_id,
-                { code: referralCode, rewardStatus: null }
-            );
-        } else if (client.is_blocked) {
-            // The actual point of "Block" (Clients page) — a blocked client can
-            // still be booked in-person by staff (that flow doesn't go through
-            // here), just not through public online booking.
-            throw new AppError(403, "This client is blocked from booking online. Please contact the salon directly.", "CLIENT_BLOCKED");
-        }
-
-        // durationMinutes is computed once above, before the availability checks.
-        const title = services.map((s) => s!.name).join(", ");
-
-        const appointment = await bookingsRepository.createAppointment({
-            salonId: body.salon_id,
-            clientId: client.id,
-            staffId: assignedStaffId,
-            isAnyStaff,
-            serviceId: body.service_ids[0],
-            title,
-            scheduledAt: body.scheduled_at,
-            durationMinutes,
-            notes: body.notes || null,
-            services: services.map((s, i) => ({
-                service_id: body.service_ids[i],
-                name: s!.name,
-                price: Number(s!.price) || 0,
-                quantity: 1,
-                staff_id: assignedStaffByService.get(body.service_ids[i]),
-            })),
-        });
+        const { appointment, isAnyStaff } = assignment.saved;
 
         // Live calendar update — the dashboard calendar refreshes on this same
         // socket event used for staff-created appointments (appointments.service.ts).
@@ -877,9 +931,13 @@ export const bookingsService = {
                 const paidAmount = 0;
                 const address = (salon as any).address ?? "";
                 const cancellationHours = Number(policy.cancellation_notice_hours) || 0;
-                const manageUrl = (salon as any).slug
-                    ? `${publicBaseUrl()}/book/${(salon as any).slug}/manage/${appointment.id}?token=${generateManageToken(appointment.id)}`
-                    : "";
+                // A failed lookup must not stop the confirmation; it falls back to the SalonOx link.
+                const ownBookingUrl = await findCustomBookingUrl(body.salon_id).catch(() => null);
+                const manageUrl = !(salon as any).slug
+                    ? ""
+                    : ownBookingUrl
+                        ? withBookingParams(ownBookingUrl, { manage: appointment.id, token: generateManageToken(appointment.id) })
+                        : `${publicBaseUrl()}/book/${(salon as any).slug}/manage/${appointment.id}?token=${generateManageToken(appointment.id)}`;
                 // An "Any Available" booking's real staff_name is only the
                 // auto-assignment's pick, not a confirmed stylist — naming
                 // them here would tell the customer someone specific before
@@ -992,26 +1050,68 @@ export const bookingsService = {
         const appointment = await appointmentsRepository.findById(appointmentId);
         if (!appointment) throw new AppError(404, "Booking not found", "NOT_FOUND");
 
+        return this.cancelWithNotice(appointment, reason, "public-client");
+    },
+
+    /** Cancels an appointment the caller has already shown to be the client's own, within the salon's notice period. */
+    async cancelWithNotice(appointment: ChangeableAppointment, reason: string | null | undefined, requesterUserId: string) {
         const policy = await bookingsRepository.findBookingPolicy(appointment.salon_id);
-        const noticeHours = Math.max(0, Number(policy.cancellation_notice_hours) || 0);
-        if (noticeHours > 0) {
-            const startsAt = new Date(appointment.scheduled_at).getTime();
-            const cutoff = startsAt - noticeHours * 60 * 60 * 1000;
-            if (Date.now() > cutoff) {
-                throw new AppError(
-                    409,
-                    `This salon asks for at least ${noticeHours} hour${noticeHours === 1 ? "" : "s"} notice to cancel online. Please contact the salon directly.`,
-                    "CANCELLATION_TOO_LATE"
-                );
-            }
-        }
+        assertWithinNotice(appointment, policy.cancellation_notice_hours, "cancel");
 
         // The reason the customer picked is stored against the appointment, so
         // the salon can see why a slot freed up rather than only that it did.
         return appointmentsService.cancel({
-            appointmentId,
-            requesterUserId: "public-client",
+            appointmentId: appointment.id,
+            requesterUserId,
             body: { reason: reason?.trim() || undefined },
+        });
+    },
+
+    /** Free start times ("2:30 PM") for moving an appointment to `dateStr`, keeping its stylist(s). */
+    async getRescheduleSlots(appointment: ChangeableAppointment, dateStr: string): Promise<string[]> {
+        const lists = await Promise.all(
+            staffToMove(appointment).map((staffId) =>
+                computeAvailableSlots({ salonId: appointment.salon_id, dateStr, staffId, durationMinutes: durationOf(appointment), excludeAppointmentId: appointment.id })
+            )
+        );
+        return lists.reduce((common, list) => common.filter((slot) => list.includes(slot)));
+    },
+
+    /**
+     * Moves an appointment to a new time with the checks a new online booking gets: notice period, booking window,
+     * working hours, breaks, blocked times and clashes. appointmentsService.update() itself checks none of these.
+     */
+    async rescheduleWithChecks(appointment: ChangeableAppointment, scheduled_at: string, requesterUserId: string) {
+        const when = new Date(scheduled_at);
+        if (!scheduled_at || Number.isNaN(when.getTime())) throw new AppError(400, "A valid new date and time is required.", "VALIDATION_ERROR");
+        const staffIds = staffToMove(appointment);
+        const policy = await bookingsRepository.findBookingPolicy(appointment.salon_id);
+        assertWithinNotice(appointment, policy.cancellation_notice_hours, "reschedule");
+
+        const timeZone = await getSalonTimezone(appointment.salon_id);
+        const { dateStr, minutes: start } = salonLocalParts(when, timeZone);
+        const window = resolveDateWindow(dateStr, policy, timeZone);
+        if (!window.bookable) throw new AppError(409, "The salon isn't taking bookings for that date. Please choose another date.", "DATE_NOT_BOOKABLE");
+        if (start < window.earliestMinute) throw new AppError(409, "That time is too soon or has already passed. Please choose a later time.", "TOO_SOON");
+        const end = start + durationOf(appointment);
+
+        // The same per-day lock new bookings take, held until the move is saved.
+        return bookingsRepository.withBookingLock(appointment.salon_id, dateStr, async (dbClient) => {
+            const { windowByStaff } = await getStaffWindowsForDate(appointment.salon_id, staffIds, dateStr);
+            for (const staffId of staffIds) {
+                const win = windowByStaff.get(staffId);
+                if (!win || start < win.open || end > win.close) throw new AppError(409, "This stylist isn't working at the selected time.", "OUTSIDE_WORKING_HOURS");
+                if (overlapsBreak(win.breaks, start, end)) throw new AppError(409, "This stylist is on a break at the selected time.", "STAFF_ON_BREAK");
+                if (await blockedTimesRepository.hasOverlap({ staffId, date: dateStr, startTime: fmtHHMM(start), endTime: fmtHHMM(end) })) {
+                    throw new AppError(409, "This time is no longer available for the selected stylist.", "BLOCKED_TIME");
+                }
+                const taken = await bookingsRepository.hasAppointmentOverlap(
+                    { salonId: appointment.salon_id, staffId, dateStr, startMinute: start, endMinute: end, excludeId: appointment.id },
+                    dbClient
+                );
+                if (taken) throw new AppError(409, "This time has just been booked. Please pick another slot.", "SLOT_TAKEN");
+            }
+            return appointmentsService.update({ appointmentId: appointment.id, requesterUserId, patch: { scheduled_at: when.toISOString() } });
         });
     },
 
@@ -1021,10 +1121,8 @@ export const bookingsService = {
         scheduled_at: string
     ) {
         assertManageToken(appointmentId, token);
-        return appointmentsService.update({
-            appointmentId,
-            requesterUserId: "public-client",
-            patch: { scheduled_at },
-        });
+        const appointment = await appointmentsRepository.findById(appointmentId);
+        if (!appointment) throw new AppError(404, "Booking not found", "NOT_FOUND");
+        return this.rescheduleWithChecks(appointment, scheduled_at, "public-client");
     },
 };

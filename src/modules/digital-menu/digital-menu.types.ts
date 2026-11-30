@@ -56,4 +56,6 @@ export type PublicMenuResponse = {
   currency: string | null;
   categories: PublicMenuCategory[];
   booking_slug: string | null;
+  /** The salon's own booking link; when set, a scan goes there instead of /book/<slug>. */
+  custom_booking_url: string | null;
 };
