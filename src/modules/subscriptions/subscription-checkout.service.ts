@@ -260,9 +260,19 @@ export const subscriptionCheckoutService = {
              ORDER BY s.created_at DESC LIMIT 1`,
             [userId]
         );
-        return rows[0]
-            ? { paid: true, plan_name: rows[0].plan_name as string | null, ends_at: rows[0].current_period_end as string | null }
-            : { paid: false, plan_name: null, ends_at: null };
+        if (rows[0]) return { paid: true, plan_name: rows[0].plan_name as string | null, ends_at: rows[0].current_period_end as string | null, trial_ends_at: null, trial_days: null };
+        const { rows: trial } = await pool.query(
+            `SELECT trial_start, trial_end FROM subscriptions
+             WHERE user_id = $1 AND status = 'trialing' AND trial_end > NOW()
+             ORDER BY trial_end DESC LIMIT 1`,
+            [userId]
+        );
+        // The stored time has no zone and is UTC; say so, or the browser would read it as its own local time.
+        const trialEnd = trial?.[0] ? dbDate(trial[0].trial_end) : null;
+        const trialStart = trial?.[0] ? dbDate(trial[0].trial_start) : null;
+        // How long THIS trial is, which may differ from today's setting.
+        const trialDays = trialEnd && trialStart ? Math.round((trialEnd.getTime() - trialStart.getTime()) / 86_400_000) : null;
+        return { paid: false, plan_name: null, ends_at: null, trial_ends_at: trialEnd ? trialEnd.toISOString() : null, trial_days: trialDays };
     },
 
     // The webhook is the normal way a payment activates a subscription. If Razorpay can't reach us (webhook not registered in the

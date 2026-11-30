@@ -200,7 +200,7 @@ export const subscriptionBillingService = {
             relations[t] = {} as Record<Cycle, PlanAction>;
             kinds[t] = {} as Record<Cycle, ChangeKind | "new">;
             for (const c of CYCLES) {
-                const here = live && subscription?.cycle ? { tier: subscription.tier, cycle: subscription.cycle } : null;
+                const here = live && subscription?.cycle && subscription.source !== "trial" ? { tier: subscription.tier, cycle: subscription.cycle } : null;
                 relations[t][c] = here ? relationOf(here, { tier: t, cycle: c }) : "new";
                 kinds[t][c] = here ? changeKindOf(here, { tier: t, cycle: c }) : "new";
             }
