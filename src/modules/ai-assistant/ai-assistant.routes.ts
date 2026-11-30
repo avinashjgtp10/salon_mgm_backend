@@ -131,6 +131,16 @@ router.post(
     aiAssistantController.askData
 );
 
+// Dashboard "AI insight" card on the web app: the same cached tip the mobile app gets from /mobile/lunox/daily-insight.
+router.get(
+    "/daily-insight",
+    authMiddleware,
+    roleMiddleware("salon_owner", "admin", "staff"),
+    requirePermission("use_ai_assistant"),
+    requirePermission("view_dashboard"),
+    aiAssistantController.dailyInsight
+);
+
 // "Explain with LUNOX" on a report page. Needs the report's own permission on top of AI access (add one route per report).
 router.post(
     "/report-insights",

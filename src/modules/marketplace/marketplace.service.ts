@@ -12,6 +12,7 @@ import {
   UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
   UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
+  UpsertBookingUrlBody,
 } from "./marketplace.types";
 
 const MAX_IMAGES = 10;
@@ -116,6 +117,24 @@ export const marketplaceService = {
       if (err?.code === "42703") {
         // Migration/add_marketplace_booking_headline.sql not run on this database.
         throw new AppError(503, "Editing the booking page heading isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
+  },
+
+  // ── Own booking link ────────────────────────────────────────────────────────
+
+  async upsertBookingUrl(salonId: string, data: UpsertBookingUrlBody) {
+    logger.info("marketplace.upsertBookingUrl", { salonId });
+    await _ensureProfile(salonId);
+    try {
+      const updated = await marketplaceProfileRepo.upsertBookingUrl(salonId, data.custom_booking_url);
+      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
+      return updated;
+    } catch (err: any) {
+      if (err?.code === "42703") {
+        // Migration/add_marketplace_custom_booking_url.sql not run on this database.
+        throw new AppError(503, "Using your own booking link isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
       }
       throw err;
     }

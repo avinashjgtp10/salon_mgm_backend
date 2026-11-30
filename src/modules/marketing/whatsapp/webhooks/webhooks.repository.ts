@@ -1,6 +1,26 @@
 import pool from '../../../../config/database'
+import type { WebhookAccount } from './webhooks.signature'
 
 export const webhooksRepository = {
+
+  // Every saved WhatsApp account a delivery could be about, with the secret needed to check its signature.
+  // salon_id is compared as text so a malformed id in the URL simply matches nothing.
+  async findSignatureAccounts(salonId: string | null, phoneNumberIds: string[], wabaIds: string[]): Promise<WebhookAccount[]> {
+    const { rows } = await pool.query(
+      `SELECT salon_id::text AS salon_id, app_secret, phone_number_id, waba_id FROM whatsapp_configs
+       WHERE salon_id::text = $1 OR TRIM(phone_number_id) = ANY($2::text[]) OR TRIM(waba_id) = ANY($3::text[])`,
+      [salonId, phoneNumberIds, wabaIds]
+    )
+    return rows
+  },
+
+  async hasInboundMessage(salonId: string, wamid: string): Promise<boolean> {
+    const { rows } = await pool.query(
+      `SELECT 1 FROM wa_messages WHERE wamid = $1 AND salon_id = $2 AND direction = 'INBOUND' LIMIT 1`,
+      [wamid, salonId]
+    )
+    return rows.length > 0
+  },
 
   async findVerifyToken(salonId: string): Promise<string | null> {
     const { rows } = await pool.query(

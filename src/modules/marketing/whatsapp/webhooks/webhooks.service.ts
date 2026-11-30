@@ -10,6 +10,11 @@ import logger from '../../../../config/logger'
 import { summarizeAccountUpdate } from './webhooks.log'
 import { salonTranslator } from '../../../../config/i18n'
 import { applyChainDeliveryStatus } from '../../../service-chains/service-chains.runner'
+import { webhookChanges } from './webhooks.signature'
+import { receptionistService } from '../../../wa-receptionist/receptionist.service'
+
+// Inbound messages being handled by this server right now (salonId:wamid).
+const inFlight = new Set<string>()
 
 export const webhooksService = {
 
@@ -48,12 +53,20 @@ export const webhooksService = {
     throw new AppError(403, 'Webhook verification failed', 'WEBHOOK_VERIFY_FAILED')
   },
 
-  async handleWebhook(body: any) {
-    const entry   = body?.entry?.[0]
-    const changes = entry?.changes?.[0]
-    const value   = changes?.value
-    const field   = changes?.field
+  // `routeSalonId` is the salon named in the per-salon webhook URL. The salon is never taken from the request body.
+  // `verified` = Meta's signature checked out for this delivery.
+  async handleWebhook(body: any, routeSalonId: string | null = null, verified = false) {
+    // Meta may put several events in one delivery; one that fails must not lose the rest.
+    for (const change of webhookChanges(body)) {
+      try {
+        await this.processChange(change.field, change.value, routeSalonId, verified)
+      } catch (err: any) {
+        logger.error('❌ [WEBHOOK] change processing failed', { field: change.field, error: err?.message, stack: err?.stack })
+      }
+    }
+  },
 
+  async processChange(field: string, value: any, routeSalonId: string | null, verified: boolean) {
     if (field === 'business_capability_update') {
       await this.processCapabilityUpdate(value)
       return
@@ -66,20 +79,52 @@ export const webhooksService = {
 
     if (value?.statuses?.length) {
       for (const status of value.statuses) {
-        await this.processStatus(status)
+        try {
+          await this.processStatus(status)
+        } catch (err: any) {
+          logger.error('❌ [WEBHOOK] status processing failed', { wamid: status?.id, error: err?.message })
+        }
       }
     }
 
     if (value?.messages?.length) {
-      const resolvedSalonId = (body as any)._salonId ?? null
-      const phoneNumberId   = value?.metadata?.phone_number_id
-      const salonId = resolvedSalonId
+      const phoneNumberId = value?.metadata?.phone_number_id
+      const salonId = routeSalonId
         ?? (phoneNumberId ? await webhooksRepository.findSalonByPhoneNumberId(phoneNumberId) : null)
       if (salonId) {
         for (const msg of value.messages) {
-          await this.processInboundMessage(salonId, msg, value.contacts?.[0])
+          try {
+            await this.processInboundMessageOnce(salonId, msg, value.contacts?.[0], verified)
+          } catch (err: any) {
+            logger.error('❌ [WEBHOOK] inbound message processing failed', { salonId, wamid: msg?.id, error: err?.message, stack: err?.stack })
+          }
         }
       }
+    }
+  },
+
+  // Meta re-sends a delivery it thinks failed. A message already stored (or being handled right now) is skipped, so it
+  // can't show twice in the Inbox, create a second enquiry or send the booking form again.
+  async processInboundMessageOnce(salonId: string, msg: any, contact: any, verified: boolean) {
+    // Reactions aren't stored as messages, and applying one twice changes nothing.
+    if (!msg?.id || msg.type === 'reaction') return this.processInboundMessage(salonId, msg, contact, verified)
+
+    const key = `${salonId}:${msg.id}`
+    if (inFlight.has(key)) return
+    inFlight.add(key)
+    try {
+      // If the check itself fails, handle the message: a possible duplicate is better than a lost one.
+      const seen = await webhooksRepository.hasInboundMessage(salonId, msg.id).catch((err: any) => {
+        logger.warn('[WEBHOOK] duplicate check failed', { salonId, message: err?.message })
+        return false
+      })
+      if (seen) {
+        logger.info('[WEBHOOK] duplicate message ignored', { salonId, wamid: msg.id })
+        return
+      }
+      await this.processInboundMessage(salonId, msg, contact, verified)
+    } finally {
+      inFlight.delete(key)
     }
   },
 
@@ -141,7 +186,8 @@ export const webhooksService = {
     }
   },
 
-  async processInboundMessage(salonId: string, msg: any, contact: any) {
+  async processInboundMessage(salonId: string, msg: any, contact: any, verified = false) {
+    const receivedAt = Date.now()
     const senderName = contact?.profile?.name ?? msg.from
 
     // Booking form submitted - handled end to end (thread line, enquiry,
@@ -226,6 +272,12 @@ export const webhooksService = {
     flowsService.autoSendOnReply(salonId, msg.from, prevInboundAt).catch((err: any) =>
       logger.warn('Booking form auto-send failed', { salonId, message: err?.message })
     )
+
+    // The AI receptionist answers real clients only: never a delivery whose signature didn't verify, in either mode.
+    // Not awaited; it never throws.
+    if (verified && msg.id) {
+      void receptionistService.onInbound(salonId, { wamid: msg.id, from: msg.from, type: msg.type, text: messageBody, receivedAt })
+    }
   },
 
   async processStatus(status: any) {

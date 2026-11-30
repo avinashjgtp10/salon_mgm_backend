@@ -57,6 +57,9 @@ export type MarketplaceProfile = {
   // Migration/add_marketplace_booking_headline.sql has run; null = defaults.
   booking_headline?: string | null;
   booking_subheadline?: string | null;
+  // The salon's own booking link — optional until
+  // Migration/add_marketplace_custom_booking_url.sql has run; null = the SalonOx link.
+  custom_booking_url?: string | null;
   // Status
   is_published: boolean;
   created_at: string;
@@ -68,6 +71,11 @@ export type UpsertHeadlineBody = {
   booking_headline: string | null;
   /** Line under the title; null/empty = built-in default. */
   booking_subheadline: string | null;
+};
+
+export type UpsertBookingUrlBody = {
+  /** https link to the salon's own booking page; null = the SalonOx link. */
+  custom_booking_url: string | null;
 };
 
 export type UpsertThemeBody = {

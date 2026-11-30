@@ -10,6 +10,7 @@ import {
   validateUpsertLocation, validateUpsertWorkingHours,
   validateAddImage, validateReorderImages, validateUpsertFeatures,
   validateUpsertBookingPolicy, validateSetStaffVisibility, validateUpsertTheme, validateUpsertHeadline,
+  validateUpsertBookingUrl,
 } from "./marketplace.validator";
 
 const router  = Router();
@@ -35,6 +36,7 @@ router.put("/about",            auth, ownerAdminStaff, manageMarketplace, valida
 router.put("/booking-policy",   auth, ownerAdminStaff, manageMarketplace, validateUpsertBookingPolicy, marketplaceController.upsertBookingPolicy);
 router.put("/theme",            auth, ownerAdminStaff, manageMarketplace, validateUpsertTheme,         marketplaceController.upsertTheme);
 router.put("/headline",         auth, ownerAdminStaff, manageMarketplace, validateUpsertHeadline,      marketplaceController.upsertHeadline);
+router.put("/booking-url",      auth, ownerAdminStaff, manageMarketplace, validateUpsertBookingUrl,    marketplaceController.upsertBookingUrl);
 
 // ── Location ──────────────────────────────────────────────────────────────────
 router.get("/location",         auth, ownerAdminStaff, viewMarketplace, marketplaceController.getLocation);

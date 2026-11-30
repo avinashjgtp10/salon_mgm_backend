@@ -53,7 +53,8 @@ Questions about this salon's numbers, how to grow or improve the business from t
 }
 
 export const dataAssistantService = {
-    async ask(user: AssistantUser, body: { message: string; history?: ChatTurn[] }): Promise<{ reply: string; toolsUsed: string[] }> {
+    // `failed` marks a reply that is an apology or an error notice rather than an answer, so callers don't treat it as one.
+    async ask(user: AssistantUser, body: { message: string; history?: ChatTurn[] }): Promise<{ reply: string; toolsUsed: string[]; failed?: boolean }> {
         await assertWithinLimits(user);
         const salon = await salonsRepository.findById(user.salonId);
         if (!salon) throw new AppError(404, "Salon not found", "NOT_FOUND");
@@ -78,8 +79,8 @@ export const dataAssistantService = {
                 response = await llmClient.chat({ messages, tools: dataTools, salonId: user.salonId, userId: user.userId, maxTokens: 2000, temperature: 0.1 });
             } catch (err: any) {
                 logger.error("[ai-assistant] ask-data LLM unavailable", { error: err?.message });
-                if (err instanceof AppError && err.code === "AI_QUOTA_EXCEEDED") return { reply: err.message, toolsUsed };
-                return { reply: FALLBACK, toolsUsed };
+                if (err instanceof AppError && err.code === "AI_QUOTA_EXCEEDED") return { reply: err.message, toolsUsed, failed: true };
+                return { reply: FALLBACK, toolsUsed, failed: true };
             }
             if (!response.tool_calls?.length) {
                 const text = response.content?.trim() ?? "";
@@ -87,9 +88,10 @@ export const dataAssistantService = {
                 if (isDegenerateReply(text)) {
                     logger.warn("[ai-assistant] ask-data model returned a degenerate reply", { userId: user.userId, retried: retriedGarbage });
                     if (!retriedGarbage) { retriedGarbage = true; continue; }
-                    return { reply: FALLBACK, toolsUsed };
+                    return { reply: FALLBACK, toolsUsed, failed: true };
                 }
-                return { reply: stripCurrencyFromCounts(text) || FALLBACK, toolsUsed };
+                const answer = stripCurrencyFromCounts(text);
+                return answer ? { reply: answer, toolsUsed } : { reply: FALLBACK, toolsUsed, failed: true };
             }
 
             messages.push(response);
@@ -120,6 +122,6 @@ export const dataAssistantService = {
             }
         }
         logger.warn("[ai-assistant] ask-data loop exceeded max iterations", { userId: user.userId, toolsUsed });
-        return { reply: FALLBACK, toolsUsed };
+        return { reply: FALLBACK, toolsUsed, failed: true };
     },
 };

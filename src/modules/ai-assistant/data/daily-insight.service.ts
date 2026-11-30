@@ -13,6 +13,9 @@ import { todayIn } from "./periods";
 export type DailyInsight = { text: string; date: string } | null;
 
 const TTL_SECONDS = 26 * 60 * 60; // a little over a day, so the key outlives the salon's local midnight
+// A failed attempt is remembered briefly, so every dashboard load doesn't pay for another AI call that will likely fail.
+const FAILED_TTL_SECONDS = 15 * 60;
+const FAILED_MARKER = "__no_insight__";
 const REDIS_TIMEOUT_MS = 1500;
 const MAX_CHARS = 400;
 
@@ -62,19 +65,22 @@ export const dailyInsightService = {
         const key = insightCacheKey(user, date);
 
         const cached = await withTimeout(redis.get(key));
-        if (cached) return { text: cached, date };
+        if (cached) return cached === FAILED_MARKER ? null : { text: cached, date };
 
-        let reply: string;
+        let result: Awaited<ReturnType<typeof dataAssistantService.ask>>;
         try {
-            reply = (await dataAssistantService.ask(user, { message: DAILY_INSIGHT_QUESTION, history: [] })).reply;
+            result = await dataAssistantService.ask(user, { message: DAILY_INSIGHT_QUESTION, history: [] });
         } catch (err: any) {
             // LUNOX not switched on for this salon, or a usage limit: the dashboard just hides the card.
             if (err instanceof AppError && ["MODULE_LOCKED", "LUNOX_NOT_CONFIGURED", "RATE_LIMITED", "AI_QUOTA_EXCEEDED"].includes(String(err.code))) return null;
             throw err;
         }
 
-        const text = cleanInsight(reply);
-        if (!text) return null;
+        const text = result.failed ? null : cleanInsight(result.reply);
+        if (!text) {
+            await withTimeout(redis.set(key, FAILED_MARKER, "EX", FAILED_TTL_SECONDS));
+            return null;
+        }
         await withTimeout(redis.set(key, text, "EX", TTL_SECONDS));
         return { text, date };
     },

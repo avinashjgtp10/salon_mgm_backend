@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express'
 import { sendSuccess } from '../../../utils/response.util'
 import { flowsService } from './flows.service'
+import { receptionistService } from '../../../wa-receptionist/receptionist.service'
 
 type AuthRequest = Request & { user?: { userId: string; salonId?: string; role?: string } }
 
@@ -66,6 +67,7 @@ export const flowsController = {
       const salonId = req.user?.salonId
       if (!salonId) return res.status(400).json({ error: 'salonId missing from token' })
       const phone = decodeURIComponent(req.params.phone as string)
+      await receptionistService.pauseForStaff(salonId, phone)
       return sendSuccess(res, 201, await flowsService.sendBookingFlow(salonId, phone), 'Booking form sent')
     } catch (e) { return next(e) }
   },

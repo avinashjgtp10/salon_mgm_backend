@@ -34,14 +34,12 @@ export async function assertWithinLimits(user: AssistantUser) {
     try {
         // No token cap of our own: the salon's Cloudflare account enforces its own daily allowance, and llm.client turns
         // that provider error into AI_QUOTA_EXCEEDED. Only the per-user rate limit is checked here.
-        const perMinute = await aiAssistantRepository.requestsInLastMinute(user.userId);
-        if (perMinute >= config.aiAssistant.requestsPerMinutePerUser) {
-            throw new AppError(429, "Too many requests. Please wait a moment.", "RATE_LIMITED");
-        }
+        const allowed = await aiAssistantRepository.reserveRequest(user.salonId, user.userId, config.aiAssistant.requestsPerMinutePerUser);
+        if (!allowed) throw new AppError(429, "Too many requests. Please wait a moment.", "RATE_LIMITED");
     } catch (err) {
-        if (err instanceof AppError) throw err;
-        // Usage table missing (migration not yet run) must not take the assistant down — but say so loudly.
-        logger.warn("[ai-assistant] usage limit check skipped", { error: (err as any)?.message });
+        // Only a missing usage table (migration not yet run) is let through, loudly. Any other failure stops the request.
+        if ((err as any)?.code !== "42P01") throw err;
+        logger.warn("[ai-assistant] usage table missing — rate limit not enforced", { error: (err as any)?.message });
     }
 }
 
