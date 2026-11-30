@@ -102,10 +102,8 @@ import deploymentAnnouncementsRoutes from "./modules/deployment-announcements/de
 import appVersionRoutes from "./modules/app-version/app-version.routes";
 import enquiriesRoutes from "./modules/enquiries/enquiries.routes";
 import mediaRoutes from "./modules/media/media.routes";
-import { emailService } from "./modules/utils/email.service";
 import swaggerUi from "swagger-ui-express";
 import path from "path";
-import { dateLocale } from "./config/currency";
 
 // ── Subscription gate ──────────────────────────────────────────────────────────
 import { enforceSubscription } from "./middleware/subscription.middleware";
@@ -212,51 +210,6 @@ app.get("/health", (_req, res) => {
     message: "Server is healthy",
     timestamp: new Date().toISOString(),
   });
-});
-
-// ── Test email endpoint (development only) ─────────────────────────────────────
-app.get("/api/v1/test-email", async (_req, res) => {
-  const smtpInfo = {
-    host: config.smtp.host,
-    port: config.smtp.port,
-    user: config.smtp.user,
-    from: config.smtp.from,
-    passLen: config.smtp.pass?.length ?? 0,
-  };
-  logger.info("[test-email] SMTP config:", smtpInfo);
-
-  try {
-    // Step 1: verify SMTP connection
-    try {
-      await emailService.verifyConnection();
-      logger.info("[test-email] SMTP connection verified OK");
-    } catch (verifyErr: any) {
-      logger.error("[test-email] SMTP verify FAILED:", verifyErr?.message ?? verifyErr);
-      return res.status(500).json({
-        success: false,
-        step: "smtp_verify",
-        error: verifyErr?.message ?? "SMTP connection failed",
-        smtpInfo,
-      });
-    }
-
-    // Step 2: send test email — use query param ?to=owner@email.com or defaults to smtp user for diagnostics only
-    const testTo = ((_req as any).query?.to as string) || config.smtp.user;
-    await emailService.sendNewAppointmentEmail({
-      to:            testTo,
-      salonName:     "Test Salon",
-      clientName:    "Test Client",
-      services:      "Haircut, Styling",
-      date:          new Date().toLocaleDateString(dateLocale()),
-      time:          new Date().toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }),
-      appointmentId: "TEST-001",
-    });
-    logger.info("[test-email] Test email sent successfully to", testTo);
-    return res.json({ success: true, message: `Test email sent to ${testTo}`, smtpInfo });
-  } catch (err: any) {
-    logger.error("[test-email] sendMail FAILED:", err?.message ?? err);
-    return res.status(500).json({ success: false, step: "send_mail", error: err?.message ?? "Unknown error", smtpInfo });
-  }
 });
 
 // ✅ API ROUTES (MUST be before 404)
