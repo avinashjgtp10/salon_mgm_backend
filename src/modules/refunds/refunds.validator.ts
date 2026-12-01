@@ -48,7 +48,7 @@ export const validateCreateRefund = (req: Request, _res: Response, next: NextFun
     req.body = {
         request_id: String(body.request_id),
         reason,
-        items: body.items.map((i: any) => ({ line_key: i.line_key, quantity: i.quantity })),
+        items: body.items.map((i: any) => ({ line_key: i.line_key, quantity: i.quantity, restock: i.restock === true })),
         payment_methods: body.payment_methods.map((p: any) => ({ method: p.method.trim(), amount: p.amount })),
     };
     return next();

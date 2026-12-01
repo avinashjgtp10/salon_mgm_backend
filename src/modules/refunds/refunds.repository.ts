@@ -94,15 +94,15 @@ export const refundsRepository = {
         refundId: string,
         item: {
             line_key: string; item_type: string; item_id: string | null; name: string; staff_id: string | null;
-            quantity: number; amount: number; tax_amount: number;
+            quantity: number; amount: number; tax_amount: number; restocked: boolean;
         },
         db: Db,
     ): Promise<void> {
         await db.query(
-            `INSERT INTO refund_items (refund_id, line_key, item_type, item_id, name, staff_id, quantity, amount, tax_amount)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+            `INSERT INTO refund_items (refund_id, line_key, item_type, item_id, name, staff_id, quantity, amount, tax_amount, restocked)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
             [refundId, item.line_key, item.item_type, item.item_id, item.name, item.staff_id,
-             item.quantity, item.amount, item.tax_amount],
+             item.quantity, item.amount, item.tax_amount, item.restocked],
         );
     },
 
@@ -116,7 +116,7 @@ export const refundsRepository = {
                     NULLIF(COALESCE(u.full_name, TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, ''))), '') AS created_by_name,
                     COALESCE((
                       SELECT json_agg(json_build_object(
-                               'name', ri.name, 'item_type', ri.item_type, 'quantity', ri.quantity, 'amount', ri.amount
+                               'name', ri.name, 'item_type', ri.item_type, 'quantity', ri.quantity, 'amount', ri.amount, 'restocked', ri.restocked
                              ) ORDER BY ri.name)
                         FROM refund_items ri WHERE ri.refund_id = r.id
                     ), '[]'::json) AS items
@@ -138,7 +138,7 @@ export const refundsRepository = {
                     NULLIF(COALESCE(u.full_name, TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, ''))), '') AS created_by_name,
                     COALESCE((
                       SELECT json_agg(json_build_object(
-                               'name', ri.name, 'item_type', ri.item_type, 'quantity', ri.quantity, 'amount', ri.amount
+                               'name', ri.name, 'item_type', ri.item_type, 'quantity', ri.quantity, 'amount', ri.amount, 'restocked', ri.restocked
                              ) ORDER BY ri.name)
                         FROM refund_items ri WHERE ri.refund_id = r.id
                     ), '[]'::json) AS items

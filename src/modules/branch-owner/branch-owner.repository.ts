@@ -1,5 +1,7 @@
 import { randomUUID } from "crypto";
-import pool, { safeQuery } from "../../config/database";
+import { safeQuery } from "../../config/database";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import pool from "../refunds/refunds.netPool";
 import { lowStockThresholdSql } from "../inventory/low-stock.sql";
 
 // A branch owner's salons can sit in different timezones, so every "local day"

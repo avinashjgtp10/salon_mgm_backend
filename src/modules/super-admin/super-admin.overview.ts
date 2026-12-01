@@ -1,4 +1,5 @@
-import pool from "../../config/database";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import pool from "../refunds/refunds.netPool";
 import { botQuestionsRepository } from "../bot/bot-questions.repository";
 import { formatMoney, PLATFORM_BILLING_CURRENCY } from "../../config/currency";
 

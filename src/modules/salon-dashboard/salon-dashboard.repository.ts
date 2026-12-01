@@ -1,4 +1,5 @@
-import pool from "../../config/database";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import pool from "../refunds/refunds.netPool";
 import { getSalonTimezone, salonWallClockNow } from "../../config/salonTimezone";
 import logger from "../../config/logger";
 import { reportsRepository } from "../reports/reports.repository";

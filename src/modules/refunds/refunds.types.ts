@@ -3,7 +3,7 @@ export type RefundMethodLeg = { method: string; amount: number };
 export type CreateRefundBody = {
     request_id: string;
     reason: string;
-    items: { line_key: string; quantity: number }[];
+    items: { line_key: string; quantity: number; restock?: boolean }[];
     payment_methods: RefundMethodLeg[];
 };
 
@@ -48,5 +48,5 @@ export type RefundRecord = {
     payment_methods: RefundMethodLeg[];
     created_at: string;
     created_by_name: string | null;
-    items: { name: string; item_type: string; quantity: number; amount: number }[];
+    items: { name: string; item_type: string; quantity: number; amount: number; restocked: boolean }[];
 };

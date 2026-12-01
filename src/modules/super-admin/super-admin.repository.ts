@@ -1,4 +1,6 @@
 import pool from "../../config/database";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import netPool from "../refunds/refunds.netPool";
 import bcrypt from "bcrypt";
 import { purgeSalon, clearSalonData as clearSalonDataRows, salonTransactionHistory } from "../salons/salons.repository";
 import { getPlatformSalonId } from "../client-announcements/platform-salon";
@@ -121,7 +123,7 @@ export const superAdminRepository = {
   // ── STATS ─────────────────────────────────────────────────────────────────────
 
   async getStats() {
-    const { rows } = await pool.query(`
+    const { rows } = await netPool.query(`
       SELECT
         (SELECT COUNT(*)::int FROM salons)                                               AS total_salons,
         (SELECT COUNT(*)::int FROM salons WHERE is_active = true)                        AS active_salons,
@@ -193,7 +195,7 @@ export const superAdminRepository = {
     const dummyFilter = kind ? (kind === "dummy" ? "AND s.is_dummy = true" : "AND s.is_dummy = false") : "";
     // The hidden salon behind Client Announcements is SalonOx's own, not a customer: keep it out of these lists.
     const platformSalonId = await getPlatformSalonId().catch(() => null);
-    const { rows } = await pool.query(`
+    const { rows } = await netPool.query(`
       SELECT
         s.id,
         COALESCE(s.business_name, s.slug, 'Unnamed')                                    AS name,
@@ -263,7 +265,7 @@ export const superAdminRepository = {
       devsBySalon.set(salonId, set);
     };
     try {
-      const { rows: reqRows } = await pool.query(`
+      const { rows: reqRows } = await netPool.query(`
         SELECT DISTINCT r.salon_id, d.name
         FROM client_requirements r
         JOIN client_requirement_assignees cra ON cra.requirement_id = r.id
@@ -274,7 +276,7 @@ export const superAdminRepository = {
       /* requirements tables missing: no developer info */
     }
     try {
-      const { rows: directRows } = await pool.query(`
+      const { rows: directRows } = await netPool.query(`
         SELECT sd.salon_id, d.id, d.name FROM salon_developers sd JOIN developers d ON d.id = sd.developer_id
       `);
       for (const d of directRows) {
@@ -297,7 +299,7 @@ export const superAdminRepository = {
   // falling back to open partial payments via appointments.staff_id — see
   // salon-dashboard.repository.ts::getStaffRevenue).
   async getSalonStaff(salonId: string) {
-    const { rows } = await pool.query(`
+    const { rows } = await netPool.query(`
       WITH sales_rows AS (
         SELECT COALESCE(si.staff_id, sl.staff_id) AS staff_id,
                COALESCE(si.total_price, sl.total_amount)::numeric AS amount
@@ -1163,7 +1165,7 @@ export const superAdminRepository = {
   // ── PAYMENTS ──────────────────────────────────────────────────────────────────
 
   async getAllPayments(statusFilter?: string) {
-    const { rows } = await pool.query(`
+    const { rows } = await netPool.query(`
       SELECT
         p.id,
         COALESCE(s.business_name, s.slug, 'Unknown') AS salon_name,
