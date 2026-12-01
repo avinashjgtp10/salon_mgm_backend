@@ -4,7 +4,7 @@ import {
   MarketplaceImage, MarketplaceFeature,
   UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody,
-  UpsertFeaturesBody, UpsertBookingPolicyBody,
+  UpsertFeaturesBody, UpsertBookingPolicyBody, UpsertMetaPixelBody,
 } from "./marketplace.types";
 
 // See bookings.repository.ts for why this guard exists — same unrun-migration
@@ -103,6 +103,17 @@ export const marketplaceProfileRepo = {
       `UPDATE marketplace_profiles SET custom_booking_url = $1, updated_at = NOW()
        WHERE salon_id = $2 RETURNING *`,
       [url, salonId]
+    );
+    return rows[0] || null;
+  },
+
+  // Meta Pixel settings. Same contract as upsertTheme.
+  async upsertMetaPixel(salonId: string, data: UpsertMetaPixelBody): Promise<MarketplaceProfile | null> {
+    const { rows } = await pool.query(
+      `UPDATE marketplace_profiles
+         SET meta_pixel_id = $1, meta_pixel_enabled = $2, meta_pixel_require_consent = $3, updated_at = NOW()
+       WHERE salon_id = $4 RETURNING *`,
+      [data.meta_pixel_id, data.meta_pixel_enabled, data.meta_pixel_require_consent, salonId]
     );
     return rows[0] || null;
   },

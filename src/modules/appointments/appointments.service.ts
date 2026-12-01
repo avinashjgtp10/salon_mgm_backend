@@ -33,6 +33,8 @@ import type { ActiveTaxRow } from "../pricing/pricing.engine";
 import { computeAppointmentTotals } from "./appointment-totals";
 import { getActiveTaxes, arePackageTaxesInclusive } from "../settings/tax.util";
 import { paymentsRepository } from "../payments/payments.repository";
+import { assertBillNotRefunded, changesBill } from "../refunds/refunds.lock";
+import { withRefundedAmounts } from "../refunds/refunds.repository";
 import { clientPackagesService } from "../client-packages/client-packages.service";
 import { clientPackagesRepository } from "../client-packages/client-packages.repository";
 import { autoCreatePackagesForBill } from "../transactions/package-autocreate.helper";
@@ -724,7 +726,8 @@ export const appointmentsService = {
     async getById(id: string): Promise<Appointment> {
         const found = await appointmentsRepository.findById(id);
         if (!found) throw new AppError(404, "Appointment not found", "NOT_FOUND");
-        let appointment = await enrichItemsWithTax(deriveDisplayStatus(found));
+        const [withRefunds] = await withRefundedAmounts([found]);
+        let appointment = await enrichItemsWithTax(deriveDisplayStatus(withRefunds));
         appointment = await attachConsumables(appointment);
         if (!needsTaxBackfill(appointment)) return appointment;
         const activeTaxes = await getActiveTaxes(appointment.salon_id).catch(() => []);
@@ -902,6 +905,7 @@ export const appointmentsService = {
         let patch = params.patch;
         const existing = await appointmentsRepository.findById(appointmentId);
         if (!existing) throw new AppError(404, "Appointment not found", "NOT_FOUND");
+        if (changesBill(existing, patch)) await assertBillNotRefunded(appointmentId, "edited");
         await assertNoNewLockedItems(existing.salon_id, patch.package_items, existing.package_items, "packages");
         await assertNoNewLockedItems(existing.salon_id, patch.membership_items, existing.membership_items, "memberships");
 
@@ -1463,6 +1467,7 @@ export const appointmentsService = {
         if (!existing) throw new AppError(404, "Appointment not found", "NOT_FOUND");
         if (["paid", "cancelled", "deleted"].includes(existing.status))
             throw new AppError(400, `Appointment is already '${existing.status}'`, "BAD_REQUEST");
+        await assertBillNotRefunded(params.appointmentId, "cancelled");
 
         const cancelled = await appointmentsRepository.cancelWithReason(
             params.appointmentId,
@@ -1560,6 +1565,7 @@ export const appointmentsService = {
     async delete(appointmentId: string): Promise<Appointment> {
         const existing = await appointmentsRepository.findById(appointmentId);
         if (!existing) throw new AppError(404, "Appointment not found", "NOT_FOUND");
+        await assertBillNotRefunded(appointmentId, "deleted");
         const deleted = await appointmentsRepository.deleteById(appointmentId);
         if (!deleted) throw new AppError(500, "Failed to delete appointment", "INTERNAL_ERROR");
         logger.info("appointmentsService.delete success", { appointmentId });

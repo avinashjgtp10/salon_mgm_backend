@@ -6,13 +6,15 @@ import {
   marketplaceStaffVisibilityRepo,
 } from "./marketplace.repository";
 import { salonsRepository } from "../salons/salons.repository";
+import { bookingVisitsRepository } from "../bookings/booking-visits.repository";
+import { getSalonTimezone } from "../../config/salonTimezone";
 import {
   Amenity, Highlight, Value,
   MarketplaceProfile, MarketplaceProfileFull, WorkingHoursDay,
   UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
   UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
-  UpsertBookingUrlBody,
+  UpsertBookingUrlBody, UpsertMetaPixelBody,
 } from "./marketplace.types";
 
 const MAX_IMAGES = 10;
@@ -57,6 +59,20 @@ export const marketplaceService = {
       ...profile,
       working_hours: groupWorkingHours(hourRows),
     };
+  },
+
+  // ── Booking page counts ─────────────────────────────────────────────────────
+
+  async getBookingPageStats(salonId: string, from: string | null, to: string | null) {
+    try {
+      return await bookingVisitsRepository.stats(salonId, from, to, await getSalonTimezone(salonId));
+    } catch (err: any) {
+      if (err?.code === "42P01") {
+        // Migration/create_booking_page_visits.sql not run on this database.
+        throw new AppError(503, "Booking page results aren't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
   },
 
   // ── Essentials ──────────────────────────────────────────────────────────────
@@ -135,6 +151,24 @@ export const marketplaceService = {
       if (err?.code === "42703") {
         // Migration/add_marketplace_custom_booking_url.sql not run on this database.
         throw new AppError(503, "Using your own booking link isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
+  },
+
+  // ── Meta Pixel ──────────────────────────────────────────────────────────────
+
+  async upsertMetaPixel(salonId: string, data: UpsertMetaPixelBody) {
+    logger.info("marketplace.upsertMetaPixel", { salonId, enabled: data.meta_pixel_enabled });
+    await _ensureProfile(salonId);
+    try {
+      const updated = await marketplaceProfileRepo.upsertMetaPixel(salonId, data);
+      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
+      return updated;
+    } catch (err: any) {
+      if (err?.code === "42703") {
+        // Migration/add_marketplace_meta_pixel.sql not run on this database.
+        throw new AppError(503, "Meta Pixel tracking isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
       }
       throw err;
     }

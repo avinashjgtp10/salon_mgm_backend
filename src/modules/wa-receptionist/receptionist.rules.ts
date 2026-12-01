@@ -20,6 +20,35 @@ const BARGAINING = /\b(discounts?|cheaper|negotiat\w*|concession|(best|last|fina
 
 export const asksForDiscount = (message: string): boolean => BARGAINING.test(message);
 
+// ─── "What services do you have?" ─────────────────────────────────────────────
+// Only the general question, as a whole message. Anything that names a kind of service goes on to be answered properly.
+const SERVICE_LIST = /^\s*(?:(?:hi|hii|hello|hey)\b[\s,!.]*)?(?:(?:so|and|ok|okay)\s+)?(?:(?:can you |could you |please |pls )?(?:tell|show|send|give)(?: me)?\s+)?(?:(?:what|which)(?:\s+(?:all|kinds? of|types? of|are(?: the| your)?))*\s+(?:services?|treatments?)(?:\s+(?:do|does|are|can|you|u|ur|your|the|salon|have|has|provide|offer|available|there|here|at|in|get|i))*|what\s+(?:do|can)\s+(?:you|u)\s+(?:do|offer|provide)(?:\s+here)?|(?:what are\s+)?(?:(?:your|the)\s+)?(?:services?\s+(?:list|menu)|list of (?:your )?services)|(?:what are\s+)?your services)(?:\s+(?:please|pls))?[\s?.!]*$/i;
+
+export const asksServiceList = (message: string): boolean => SERVICE_LIST.test(message);
+
+// ─── "I want an appointment" ─────────────────────────────────────────────────
+// Only the bare request. One that names a service, day or time goes to the booking reader.
+const PLAIN_BOOK = /^\s*(?:(?:hi|hii|hello|hey|ok|okay)\b[\s,!.]*)?(?:(?:please|pls|plz)\s+)?(?:(?:i\s+(?:want|need|would like)(?:\s+to)?|i'd like(?:\s+to)?|i wanna|(?:can|could)\s+(?:you|u|i|we))\s+)?(?:(?:please|pls|plz)\s+)?(?:(?:book|make|take|get|schedule|fix)\s+)?(?:(?:an?|my|one)\s+)?(?:new\s+)?(?:appointment|appoinment|apointment|appointement|booking|appt)(?:\s+(?:please|pls|plz))?[\s?.!🙏]*$/iu;
+export const asksToBook = (message: string): boolean => PLAIN_BOOK.test(message);
+
+// ─── Cancelling or moving a booking ──────────────────────────────────────────
+// `plain`: the whole message is just the request ("cancel it"), so code can act on it without the AI.
+// Otherwise it also says something more (a day, a time), which the booking reader has to pick out.
+export type ChangeRequest = { kind: "cancel" | "reschedule"; plain: boolean };
+
+const PLAIN_CHANGE = /^\s*(?:(?:hi|hii|hello|hey|ok|okay|sorry)\b[\s,!.]*)?(?:(?:please|pls|plz)\s+)?(?:(?:i\s+(?:want|need|have|would like)\s+to|i'd like to|i wanna|(?:can|could)\s+(?:you|u|i|we))\s+)?(?:(?:please|pls|plz)\s+)?(cancel|re-?schedule|postpone|prepone)(?:\s+(?:it|this|that|(?:(?:my|the|this|that)\s+)?(?:appointment|booking|appt)))?(?:\s+(?:please|pls|plz))?[\s?.!🙏]*$/iu;
+const CHANGE_WORDS = /\b(?:(cancel)|(re-?schedule|postpone|prepone)|(?:move|change|shift)\b[^.?!]*\b(?:appointment|booking|appt))\b/i;
+// Asking about the rules is a question, not a request to change anything.
+const ABOUT_THE_RULES = /\b(?:policy|fees?|charges?|penalty|notice|how much|do not|don'?t)\b/i;
+
+export function changeRequest(message: string): ChangeRequest | null {
+    const plain = PLAIN_CHANGE.exec(message);
+    if (plain) return { kind: plain[1].toLowerCase() === "cancel" ? "cancel" : "reschedule", plain: true };
+    const found = CHANGE_WORDS.exec(message);
+    if (!found || ABOUT_THE_RULES.test(message)) return null;
+    return { kind: found[1] ? "cancel" : "reschedule", plain: false };
+}
+
 // ─── Opening hours ────────────────────────────────────────────────────────────
 export type HoursSlot = { day_of_week: number; is_open: boolean; open_time: string | null; close_time: string | null };
 
@@ -92,7 +121,9 @@ const LINK = /(https?:\/\/[^\s)]+|www\.[^\s)]+|\b[a-z0-9-]+\.(com|in|net|org|io|
 const numbersIn = (s: string): string[] => (s.replace(/(\d),(?=\d)/g, "$1").match(/\d+/g) ?? []).map((n) => String(Number(n)));
 
 const OFFER_WORDS = /%|\b(discounts?|offers?|free|cashback|complimentary)\b/gi;
-const offerWords = (s: string): string[] => (s.match(OFFER_WORDS) ?? []).map((w) => w.toLowerCase().replace(/^(discount|offer)s$/, "$1"));
+// "We offer facials" names no deal. "We offer 20% off" or "a free facial" is still caught by the other words.
+const PLAIN_OFFER = /\b(?:we|you)(?:\s+(?:also|do))?\s+offer\b(?!s)/gi;
+const offerWords = (s: string): string[] => (s.replace(PLAIN_OFFER, " ").match(OFFER_WORDS) ?? []).map((w) => w.toLowerCase().replace(/^(discount|offer)s$/, "$1"));
 // The assistant gives no advice or opinions of its own.
 const ADVICE = /\b(recommend\w*|suggest\w*|advise\w*|you should|you could try|i think|in my opinion|personally)\b/i;
 
@@ -109,6 +140,8 @@ export function replyProblem(text: string, facts: string, bookingUrl: string | n
 
     const salonWrote = new Set(offerWords(faq));
     if (offerWords(withoutBookingLink).some((w) => !salonWrote.has(w))) return "offer";
+    // "We offer an offer" style deals: the article gives it away.
+    if (/\boffer\s+(?:a|an)\s+(?:special\s+)?(?:deal|price|rate)\b/i.test(withoutBookingLink)) return "offer";
     if (ADVICE.test(withoutBookingLink) && !ADVICE.test(faq)) return "advice";
     if (/\b(booked|confirmed|reserved|scheduled)\b/i.test(withoutBookingLink)) return "claims_booking";
 

@@ -18,8 +18,8 @@ import { receptionistRepository as repo, type BookingDraft, type PauseReason } f
 import { asksWhoStylists, confirmBooking, priceLabel, confirmedByYes, extractionPrompt, isNo, loadBookingContext, nextStep, parseExtraction, type BookingContext, type Extraction, type Turn } from "./receptionist.booking";
 import { confirmChange, manageStep } from "./receptionist.manage";
 import { stepTimer, type StepTimer } from "./receptionist.timing";
-import { asksForDiscount, describeHours, handoffTopic, isOpenAt, parseDecision, replyProblem, type Decision, type HoursSlot } from "./receptionist.rules";
-import { servicesForQuestion } from "./receptionist.catalog";
+import { asksForDiscount, asksServiceList, asksToBook, changeRequest, describeHours, handoffTopic, isOpenAt, parseDecision, replyProblem, type Decision, type HoursSlot } from "./receptionist.rules";
+import { servicesForQuestion, topCategories } from "./receptionist.catalog";
 
 // A booking takes several messages, so the per-chat limit leaves room for one with some changes of mind.
 export const LIMITS = { perChatPerHour: 20, perSalonPerDay: 200, maxServices: 60, maxProducts: 40, maxPackages: 20, maxMemberships: 20, maxStaff: 40, history: 8, formRepeatMinutes: 60 };
@@ -38,6 +38,22 @@ export const HANDOFF_MESSAGE = "Thanks for your message. Our team will reply to 
 // For these two the assistant carries on: staff are told, and the client can keep asking.
 export const DISCOUNT_MESSAGE = "I'm not able to change prices from here, but I've passed your request to our team and they can reply to you. I can still help with services, timings or a booking.";
 export const UNSURE_MESSAGE = "I'm not sure about that one, so I've asked our team to reply to you here. I can still help with services, prices, timings or a booking.";
+const MAX_CATEGORIES_SHOWN = 10;
+
+/** The salon's own service categories, so a long menu is never poured into one message. */
+export function serviceListMessage(services: Array<{ name: string; category_name?: string | null }>): string | null {
+    const categories = topCategories(services, MAX_CATEGORIES_SHOWN + 1);
+    if (categories.length) {
+        const more = categories.length > MAX_CATEGORIES_SHOWN ? " and more" : "";
+        return `Our services include: ${categories.slice(0, MAX_CATEGORIES_SHOWN).join(", ")}${more}. Which one are you interested in? You can also type a service name.`;
+    }
+    // No categories saved: a short menu can be named in full.
+    if (services.length && services.length <= MAX_CATEGORIES_SHOWN) {
+        return `Our services are: ${services.map((s) => s.name).join(", ")}. Which one are you interested in?`;
+    }
+    return services.length ? "Which service are you looking for? Type its name and I'll share the details." : null;
+}
+
 // Said by code, so an off-topic message is never answered or played along with.
 export const offTopicMessage = (salonName: string) =>
     `I can only help with ${salonName}: services, prices, packages, memberships, products, our team, timings and bookings. What can I help you with?`;
@@ -212,8 +228,19 @@ async function askAi(salonId: string, system: string, history: Array<{ direction
     }
 }
 
+// Messages that end a booking task. With no YES step, a day and time from a finished booking must never be read again.
+const TASK_ENDED = ["Booked!", "Done! Your ", " is cancelled.", BOOKING_ABANDONED, CHANGE_ABANDONED];
+
+export function sinceLastTask<T extends { direction: string; body: string | null }>(history: T[]): T[] {
+    for (let i = history.length - 1; i >= 0; i--) {
+        const body = history[i].body ?? "";
+        if (history[i].direction === "OUTBOUND" && TASK_ENDED.some((mark) => body.includes(mark))) return history.slice(i + 1);
+    }
+    return history;
+}
+
 const readBooking = async (ctx: BookingContext, draft: BookingDraft | null, history: Array<{ direction: string; body: string | null }>): Promise<Extraction | null> =>
-    parseExtraction(await askAi(ctx.salonId, extractionPrompt(ctx, draft), history));
+    parseExtraction(await askAi(ctx.salonId, extractionPrompt(ctx, draft), sinceLastTask(history)));
 
 async function handle(salonId: string, msg: InboundMessage, timer: StepTimer): Promise<void> {
     timer.mark("save to inbox");
@@ -307,7 +334,13 @@ async function handle(salonId: string, msg: InboundMessage, timer: StepTimer): P
     };
 
     // Sends one step of a booking, then remembers where it got to (only after the client has actually been told).
-    const bookingTurn = async (turn: Turn) => {
+    const bookingTurn = async (turn: Turn): Promise<void> => {
+        if (turn.kind === "book") {
+            if (!(await stillOurs())) return;
+            // Cleared first, so another message can't book it a second time.
+            await repo.clearBookingDraft(salonId, phone);
+            return bookingTurn(await confirmBooking(turn.ctx, turn.draft));
+        }
         if (turn.kind === "handoff") {
             logger.info("[receptionist] booking passed to staff", { salonId, why: turn.why });
             return handoff("handoff", { message: turn.text });
@@ -374,6 +407,27 @@ async function handle(salonId: string, msg: InboundMessage, timer: StepTimer): P
                 if (intent !== "other") return await bookingTurn(await act(bookingCtx, draft, intent, said));
                 // A side question: answer it below. A summary no longer stands, so a later "yes" can't mean it.
                 await repo.saveBookingDraft(salonId, phone, { ...draft, step: "collect" });
+            } else {
+                // Cancelling and moving must not depend on how the general answer step reads the message.
+                if (asksToBook(msg.text)) return await bookingTurn(await nextStep(bookingCtx, null, { ...NO_WORDS, intent: "book" }));
+                const change = changeRequest(msg.text);
+                if (change?.plain) return await bookingTurn(await act(bookingCtx, null, change.kind, { ...NO_WORDS, intent: change.kind }));
+                if (change) {
+                    const said = await timedAi("AI reads booking", readBooking(bookingCtx, null, history));
+                    if (said?.intent === "cancel" || said?.intent === "reschedule") return await bookingTurn(await act(bookingCtx, null, said.intent, said));
+                }
+            }
+        }
+
+        // Answered from the salon's own list, without the AI.
+        if (asksServiceList(msg.text)) {
+            const list = serviceListMessage(await repo.catalogue(salonId));
+            if (list) {
+                if (!(await stillOurs())) return;
+                await deliver(intro + list);
+                if (intro) await repo.markIntroduced(salonId, phone);
+                await repo.finishReply(claim.id, "reply");
+                return;
             }
         }
 

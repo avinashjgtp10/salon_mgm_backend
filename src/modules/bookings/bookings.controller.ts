@@ -2,6 +2,9 @@ import { Request, Response, NextFunction } from "express";
 import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { bookingsService } from "./bookings.service";
+import { bookingVisitsRepository } from "./booking-visits.repository";
+import { isVisitId } from "./bookings.validator";
+import logger from "../../config/logger";
 import { PublicBookingRequest } from "./bookings.types";
 
 export const bookingsController = {
@@ -57,6 +60,17 @@ export const bookingsController = {
         }
     },
 
+    // Always 204: counting is never the customer's problem.
+    async recordVisit(req: Request, res: Response) {
+        const { salon_id, visit_id, step, from_meta_ad } = req.body;
+        try {
+            await bookingVisitsRepository.record(salon_id, visit_id, step, from_meta_ad === true);
+        } catch (err: any) {
+            logger.warn("[booking-visits] visit not counted", { message: err?.message });
+        }
+        return res.status(204).end();
+    },
+
     async createBooking(req: Request, res: Response, next: NextFunction) {
         try {
             const body = req.body as PublicBookingRequest;
@@ -64,6 +78,13 @@ export const bookingsController = {
                 throw new AppError(400, "Missing required booking details", "VALIDATION_ERROR");
             }
             const booking = await bookingsService.createBooking(body);
+            // Counted here, not in the service, which WhatsApp bookings share. Not awaited: a counting problem must
+            // not delay or fail a booking that is already saved.
+            const visitId: unknown = req.body?.visit_id;
+            if (isVisitId(visitId) && booking?.id) {
+                bookingVisitsRepository.markBooked(body.salon_id, visitId, String(booking.id))
+                    .catch((err) => logger.warn("[booking-visits] booking not counted", { message: err?.message }));
+            }
             return sendSuccess(res, 201, booking, "Booking created successfully");
         } catch (err) {
             return next(err);
