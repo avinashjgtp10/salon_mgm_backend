@@ -98,7 +98,7 @@ async function transition(userId: string, salonId: string, now: Date, action: (c
   return staffAttendanceState(userId, salonId, now);
 }
 
-export async function staffSelfCheckIn(userId: string, salonId: string, now = new Date(), location: string | null = null) {
+export async function staffSelfCheckIn(userId: string, salonId: string, now = new Date(), location: string | null = null, punchTime = now) {
   let resumed: { record: Attendance; brk: AttendanceBreak } | null = null;
   let punch: { staffId: string; date: string; before: Snapshot | null | undefined } | null = null;
   const next = await transition(userId, salonId, now, async (client, state, record, breaks) => {
@@ -111,13 +111,18 @@ export async function staffSelfCheckIn(userId: string, salonId: string, now = ne
       resumed = { record: record!, brk: { ...active, actual_end: now.toISOString() } };
     } else {
       if (record?.check_in) throw new AppError(409, "You are already working.", "ALREADY_CHECKED_IN");
+      if (punchTime.getTime() !== now.getTime()) {
+        const timeZone = await getSalonTimezone(salonId);
+        const day = (date: Date) => date.toLocaleDateString("en-CA", { timeZone });
+        if (day(punchTime) !== day(now)) throw new AppError(400, "Choose a check-in time for today.", "INVALID_PUNCH_TIME");
+      }
       await assertNoOpenPreviousSession(state.staff_id, state.date);
       punch = { staffId: state.staff_id, date: state.date, before: await snapshotDay(salonId, state.staff_id, state.date, client) };
       await client.query(`INSERT INTO attendance (salon_id, staff_id, date, check_in, status, source, check_in_location, scheduled_start, scheduled_end)
         VALUES ($1,$2,$3::date,$4,'present','manual',$5,$6,$7)
         ON CONFLICT (salon_id,staff_id,date) DO UPDATE SET check_in = EXCLUDED.check_in,
         check_in_location = EXCLUDED.check_in_location, scheduled_start = EXCLUDED.scheduled_start, scheduled_end = EXCLUDED.scheduled_end, updated_at = NOW()`,
-        [salonId, state.staff_id, state.date, now.toISOString(), location, state.shift_start, state.shift_end]);
+        [salonId, state.staff_id, state.date, punchTime.toISOString(), location, state.shift_start, state.shift_end]);
     }
     if (record) await client.query("UPDATE attendance SET updated_at = NOW() WHERE id = $1", [record.id]);
   }, () => { if (resumed) void notifyAttendanceBreak(resumed.record, resumed.brk, "end"); });
@@ -154,7 +159,7 @@ export async function staffSelfStartBreak(userId: string, salonId: string, body:
   }, () => { if (started) void notifyAttendanceBreak(started.record, started.brk, "start"); });
 }
 
-export async function staffSelfCheckOut(userId: string, salonId: string, now = new Date(), location: string | null = null) {
+export async function staffSelfCheckOut(userId: string, salonId: string, now = new Date(), location: string | null = null, punchTime = now) {
   let punch: { staffId: string; date: string; before: Snapshot | null | undefined } | null = null;
   const next = await transition(userId, salonId, now, async (client, _state, record, breaks) => {
     if (_state.pending_checkout) throw new AppError(409, "Confirm the pending checkout to use the previous day's assigned schedule end.", "PENDING_CHECKOUT_CONFIRMATION_REQUIRED");
@@ -162,10 +167,10 @@ export async function staffSelfCheckOut(userId: string, salonId: string, now = n
     if (record.check_out) throw new AppError(409, "This attendance day is complete.", "ALREADY_CHECKED_OUT");
     if (breaks.some(item => !item.actual_end)) throw new AppError(409, "Check in from your break before final checkout.", "ON_BREAK");
     const last = breaks.length ? breaks[breaks.length - 1].actual_end! : record.check_in;
-    if (now <= new Date(last)) throw new AppError(400, "Checkout must be after your current check-in.", "INVALID_CHECKOUT");
-    const activity = attendanceActivity(record, breaks, now);
+    if (punchTime <= new Date(last)) throw new AppError(400, "Checkout must be after your current check-in.", "INVALID_CHECKOUT");
+    const activity = attendanceActivity(record, breaks, punchTime);
     punch = { staffId: _state.staff_id, date: _state.date, before: await snapshotDay(salonId, _state.staff_id, _state.date, client) };
-    await client.query(`UPDATE attendance SET check_out = $2, hours_worked = $3, check_out_location = COALESCE($4, check_out_location), updated_at = NOW() WHERE id = $1`, [record.id, now.toISOString(), Number((activity.total_worked_seconds / 3600).toFixed(2)), location]);
+    await client.query(`UPDATE attendance SET check_out = $2, hours_worked = $3, check_out_location = COALESCE($4, check_out_location), updated_at = NOW() WHERE id = $1`, [record.id, punchTime.toISOString(), Number((activity.total_worked_seconds / 3600).toFixed(2)), location]);
   });
   const checkedOut = punch as { staffId: string; date: string; before: Snapshot | null | undefined } | null;
   if (checkedOut) await logPunch({ salonId, ...checkedOut, action: "check_out", source: "app", userId });

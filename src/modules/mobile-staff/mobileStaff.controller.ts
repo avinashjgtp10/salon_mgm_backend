@@ -71,6 +71,15 @@ const serviceStaffIds = (services: unknown): string[] => {
 
 // Location captured by the app at the punch: the address text, or the raw
 // coordinates when no address could be resolved. Anything else is ignored.
+function selectedPunchTime(value: unknown, now: Date): Date {
+  if (value === undefined) return now;
+  const time = typeof value === "string" ? new Date(value) : null;
+  if (!time || !Number.isFinite(time.getTime()) || time.toISOString() !== value || time > now) {
+    throw new AppError(400, "Choose a valid time at or before the current time.", "INVALID_PUNCH_TIME");
+  }
+  return time;
+}
+
 const punchLocation = (body: unknown): string | null => {
   const input = (body && typeof body === "object" ? body : {}) as {
     location?: unknown; latitude?: unknown; longitude?: unknown;
@@ -222,7 +231,8 @@ export const mobileStaffController = {
   async checkIn(req: MobileStaffRequest, res: Response, next: NextFunction) {
     try {
       const { userId, salonId } = getStaff(req);
-      const state = await staffSelfCheckIn(userId, salonId, new Date(), punchLocation(req.body));
+      const now = new Date();
+      const state = await staffSelfCheckIn(userId, salonId, now, punchLocation(req.body), selectedPunchTime(req.body?.punch_time, now));
       return sendSuccess(res, 200, { self_attendance: state }, "Checked in successfully");
     } catch (err) { return next(err); }
   },
@@ -242,9 +252,10 @@ export const mobileStaffController = {
       if (pendingId !== undefined && (typeof pendingId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pendingId))) {
         throw new AppError(400, "A valid pending attendance id is required.", "VALIDATION_ERROR");
       }
+      const now = new Date();
       const state = pendingId
         ? await staffSelfCompletePendingCheckOut(userId, salonId, pendingId)
-        : await staffSelfCheckOut(userId, salonId, new Date(), punchLocation(req.body));
+        : await staffSelfCheckOut(userId, salonId, now, punchLocation(req.body), selectedPunchTime(req.body?.punch_time, now));
       return sendSuccess(res, 200, { self_attendance: state }, "Checked out successfully");
     } catch (err) { return next(err); }
   },
