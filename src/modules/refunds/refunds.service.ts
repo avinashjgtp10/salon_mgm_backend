@@ -6,12 +6,16 @@ import { AppError } from "../../middleware/error.middleware";
 import { appointmentsRepository } from "../appointments/appointments.repository";
 import { salesRepository } from "../sales/sales.repository";
 import { refundsRepository } from "./refunds.repository";
-import { buildRefundLines, priceSelection, round2, summarize } from "./refunds.calc";
-import { CreateRefundBody, RefundLine, RefundSummary } from "./refunds.types";
+import { priceSelection, round2, summarize } from "./refunds.calc";
+import { computeState } from "./refunds.state";
+import { returnableStock, returnToStock } from "./refunds.stock";
+import { creditEwallet } from "./refunds.wallet";
+import { assertCommissionColumn, syncRefundCommission } from "./refunds.commission";
+import { CreateRefundBody } from "./refunds.types";
 
 // These move balances rather than money, or aren't a way of paying money back.
-// eWallet credit arrives in stage 1B.
-const BLOCKED_METHODS = new Set(["ewallet", "e-wallet", "membership", "package", "split"]);
+const BLOCKED_METHODS = new Set(["membership", "package", "split"]);
+const EWALLET_METHODS = new Set(["ewallet", "e-wallet"]);
 
 async function loadBill(salonId: string, appointmentId: string) {
     const appointment: any = await appointmentsRepository.findById(appointmentId);
@@ -20,35 +24,6 @@ async function loadBill(salonId: string, appointmentId: string) {
     }
     const sale: any = await salesRepository.findByAppointmentId(appointmentId);
     return { appointment, sale };
-}
-
-async function computeState(
-    appointment: any,
-    sale: any,
-    db?: Parameters<typeof refundsRepository.refundedTotal>[1],
-): Promise<{ lines: RefundLine[]; summary: RefundSummary }> {
-    const [payments, refunded, priorRefunds, saleItems] = await Promise.all([
-        refundsRepository.paymentTotals(appointment.id, db),
-        refundsRepository.refundedTotal(appointment.id, db),
-        refundsRepository.refundedLines(appointment.id, db),
-        salesRepository.findItemsBySaleId(sale.id),
-    ]);
-
-    // A fully paid bill can never have received more than it was invoiced for
-    // (1 allows for round-off). Guards against an overpayment typed at checkout.
-    const invoiced = Number(sale.total_amount) || 0;
-    const received = payments.due <= 0 && invoiced > 0 ? Math.min(payments.received, invoiced + 1) : payments.received;
-    const summary = summarize(received, payments.due, refunded);
-
-    const lines = buildRefundLines({
-        saleItems: saleItems as any[],
-        coveredServices: (appointment.services ?? []).filter((s: any) => s.is_package_service),
-        taxBreakdown: payments.taxBreakdown,
-        billed: summary.billed,
-        priorRefunds,
-    });
-
-    return { lines, summary };
 }
 
 export const refundsService = {
@@ -60,9 +35,16 @@ export const refundsService = {
         const { appointment, sale } = await loadBill(salonId, appointmentId);
         const history = await refundsRepository.listByAppointment(appointmentId);
         if (!sale || !["paid", "partial"].includes(appointment.status)) {
-            return { lines: [], summary: summarize(0, 0, 0), history };
+            return { lines: [], summary: summarize(0, 0, 0), history, can_refund_to_ewallet: false };
         }
-        return { ...(await computeState(appointment, sale)), history };
+        const { lines, summary } = await computeState(appointment, sale);
+        const stock = lines.some((l) => l.item_type === "product") ? await returnableStock(salonId, sale.id) : null;
+        return {
+            lines: lines.map((l) => ({ ...l, restockable: l.item_type === "product" && !!l.item_id && !!stock?.has(l.item_id) })),
+            summary,
+            history,
+            can_refund_to_ewallet: !!appointment.client_id,
+        };
     },
 
     async create(salonId: string, appointmentId: string, userId: string, body: CreateRefundBody) {
@@ -74,6 +56,14 @@ export const refundsService = {
 
         const blocked = body.payment_methods.find((p) => BLOCKED_METHODS.has(p.method.trim().toLowerCase()));
         if (blocked) throw new AppError(400, `A refund can't be paid by '${blocked.method}'`, "VALIDATION_ERROR");
+
+        // Saved under one name, however it was typed.
+        const methods = body.payment_methods.map((p) =>
+            EWALLET_METHODS.has(p.method.trim().toLowerCase()) ? { ...p, method: "eWallet" } : p);
+        const toEwallet = round2(methods.filter((p) => p.method === "eWallet").reduce((s, p) => s + p.amount, 0));
+        if (toEwallet > 0 && !appointment.client_id) {
+            throw new AppError(400, "A walk-in bill has no eWallet. Choose another way to return the money.", "VALIDATION_ERROR");
+        }
 
         const client = await pool.connect();
         try {
@@ -90,6 +80,7 @@ export const refundsService = {
                 return this.getForAppointment(salonId, appointmentId);
             }
 
+            await assertCommissionColumn(client);
             const { lines, summary } = await computeState(appointment, sale, client);
             if (summary.refundable <= 0) throw new AppError(400, "There is nothing left to refund on this bill", "NOTHING_TO_REFUND");
 
@@ -100,7 +91,7 @@ export const refundsService = {
                 if (pick.quantity > line.available_quantity) {
                     throw new AppError(400, `Only ${line.available_quantity} of '${line.name}' can still be refunded`, "VALIDATION_ERROR");
                 }
-                return { line, quantity: pick.quantity };
+                return { line, quantity: pick.quantity, restock: pick.restock === true };
             });
 
             const priced = priceSelection(picks, summary.refundable);
@@ -119,13 +110,25 @@ export const refundsService = {
                 amount: priced.total,
                 tax_amount: priced.tax,
                 reason: body.reason,
-                payment_methods: body.payment_methods,
+                payment_methods: methods,
                 request_id: body.request_id,
                 created_by: userId,
             }, client);
 
-            for (const item of priced.items) {
+            for (const [index, item] of priced.items.entries()) {
+                // priced.items is in the same order as picks.
+                const restock = picks[index].restock;
+                if (restock) {
+                    if (item.line.item_type !== "product" || !item.line.item_id) {
+                        throw new AppError(400, `'${item.line.name}' can't be returned to stock`, "VALIDATION_ERROR");
+                    }
+                    await returnToStock(client, {
+                        salonId, saleId: sale.id, refundId, reference: sale.invoice_number ? String(sale.invoice_number) : null,
+                        productId: item.line.item_id, name: item.line.name, quantity: item.quantity, userId,
+                    });
+                }
                 await refundsRepository.insertItem(refundId, {
+                    restocked: restock,
                     line_key: item.line.line_key,
                     item_type: item.line.item_type,
                     item_id: item.line.item_id,
@@ -136,6 +139,14 @@ export const refundsService = {
                     tax_amount: item.tax,
                 }, client);
             }
+
+            if (toEwallet > 0) {
+                await creditEwallet(client, {
+                    salonId, clientId: appointment.client_id, amount: toEwallet, refundId,
+                    note: `Refund: ${body.reason}`, userId,
+                });
+            }
+            await syncRefundCommission(client, appointment, sale);
 
             await client.query("COMMIT");
             logger.info("refundsService.create success", { refundId, appointmentId, amount: priced.total });

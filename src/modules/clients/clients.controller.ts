@@ -12,6 +12,8 @@ import { clientsService } from "./clients.service";
 import { clientsRepository } from "./clients.repository";
 import { ClientsListQuery, CreateClientBody, UpdateClientBody, CampaignFilterParams, PackageMembershipFilter, BlockedStatusFilter, DatesSavedFilter } from "./clients.types";
 import pool from "../../config/database";
+import netPool from "../refunds/refunds.netPool";
+import { withRefundedAmounts } from "../refunds/refunds.repository";
 import { resolveClientExportColumns, buildClientExportRows } from "./clients.export-columns";
 import { getSalonCurrency, formatMoneyAscii, dateLocale } from "../../config/currency";
 
@@ -838,7 +840,7 @@ export const clientsController = {
                 //    money when a visit is settled from a wallet balance (that value was
                 //    already recognized as revenue when the wallet was funded/the
                 //    membership was sold), so it shouldn't inflate a client's spend.
-                pool.query(
+                netPool.query(
                     `SELECT COALESCE(SUM(
                         GREATEST(0, paid_amount - COALESCE(ewallet_used, 0) - COALESCE(membership_wallet_used, 0))
                      ), 0) AS lifetime_spend
@@ -897,7 +899,9 @@ export const clientsController = {
                                               ?? apptRes.rows[0]?.scheduled_at
                                               ?? null,
                 },
-                appointments: apptRes.rows,
+                // Visit rows keep their billed amounts (they print as invoices);
+                // refunded_amount lets the screen take refunds off total spend.
+                appointments: await withRefundedAmounts(apptRes.rows),
                 sales:        salesRes.rows,
                 packages:     pkgRows,
                 memberships:  memRes.rows,
