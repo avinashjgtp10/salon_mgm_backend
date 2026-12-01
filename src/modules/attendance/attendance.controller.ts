@@ -1,3 +1,4 @@
+import { staffHasPermission } from "../../middleware/permission.middleware";
 import logger from "../../config/logger";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import pool from "../../config/database";
@@ -25,7 +26,38 @@ async function assertStaffScope(req: AuthRequest, staffId: string) {
   const { rows } = await pool.query("SELECT user_id FROM staff WHERE id = $1 AND salon_id = $2", [staffId, salonId]);
   if (!rows.length || (isMobileStaffRequest(req) && rows[0].user_id !== req.user?.userId)) throw new AppError(403, "Attendance access denied", "FORBIDDEN");
 }
+async function mayCorrectTeam(req: AuthRequest) {
+  const user = req.user;
+  if (!user?.salonId) return false;
+  if (user.role === "salon_owner" || user.role === "admin") return true;
+  if (!await staffHasPermission(user, "edit_attendance")) return false;
+  const manager = await pool.query(
+    "SELECT 1 FROM staff s JOIN roles r ON r.id = s.role_id WHERE s.user_id=$1 AND s.salon_id=$2 AND lower(r.name)='manager'",
+    [user.userId, user.salonId]);
+  return manager.rowCount === 1;
+}
+
 export const attendanceController = {
+    async correctionRecords(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            if (!await mayCorrectTeam(req)) throw new AppError(403, "Attendance access denied", "FORBIDDEN");
+            const date = String(req.query.date ?? "");
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new AppError(400, "Select an attendance date", "INVALID_DATE");
+            const rows = await attendanceRepository.findBySalonAndDate(req.user!.salonId!, date);
+            return sendSuccess(res, 200, rows, "Attendance records");
+        } catch (err) { return next(err); }
+    },
+    async editHistory(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            if (!await mayCorrectTeam(req)) throw new AppError(403, "Attendance access denied", "FORBIDDEN");
+            const { rows } = await pool.query(
+              `SELECT h.*, COALESCE(NULLIF(trim(concat(u.first_name, ' ', u.last_name)), ''), h.editor_id::text) AS editor
+               FROM attendance_time_edits h LEFT JOIN users u ON u.id=h.editor_id
+               WHERE h.salon_id=$1 AND h.attendance_id=$2 ORDER BY h.edited_at DESC, h.id DESC`,
+              [req.user!.salonId, req.params.id]);
+            return sendSuccess(res, 200, rows, "Attendance edit history");
+        } catch (err) { return next(err); }
+    },
 
     // ── Settings ──────────────────────────────────────────────────────────────
 
@@ -216,8 +248,14 @@ export const attendanceController = {
             if (!id) throw new AppError(400, "id is required", "VALIDATION_ERROR");
             const existing = await attendanceRepository.findById(id);
             if (!existing) throw new AppError(404, "Attendance not found", "NOT_FOUND");
-            await assertStaffScope(req, existing.staff_id);
-            const record = await attendanceService.updateRecord(id, req.body as UpdateAttendanceBody);
+            if (existing.salon_id !== req.user?.salonId) throw new AppError(403, "Attendance access denied", "FORBIDDEN");
+            const team = await mayCorrectTeam(req);
+            if (!team) {
+                if (!isMobileStaffRequest(req)) throw new AppError(403, "Attendance access denied", "FORBIDDEN");
+                await assertStaffScope(req, existing.staff_id);
+                if (req.body.status !== undefined) throw new AppError(403, "Status editing requires attendance permission", "FORBIDDEN");
+            }
+            const record = await attendanceService.updateRecord(id, req.body as UpdateAttendanceBody, req.user!.userId, team);
             return sendSuccess(res, 200, record, "Attendance updated");
         } catch (err) { return next(err); }
     },

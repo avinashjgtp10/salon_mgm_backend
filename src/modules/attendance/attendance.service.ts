@@ -568,19 +568,23 @@ export const attendanceService = {
 
     // ── Edit existing record ──────────────────────────────────────────────────
 
-    async updateRecord(id: string, patch: UpdateAttendanceBody): Promise<Attendance> {
+    async updateRecord(id: string, patch: UpdateAttendanceBody, editor: string, team: boolean): Promise<Attendance> {
         const existing = await attendanceRepository.findById(id);
         if (!existing) throw new AppError(404, "Attendance record not found", "NOT_FOUND");
         // The web Edit dialog always resends the current punches at minute
         // precision, so a punch only counts as changed when its minute differs.
         const changed = (next: string | undefined, current: string | null | undefined) =>
             next !== undefined && (!current || Math.floor(Date.parse(next) / 60_000) !== Math.floor(Date.parse(current) / 60_000));
+        for (const value of [patch.check_in, patch.check_out]) {
+            if (value !== undefined && (typeof value !== "string" || !Number.isFinite(Date.parse(value)))) throw new AppError(400, "Invalid attendance time", "INVALID_TIME");
+        }
         const checkInChanged  = changed(patch.check_in, existing.check_in);
         const checkOutChanged = changed(patch.check_out, existing.check_out);
-        if (existing.break_count && (checkInChanged || checkOutChanged)) throw new AppError(409, "Punch edits cannot overwrite break history.", "HAS_BREAK_HISTORY");
+        if (!team && existing.break_count && (checkInChanged || checkOutChanged)) throw new AppError(409, "Punch edits cannot overwrite break history.", "HAS_BREAK_HISTORY");
 
         const checkIn  = checkInChanged  ? patch.check_in  : existing.check_in  ?? undefined;
         const checkOut = checkOutChanged ? patch.check_out : existing.check_out ?? undefined;
+        if (checkOut && !checkIn) throw new AppError(400, "Enter a check-in before check-out", "INVALID_CHECKOUT");
         if (checkIn && checkOut && Date.parse(checkOut) <= Date.parse(checkIn)) {
             throw new AppError(400, "You cannot check out before the check-in time. Select a time after check-in.", "INVALID_CHECKOUT");
         }
@@ -597,9 +601,10 @@ export const attendanceService = {
         // gross hours equal worked hours here.
         if (patch.status === undefined && (checkInChanged || checkOutChanged) && checkIn && checkOut) {
             const settings = await attendanceService.getSettings(existing.salon_id);
-            finalPatch.status = calcStatus(checkIn, checkOut, settings);
+            const netHours = hoursFromTimestamps(checkIn, checkOut) - (existing.total_break_seconds ?? 0) / 3600;
+            finalPatch.status = calcStatus(checkIn, checkOut, settings, netHours);
         }
-        const saved = await attendanceRepository.updateById(id, finalPatch);
+        const saved = await attendanceRepository.updateById(existing, finalPatch, editor, team);
         emitAttendanceUpdated(existing.salon_id);
         return saved;
     },

@@ -52,6 +52,8 @@ router.post("/:id/complete-checkout", authMiddleware, ownerAdmin, attendanceCont
 
 // Activity log of punches, and undoing an accidental one. Owners and admins always; a manager (staff) needs the
 // "Undo Check-In / Check-Out" permission. Seeing the log needs that or the attendance list permission.
+router.get("/corrections", authMiddleware, ownerAdminStaff, attendanceController.correctionRecords);
+router.get("/:id/edit-history", authMiddleware, ownerAdminStaff, attendanceController.editHistory);
 router.get("/actions",                authMiddleware, ownerAdminStaff, requireAnyPermission(["undo_attendance", "view_attendance_list"]), attendanceController.listActions);
 router.post("/actions/:actionId/undo", authMiddleware, ownerAdminStaff, requirePermission("undo_attendance"), attendanceController.undoAction);
 
