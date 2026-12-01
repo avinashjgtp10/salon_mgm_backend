@@ -5,6 +5,7 @@ import logger from "../../config/logger";
 import { commissionCalculationService } from "../commission/commissionCalculation.service";
 import { tipCalculationService } from "../tips/tipCalculation.service";
 import { salesRepository } from "./sales.repository";
+import { assertBillNotRefunded } from "../refunds/refunds.lock";
 import { Sale, SaleItem, CreateSaleBody, UpdateSaleBody, CheckoutSaleBody } from "./sales.types";
 import { paymentsRepository } from "../payments/payments.repository";
 import { appointmentsRepository } from "../appointments/appointments.repository";
@@ -88,6 +89,7 @@ export const salesService = {
     async delete(id: string): Promise<Sale> {
         const existing = await salesRepository.findById(id);
         if (!existing) throw new AppError(404, "Sale not found", "NOT_FOUND");
+        await assertBillNotRefunded(existing.appointment_id, "deleted");
         const deleted = await salesRepository.deleteById(id);
         if (!deleted) throw new AppError(500, "Failed to delete sale", "INTERNAL_ERROR");
         logger.info("salesService.delete success", { saleId: id });
@@ -98,6 +100,7 @@ export const salesService = {
         const { id, patch } = params;
         const existing = await salesRepository.findById(id);
         if (!existing) throw new AppError(404, "Sale not found", "NOT_FOUND");
+        await assertBillNotRefunded(existing.appointment_id, "edited");
         const sale = await salesRepository.update(id, patch);
         const updatedItems = await salesRepository.findItemsBySaleId(id);
 

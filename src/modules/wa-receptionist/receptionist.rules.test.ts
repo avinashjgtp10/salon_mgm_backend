@@ -1,4 +1,4 @@
-import { asksForDiscount, describeHours, handoffTopic, isOpenAt, parseDecision, replyProblem, type HoursSlot } from "./receptionist.rules";
+import { asksForDiscount, asksServiceList, changeRequest, describeHours, handoffTopic, isOpenAt, parseDecision, replyProblem, type HoursSlot } from "./receptionist.rules";
 
 describe("messages that go straight to a person", () => {
     it.each([
@@ -87,6 +87,38 @@ describe("offer words and the Salon FAQ", () => {
         expect(check("It is complimentary.")).toBe("offer");
         expect(replyProblem("Parking is free.", faq, null)).toBe("offer");
     });
+});
+
+describe("asking what services there are", () => {
+    it.each([
+        "what services you provide ", "What services do you offer?", "which services do you have", "what all services are available",
+        "hi, what services do you provide?", "what do you offer?", "show me your service list", "your services?", "can you tell me what treatments you have",
+    ])("is the general question: %s", (m) => expect(asksServiceList(m)).toBe(true));
+
+    it.each([
+        "what hair services do you provide", "which services are in the gold package", "do you offer facials?", "what is the price of your services",
+        "what services does Anu do", "i want to book a service", "what time do you open",
+    ])("is not: %s", (m) => expect(asksServiceList(m)).toBe(false));
+});
+
+describe("'we offer' is not a deal", () => {
+    const check = (text: string) => replyProblem(text, "Facial", null);
+    it("allows it", () => expect(check("Yes, we offer facials.")).toBeNull());
+    it.each(["We offer a discount.", "We offer a free facial.", "We have an offer today.", "We offer a special price."])(
+        "still blocks: %s", (text) => expect(check(text)).toBe("offer"));
+});
+
+describe("asking to cancel or move", () => {
+    it.each(["cancel it", "Cancel", "cancel my appointment", "please cancel my booking", "i want to cancel", "can you cancel it please", "sorry, cancel this 🙏"])(
+        "plain cancel: %s", (m) => expect(changeRequest(m)).toEqual({ kind: "cancel", plain: true }));
+    it.each(["reschedule it", "I want to reschedule my appointment", "can i postpone", "prepone my booking please"])(
+        "plain move: %s", (m) => expect(changeRequest(m)).toEqual({ kind: "reschedule", plain: true }));
+    it("leaves the details to the booking reader", () => {
+        expect(changeRequest("cancel my appointment tomorrow")).toEqual({ kind: "cancel", plain: false });
+        expect(changeRequest("can you move my appointment to friday 5pm")).toEqual({ kind: "reschedule", plain: false });
+    });
+    it.each(["what is your cancellation policy", "is there a cancel fee?", "how much is a haircut", "don't cancel it", "i want to book", "can i change the stylist"])(
+        "is not a request: %s", (m) => expect(changeRequest(m)).toBeNull());
 });
 
 describe("reply checks", () => {

@@ -33,6 +33,24 @@ const fail = (message: string): never => {
 const isNonEmptyString = (v: unknown): v is string =>
   typeof v === "string" && v.trim().length > 0;
 
+const VISIT_STEPS = ["visit", "services", "confirm"];
+
+/** True for a booking page's visit ID. */
+export const isVisitId = (v: unknown): v is string => typeof v === "string" && UUID_RE.test(v);
+
+// "booked" is not a step the browser may report: only the server records it, once the appointment is saved.
+export const validateBookingVisit = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const b = req.body ?? {};
+    if (!isVisitId(b.salon_id)) fail("salon_id must be a valid UUID");
+    if (!isVisitId(b.visit_id)) fail("visit_id must be a valid UUID");
+    if (!VISIT_STEPS.includes(b.step)) fail("step must be visit, services or confirm");
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+};
+
 export const validateCreateBooking = (req: Request, _res: Response, next: NextFunction) => {
   try {
     const b = req.body ?? {};

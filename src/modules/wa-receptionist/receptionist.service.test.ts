@@ -165,6 +165,18 @@ describe("receptionist", () => {
         expect(sendReply.mock.calls[0][2]).toBe(UNSURE_MESSAGE);
     });
 
+    it("answers 'what services you provide' with the salon's categories, without the AI or staff", async () => {
+        repo.catalogue.mockResolvedValue([
+            { name: "Haircut", price: 500, duration: 45, category_name: "Hair" },
+            { name: "Hair Spa", price: 900, duration: 60, category_name: "Hair" },
+            { name: "Gold Facial", price: 900, duration: 60, category_name: "Facial" },
+        ]);
+        await run("what services you provide ");
+        expect(chat).not.toHaveBeenCalled();
+        expect(sendReply.mock.calls[0][2]).toBe("Our services include: Hair, Facial. Which one are you interested in? You can also type a service name.");
+        expect(notify).not.toHaveBeenCalled();
+    });
+
     it("gives the model the Salon FAQ", async () => {
         repo.getSettings.mockResolvedValue({ enabled: true, reply_mode: "always", faq: "Parking: behind the building." });
         await run();
@@ -421,6 +433,58 @@ describe("receptionist", () => {
             expect(sendReply.mock.calls[0][2]).toBe(HANDOFF_MESSAGE);
         });
 
+        const lastDetail = { step: "collect", serviceId: "svc1", date: "2099-03-02", time: "2:30 PM", clientName: "Shubh", asking: "stylist" };
+
+        it("books as soon as the stylist is answered, with no YES", async () => {
+            repo.getBookingDraft.mockResolvedValue(lastDetail);
+            chat.mockResolvedValue({ content: '{"intent":"book","stylist":"any"}' });
+            repo.recentMessages.mockResolvedValue([{ direction: "INBOUND", body: "anyone", wamid: "w1" }]);
+            await run("anyone");
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(create.mock.calls[0][0]).toMatchObject({ client_name: "Shubh" });
+            expect(sendReply.mock.calls[0][2]).toMatch(/^Booked! Haircut on .* at 2:30 PM, .*500\. See you then\.$/);
+            expect(repo.clearBookingDraft.mock.invocationCallOrder[0]).toBeLessThan(create.mock.invocationCallOrder[0]);
+            expect(repo.finishReply).toHaveBeenCalledWith("r1", "booked");
+        });
+
+        it("books nothing directly when staff have stepped in", async () => {
+            repo.getBookingDraft.mockResolvedValue(lastDetail);
+            repo.getChat.mockResolvedValueOnce(free).mockResolvedValueOnce(free).mockResolvedValue({ ...free, paused: true });
+            await run("no");
+            expect(create).not.toHaveBeenCalled();
+        });
+
+        it.each(["I want to book an appointment", "book appointment", "appointment please"])("asks for the details on '%s' without the AI", async (text) => {
+            repo.getBookingDraft.mockResolvedValue(null);
+            await say(text);
+            expect(chat).not.toHaveBeenCalled();
+            expect(sendReply.mock.calls[0][2]).toBe("Can you tell me your name, service, time, and day?");
+        });
+
+        it("never lets the booking reader see a finished booking", async () => {
+            repo.getBookingDraft.mockResolvedValue(null);
+            repo.recentMessages.mockResolvedValue([
+                { direction: "INBOUND", body: "haircut today 3:30", wamid: "x1" },
+                { direction: "OUTBOUND", body: "Booked! Haircut on Monday at 3:30 PM. See you then.", wamid: "o1" },
+                { direction: "INBOUND", body: "cancel my appointment tomorrow", wamid: "w1" },
+            ]);
+            repo.upcomingAppointments.mockResolvedValue([]);
+            chat.mockResolvedValue({ content: '{"intent":"cancel"}' });
+            await run("cancel my appointment tomorrow");
+            const given = chat.mock.calls[0][0].messages[1].content;
+            expect(given).toContain("cancel my appointment tomorrow");
+            expect(given).not.toContain("3:30");
+        });
+
+        it("starts on 'cancel it' without the AI", async () => {
+            repo.getBookingDraft.mockResolvedValue(null);
+            repo.clientsByPhoneKey.mockResolvedValue([]);
+            await say("cancel it");
+            expect(chat).not.toHaveBeenCalled();
+            // No booking for this number here, so it goes to the team, not to the "not sure" reply.
+            expect(sendReply.mock.calls[0][2]).toBe(HANDOFF_MESSAGE);
+        });
+
         it("keeps the booking when the client says no to cancelling", async () => {
             repo.getBookingDraft.mockResolvedValue({ step: "confirm", kind: "cancel", appointmentId: "a1" });
             await say("no");
@@ -441,7 +505,7 @@ describe("receptionist", () => {
             chat.mockResolvedValueOnce({ content: '{"action":"booking_form"}' }).mockResolvedValue({ content: '{"intent":"book","service":"Haircut"}' });
             await say("I want a haircut");
             expect(sendForm).not.toHaveBeenCalled();
-            expect(sendReply.mock.calls[0][2]).toBe("Yes, we do Haircut, it takes about 45 minutes. Which day works for you?");
+            expect(sendReply.mock.calls[0][2]).toBe("Yes, we do Haircut, it takes about 45 minutes. Can you tell me your name, time, and day?");
             expect(repo.saveBookingDraft).toHaveBeenCalled();
         });
     });

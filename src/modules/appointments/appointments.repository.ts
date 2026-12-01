@@ -1,6 +1,7 @@
 import pool from "../../config/database";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { reverseBillLoyalty } from "../payments/bill-loyalty-reversal";
+import { withRefundedAmounts } from "../refunds/refunds.repository";
 import {
     Appointment,
     AppointmentServiceConsumableRecord,
@@ -307,7 +308,7 @@ export const appointmentsRepository = {
             [...values, limit, offset]
         );
 
-        return { data: rows, totalRecords, totalPages, currentPage: page };
+        return { data: await withRefundedAmounts(rows), totalRecords, totalPages, currentPage: page };
     },
 
     async listByClientId(clientId: string): Promise<Appointment[]> {

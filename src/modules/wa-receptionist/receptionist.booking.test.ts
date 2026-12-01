@@ -117,15 +117,31 @@ describe("matching the client", () => {
 });
 
 describe("the conversation", () => {
-    it("asks for what is missing, one thing at a time", async () => {
-        await expect(nextStep(ctx, null, said())).resolves.toMatchObject({ kind: "say", text: expect.stringMatching(/What would you like to book/) });
-        await expect(nextStep(ctx, null, said({ service: "haircut" }))).resolves.toMatchObject({
-            text: "Yes, we do Haircut, it takes about 45 minutes. Which stylist would you like, or does it not matter?", draft: { asking: "stylist" },
+    it("asks for the service, time and day together, then only for what is missing", async () => {
+        await expect(nextStep(ctx, null, said())).resolves.toMatchObject({ text: "Can you tell me your name, service, time, and day?", draft: { asking: "details" } });
+        await expect(nextStep(ctx, null, said({ name: "Shubh", service: "haircut" }))).resolves.toMatchObject({ text: "Yes, we do Haircut, it takes about 45 minutes. Can you tell me your time and day?" });
+        await expect(nextStep(ctx, null, said({ name: "Shubh", service: "haircut", time: "14:30" }))).resolves.toMatchObject({ text: expect.stringContaining("Which day works for you?") });
+        await expect(nextStep(ctx, null, said({ name: "Shubh", service: "haircut", date: DATE }))).resolves.toMatchObject({ text: expect.stringContaining("What time would you like?"), draft: { timeAsked: true } });
+        await expect(nextStep(ctx, null, said({ service: "haircut", date: DATE, time: "14:30" }))).resolves.toMatchObject({ text: expect.stringContaining("Can you tell me your name?") });
+    });
+
+    it("asks the stylist once the other details are known, and books on the answer", async () => {
+        const first = await nextStep(ctx, null, said({ name: "Shubh", service: "haircut", date: DATE, time: "14:30" }));
+        expect(first).toMatchObject({ kind: "say", draft: { asking: "stylist" }, text: expect.stringContaining("Which stylist would you like") });
+        const draft = (first as { draft: Parameters<typeof nextStep>[1] }).draft;
+        await expect(nextStep(ctx, draft, said({ stylist: "Priya" }))).resolves.toMatchObject({
+            kind: "book", draft: { serviceId: "svc1", staffId: "st1", date: DATE, time: "2:30 PM", clientName: "Shubh" },
         });
-        await expect(nextStep(ctx, null, said({ service: "haircut", stylist: "any" }))).resolves.toMatchObject({ text: expect.stringContaining("Which day works for you?") });
-        await expect(nextStep(ctx, null, said({ service: "Haircut", stylist: "any", date: DATE }))).resolves.toMatchObject({ text: expect.stringContaining("11:00 AM, 2:30 PM, 5:00 PM") });
-        await expect(nextStep(ctx, null, said({ service: "Haircut", stylist: "any", date: DATE, time: "14:30" }))).resolves.toMatchObject({ text: "What name should I book it under?" });
-        expect(create).not.toHaveBeenCalled();
+    });
+
+    it("doesn't ask a returning client for their name", async () => {
+        clients.mockResolvedValue([{ first_name: "Meera", phone_number: "9876543210" }]);
+        await expect(nextStep(ctx, null, said())).resolves.toMatchObject({ text: "Can you tell me your service, time, and day?" });
+    });
+
+    it("shows free times when the time still isn't given", async () => {
+        const turn = await nextStep(ctx, { step: "collect", serviceId: "svc1", staffId: null, date: DATE, clientName: "Meera", timeAsked: true }, said());
+        expect(turn).toMatchObject({ text: expect.stringContaining("11:00 AM, 2:30 PM, 5:00 PM") });
     });
 
     it("never offers or accepts a time that isn't free", async () => {
@@ -134,20 +150,18 @@ describe("the conversation", () => {
     });
 
     it("asks for each stylist's own times", async () => {
-        await nextStep(ctx, null, said({ service: "Haircut", date: DATE, stylist: "Priya" }));
+        await nextStep(ctx, null, said({ name: "Meera", service: "Haircut", date: DATE, time: "14:30", stylist: "Priya" }));
         expect(availability).toHaveBeenCalledWith(expect.objectContaining({ staffId: "st1", date: DATE, durationMinutes: 45 }));
     });
 
     it("asks again when the stylist isn't recognised", async () => {
-        await expect(nextStep(ctx, null, said({ service: "Haircut", date: DATE, stylist: "Neha" }))).resolves.toMatchObject({ text: expect.stringContaining("Priya Shah, Anu Rao") });
+        await expect(nextStep(ctx, null, said({ name: "Meera", service: "Haircut", date: DATE, time: "14:30", stylist: "Neha" }))).resolves.toMatchObject({ text: expect.stringContaining("Priya Shah, Anu Rao") });
     });
 
-    it("summarises and waits for YES without booking", async () => {
-        const turn = await nextStep(ctx, null, said({ service: "Haircut", date: DATE, time: "14:30", stylist: "Priya", name: "Meera" }));
-        expect(turn).toMatchObject({ kind: "say", draft: { step: "confirm", time: "2:30 PM", staffId: "st1" } });
-        // The comma after the weekday depends on the Node build.
-        expect((turn as { text: string }).text).toMatch(/^Haircut with Priya Shah, Monday,? 2 March at 2:30 PM, ₹500, for Meera\.\nReply YES to book, or tell me what to change\.$/);
-        expect(create).not.toHaveBeenCalled();
+    it("books with no summary when everything is given at once", async () => {
+        await expect(nextStep(ctx, null, said({ service: "Haircut", date: DATE, time: "14:30", stylist: "Priya", name: "Meera" }))).resolves.toMatchObject({
+            kind: "book", draft: { time: "2:30 PM", staffId: "st1" },
+        });
     });
 
     it("drops the time when the day changes", async () => {
@@ -170,45 +184,40 @@ describe("a chat like a receptionist's", () => {
     const draftOf = (turn: unknown) => (turn as { draft: Parameters<typeof nextStep>[1] }).draft;
     const textOf = (turn: unknown) => (turn as { text: string }).text;
 
-    it("asks one thing at a time: stylist, day, part of the day, then the free times", async () => {
+    it("asks the details, then the stylist, then books", async () => {
         availability.mockResolvedValue({ slots: day });
         clients.mockResolvedValue([{ first_name: "Meera", phone_number: "9876543210" }]);
         const first = await nextStep(salonCtx, null, said({ service: "balayage" }));
-        expect(textOf(first)).toBe("Yes, we do Balayage, it takes about 2 hours. Which stylist would you like, or does it not matter?");
-        const second = await nextStep(salonCtx, draftOf(first), said({ service: "balayage", stylist: "Anu" }));
-        expect(textOf(second)).toBe("Which day works for you?");
-        const third = await nextStep(salonCtx, draftOf(second), said({ service: "balayage", stylist: "Anu", date: DATE }));
-        expect(textOf(third)).toBe("What time suits you, morning, afternoon or evening?");
-        const fourth = await nextStep(salonCtx, draftOf(third), said({ period: "afternoon" }));
-        expect(textOf(fourth)).toMatch(/with Anu Rao I have: 1:00 PM, 2:30 PM, 4:00 PM\. Which time works\?$/);
-        const last = await nextStep(salonCtx, draftOf(fourth), said({ period: "afternoon", time: "14:30" }));
-        expect(draftOf(last)).toMatchObject({ step: "confirm", serviceId: "bal", staffId: "st2", time: "2:30 PM" });
-        expect(create).not.toHaveBeenCalled();
+        expect(textOf(first)).toBe("Yes, we do Balayage, it takes about 2 hours. Can you tell me your time and day?");
+        const second = await nextStep(salonCtx, draftOf(first), said({ service: "balayage", date: DATE, time: "14:30" }));
+        expect(textOf(second)).toBe("Which stylist would you like, or does it not matter?");
+        const last = await nextStep(salonCtx, draftOf(second), said({ stylist: "Anu" }));
+        expect(last).toMatchObject({ kind: "book", draft: { serviceId: "bal", staffId: "st2", time: "2:30 PM" } });
     });
 
-    it("lists the times if the part of day isn't answered, instead of asking again", async () => {
+    it("lists that part of the day's free times", async () => {
         availability.mockResolvedValue({ slots: day });
-        const turn = await nextStep(salonCtx, { step: "collect", serviceId: "bal", staffId: null, date: DATE, asking: "period" }, said());
-        expect(textOf(turn)).toContain("Which time works?");
+        const turn = await nextStep(salonCtx, { step: "collect", serviceId: "bal", staffId: "st2", date: DATE, clientName: "Meera" }, said({ period: "afternoon" }));
+        expect(textOf(turn)).toMatch(/with Anu Rao I have: 1:00 PM, 2:30 PM, 4:00 PM\. Which time works\?$/);
     });
 
     it("says so when that part of the day is full", async () => {
         availability.mockResolvedValue({ slots: ["1:00 PM"] });
-        const turn = await nextStep(salonCtx, { step: "collect", serviceId: "bal", staffId: null, date: DATE }, said({ period: "morning" }));
+        const turn = await nextStep(salonCtx, { step: "collect", serviceId: "bal", staffId: null, date: DATE, clientName: "Meera" }, said({ period: "morning" }));
         expect(textOf(turn)).toMatch(/^I've nothing free in the morning\..*1:00 PM/);
     });
 
     it("takes a day given to the stylist question as 'it doesn't matter'", async () => {
         availability.mockResolvedValue({ slots: day });
-        const turn = await nextStep(salonCtx, { step: "collect", serviceId: "bal", asking: "stylist" }, said({ date: DATE }));
-        expect(draftOf(turn)).toMatchObject({ staffId: null, asking: "period" });
+        const turn = await nextStep(salonCtx, { step: "collect", serviceId: "bal", date: DATE, time: "2:30 PM", clientName: "Meera", asking: "stylist" }, said({ time: "14:30" }));
+        expect(turn).toMatchObject({ kind: "book", draft: { staffId: null } });
     });
 
     it("names the stylists when asked, instead of repeating the question", async () => {
         const turn = await nextStep(salonCtx, { step: "collect", serviceId: "bal", asking: "stylist" }, said({ asksStylists: true }));
         expect(textOf(turn)).toBe("We have Priya Shah, Anu Rao. Who would you like, or does it not matter?");
         expect(draftOf(turn)).toMatchObject({ serviceId: "bal", asking: "stylist" });
-        expect(textOf(await nextStep(salonCtx, null, said({ asksStylists: true })))).toBe("We have Priya Shah, Anu Rao. What would you like to book?");
+        expect(textOf(await nextStep(salonCtx, null, said({ asksStylists: true })))).toBe("We have Priya Shah, Anu Rao. Can you tell me your service, time, and day?");
     });
 
     it.each(["which stylist you have ??", "Which stylists do you have?", "who are the stylists available", "stylist names please", "what staff do u have", "who is available?"])(
@@ -223,9 +232,9 @@ describe("a chat like a receptionist's", () => {
     });
 
     it("keeps the chosen service when the first broad word is repeated", async () => {
-        const turn = await nextStep(salonCtx, { step: "collect", serviceId: "f2" }, said({ service: "facial", stylist: "any" }));
+        const turn = await nextStep(salonCtx, { step: "collect", serviceId: "f2", clientName: "Meera" }, said({ service: "facial", stylist: "any" }));
         expect(draftOf(turn)).toMatchObject({ serviceId: "f2" });
-        expect(textOf(turn)).toBe("Which day works for you?");
+        expect(textOf(turn)).toBe("Can you tell me your time and day?");
     });
 
     it("asks once more when nothing matches, then hands over", async () => {

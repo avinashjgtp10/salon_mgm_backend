@@ -257,6 +257,28 @@ export const bookingsRepository = {
         }
     },
 
+    // The salon's Meta Pixel for its public booking page, or null when tracking is
+    // off, the stored ID isn't a plain number, or the columns don't exist yet
+    // (Migration/add_marketplace_meta_pixel.sql). Keyed on this salon only, so
+    // one salon's page can never be given another's Pixel.
+    async findMetaPixel(salonId: string): Promise<{ id: string; require_consent: boolean } | null> {
+        try {
+            const { rows } = await pool.query(
+                `SELECT meta_pixel_id, meta_pixel_enabled, meta_pixel_require_consent
+                 FROM marketplace_profiles WHERE salon_id = $1`,
+                [salonId]
+            );
+            const row = rows[0];
+            const id = String(row?.meta_pixel_id ?? "");
+            if (!row?.meta_pixel_enabled || !/^\d{10,20}$/.test(id)) return null;
+            // Only an explicit false skips the consent question.
+            return { id, require_consent: row.meta_pixel_require_consent !== false };
+        } catch (err: any) {
+            if (err?.code === UNDEFINED_TABLE || err?.code === UNDEFINED_COLUMN) return null;
+            throw err;
+        }
+    },
+
     // Custom title/subtitle for the public booking page's first step (Online
     // Booking > Page Heading); nulls mean "use the built-in wording". Tolerates
     // the columns not existing yet (Migration/add_marketplace_booking_headline.sql).

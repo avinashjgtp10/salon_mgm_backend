@@ -60,6 +60,11 @@ export type MarketplaceProfile = {
   // The salon's own booking link — optional until
   // Migration/add_marketplace_custom_booking_url.sql has run; null = the SalonOx link.
   custom_booking_url?: string | null;
+  // Meta Pixel for the public booking page — optional until
+  // Migration/add_marketplace_meta_pixel.sql has run.
+  meta_pixel_id?: string | null;
+  meta_pixel_enabled?: boolean;
+  meta_pixel_require_consent?: boolean;
   // Status
   is_published: boolean;
   created_at: string;
@@ -76,6 +81,14 @@ export type UpsertHeadlineBody = {
 export type UpsertBookingUrlBody = {
   /** https link to the salon's own booking page; null = the SalonOx link. */
   custom_booking_url: string | null;
+};
+
+export type UpsertMetaPixelBody = {
+  /** Digits only; null = no Pixel saved. */
+  meta_pixel_id: string | null;
+  meta_pixel_enabled: boolean;
+  /** Ask the visitor before loading anything from Meta. */
+  meta_pixel_require_consent: boolean;
 };
 
 export type UpsertThemeBody = {
