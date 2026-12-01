@@ -59,12 +59,8 @@ router.post("/actions/:actionId/undo", authMiddleware, ownerAdminStaff, requireP
 router.post("/push",       authMiddleware, ownerAdminStaff, attendanceController.push);
 
 // Manual mark / edit — not named in this ticket's permission list either;
-// left role-gated only. Marking a day from scratch stays owner/admin.
+// left owner/admin role-gated only, unchanged.
 router.post("/mark",       authMiddleware, ownerAdmin,      attendanceController.manualMark);
-// Staff may correct their OWN check-in/check-out times from the mobile app —
-// self-service, like check-in/out above. updateRecord calls assertStaffScope,
-// which for a mobile staff request requires the record's staff row to belong to
-// the caller, so opening the role gate does not let staff edit anyone else's.
-router.patch("/:id",       authMiddleware, ownerAdminStaff, attendanceController.updateRecord);
+router.patch("/:id",       authMiddleware, ownerAdmin,      attendanceController.updateRecord);
 
 export default router;
