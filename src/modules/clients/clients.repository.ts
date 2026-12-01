@@ -1,5 +1,7 @@
 // src/modules/clients/clients.repository.ts
 import pool from "../../config/database";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import netPool from "../refunds/refunds.netPool";
 import logger from "../../config/logger";
 import {
     Client,
@@ -311,8 +313,8 @@ export const clientsRepository = {
     `;
 
         const [countRes, dataRes] = await Promise.all([
-            pool.query(countSql, params),
-            pool.query(dataSql, [...params, offset, limit]),
+            netPool.query(countSql, params),
+            netPool.query(dataSql, [...params, offset, limit]),
         ]);
 
         const total = countRes.rows[0]?.total ?? 0;

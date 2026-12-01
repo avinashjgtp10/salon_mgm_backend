@@ -6,7 +6,7 @@ export const salonSubscriptionRepository = {
         const { rows } = await pool.query(
             `SELECT id, name, price, billing_cycle
              FROM subscription_plans
-             WHERE is_active = TRUE
+             WHERE is_active = TRUE AND slug NOT LIKE 'duration-%'
              ORDER BY name ASC, price ASC`
         );
         return rows;
@@ -18,6 +18,17 @@ export const salonSubscriptionRepository = {
             [planId]
         );
         return rows[0] ?? null;
+    },
+
+    // The saved countries that decide a salon's billing currency: its owner's account and the salon itself.
+    async billingCountries(salonId: string): Promise<{ user_country: string | null; salon_country: string | null }> {
+        const { rows } = await pool.query(
+            `SELECT u.country AS user_country, sa.country AS salon_country
+             FROM salons sa LEFT JOIN users u ON u.id = sa.owner_id
+             WHERE sa.id = $1`,
+            [salonId]
+        );
+        return rows[0] ?? { user_country: null, salon_country: null };
     },
 
     // Who to tell when a plan is given to the salon: its owner.
@@ -154,7 +165,7 @@ export const salonSubscriptionRepository = {
                 `UPDATE subscriptions
                  SET status = 'cancelled', cancelled_at = NOW(), updated_at = NOW()
                  WHERE salon_id = $1 AND status IN ('active', 'trialing')
-                 RETURNING id`,
+                 RETURNING id, razorpay_subscription_id`,
                 [salonId]
             );
             const { rows } = await client.query(
@@ -165,7 +176,8 @@ export const salonSubscriptionRepository = {
                 [salonId, planId, start.toISOString(), end.toISOString()]
             );
             await client.query("COMMIT");
-            return { subscription: rows[0], replaced: cancelled.rowCount ?? 0 };
+            const replacedRazorpayIds: string[] = (cancelled.rows ?? []).map((r: any) => r.razorpay_subscription_id).filter(Boolean);
+            return { subscription: rows[0], replaced: cancelled.rowCount ?? 0, replacedRazorpayIds };
         } catch (err) {
             await client.query("ROLLBACK");
             throw err;

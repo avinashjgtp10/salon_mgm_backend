@@ -1,3 +1,4 @@
+import { AppError } from "../../middleware/error.middleware";
 import { attendanceActivity } from "./attendance.activity";
 import pool, { safeQuery } from "../../config/database";
 import {
@@ -492,22 +493,40 @@ export const attendanceRepository = {
         return rows[0];
     },
 
-    async updateById(id: string, patch: UpdateAttendanceBody): Promise<Attendance> {
+    async updateById(existing: Attendance, patch: UpdateAttendanceBody, editor: string, team: boolean): Promise<Attendance> {
         const keys = Object.keys(patch) as (keyof UpdateAttendanceBody)[];
-        if (keys.length === 0) {
-            const { rows } = await pool.query(`SELECT * FROM attendance WHERE id = $1`, [id]);
-            return rows[0];
-        }
-
-        const setParts = keys.map((k, i) => `${String(k)} = $${i + 2}`);
-        const values: any[] = [id, ...keys.map(k => (patch as any)[k])];
-        setParts.push(`updated_at = NOW()`);
-
-        const { rows } = await pool.query(
-            `UPDATE attendance SET ${setParts.join(", ")} WHERE id = $1 RETURNING *`,
-            values
-        );
-        return rows[0];
+        if (!keys.length) return existing;
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            const { rows: [before] } = await client.query("SELECT * FROM attendance WHERE id=$1 AND salon_id=$2 FOR UPDATE", [existing.id, existing.salon_id]);
+            const stamp = (value: string | null) => value ? new Date(value).getTime() : null;
+            if (!before || stamp(before.check_in) !== stamp(existing.check_in) || stamp(before.check_out) !== stamp(existing.check_out)) {
+                throw new AppError(409, "Attendance changed. Refresh and try again.", "ATTENDANCE_CHANGED");
+            }
+            const assignments = keys.map((key, index) => key + " = $" + (index + 2));
+            const values: unknown[] = [existing.id, ...keys.map(key => patch[key])];
+            const moved = patch.check_in !== undefined || patch.check_out !== undefined;
+            if (moved) {
+                if (team) await client.query("SET LOCAL salonox.attendance_correction = 'on'");
+                const start = patch.check_in ?? before.check_in, end = patch.check_out ?? before.check_out;
+                if (start && end) {
+                    values.push(((Date.parse(end) - Date.parse(start)) / 3600000).toFixed(2));
+                    assignments.push("hours_worked = $" + values.length);
+                }
+            }
+            const { rows: [saved] } = await client.query(
+                "UPDATE attendance SET " + assignments.join(", ") + ", updated_at=now() WHERE id=$1 RETURNING *",
+                values);
+            if (moved) await client.query(
+                "INSERT INTO attendance_time_edits (salon_id, attendance_id, editor_id, old_in, new_in, old_out, new_out) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                [existing.salon_id, existing.id, editor, before.check_in, saved.check_in, before.check_out, saved.check_out]);
+            await client.query("COMMIT");
+            return saved;
+        } catch (error) {
+            await client.query("ROLLBACK");
+            throw error;
+        } finally { client.release(); }
     },
 
     // ── Daily summary counts ──────────────────────────────────────────────────

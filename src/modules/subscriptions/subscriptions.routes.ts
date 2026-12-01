@@ -13,6 +13,11 @@ import { requireModule } from "../../middleware/moduleLock.middleware"
 import logger from "../../config/logger"
 import { subscriptionBillingService } from "../subscription-billing/subscription-billing.service"
 import { subscriptionUpgradeService } from "../subscription-upgrade/subscription-upgrade.service"
+import { subscriptionDurationsService } from "../subscription-durations/subscription-durations.service"
+import { salonsService } from "../salons/salons.service"
+import { subscriptionsService } from "./subscriptions.service"
+import { subscriptionBillingActions } from "./subscription-cancel.service"
+import { assertSalonAccess, canAccessSalon } from "../../middleware/salon-access"
 
 const router = Router()
 
@@ -36,6 +41,15 @@ router.get("/plans/:id", subscriptionsController.getPlan)
 router.get("/catalog", async (_req, res, next) => {
     try {
         res.json({ success: true, data: await planPricingService.catalog() })
+    } catch (err) { next(err) }
+})
+
+// Public: the active duration options (3 / 6 / 12 months or custom) of every plan, with base price, GST and the final price.
+router.get("/duration-options", async (_req, res, next) => {
+    try {
+        // Never cached: a price, GST or active-status change in Super Admin must show on the website on the next load.
+        res.set("Cache-Control", "no-store")
+        res.json({ success: true, data: await subscriptionDurationsService.listPublic() })
     } catch (err) { next(err) }
 })
 
@@ -130,6 +144,31 @@ router.post("/upgrade/initiate", authMiddleware, billingRoute((salonId, req) => 
 router.post("/upgrade/:id/verify", authMiddleware, billingRoute((salonId, req) => subscriptionUpgradeService.verify(salonId, String(req.params.id), req.body ?? {}, req.user.userId)))
 router.post("/upgrade/:id/cancel", authMiddleware, billingRoute((salonId, req) => subscriptionUpgradeService.cancel(salonId, String(req.params.id))))
 
+// Prepaid duration purchases (Razorpay Orders + Checkout). Owner/admin of the caller's own salon only; the salon id and the amount are never
+// taken from the request: the server reads the option's price from the database.
+router.get("/duration-current", authMiddleware, billingRoute((salonId) => subscriptionDurationsService.currentSnapshot(salonId)))
+router.get("/duration-orders", authMiddleware, billingRoute((salonId) => subscriptionDurationsService.listForSalon(salonId)))
+// A visitor who signed up from the website pays before onboarding has created their salon. A duration term belongs to a
+// salon, so it is created here from the registration details (the same ensureForOwner used when a signup payment arrives);
+// onboarding then fills it in.
+router.post("/duration-orders", authMiddleware, async (req: any, res, next) => {
+    try {
+        ownerOnly(req)
+        let salonId: string
+        try {
+            salonId = await getSalonId(req)
+        } catch (err) {
+            if (!(err instanceof AppError && err.code === "NO_SALON_CONTEXT")) throw err
+            const salon = await salonsService.ensureForOwner(req.user.userId)
+            if (!salon) throw err
+            salonId = salon.id
+        }
+        res.json({ success: true, data: await subscriptionDurationsService.createOrder(salonId, req.user.userId, req.body?.option_id, req.body?.plan) })
+    } catch (err) { next(err) }
+})
+router.post("/duration-orders/:id/verify", authMiddleware, billingRoute((salonId, req) => subscriptionDurationsService.verify(salonId, String(req.params.id), req.body ?? {})))
+router.post("/duration-orders/:id/cancel", authMiddleware, billingRoute((salonId, req) => subscriptionDurationsService.cancel(salonId, String(req.params.id))))
+
 // Razorpay -> us. Public (no auth); authenticity comes from the HMAC signature over the raw body.
 router.post("/webhook", async (req, res) => {
     const raw = (req as any).rawBody as Buffer | undefined
@@ -152,16 +191,37 @@ router.post("/webhook", async (req, res) => {
     }
 })
 
+// A salon or subscription id in the URL or body proves nothing: every route below checks that the caller may use that salon.
+const salonGuard = (salonIdOf: (req: any) => unknown, opts: { ownerOnly?: boolean } = {}) => async (req: any, _res: any, next: any) => {
+    try {
+        await assertSalonAccess(req.user, salonIdOf(req), opts)
+        next()
+    } catch (err) { next(err) }
+}
+// By subscription id. Someone else's subscription answers "not found", so ids can't be probed. A subscription bought before
+// the salon existed belongs to the user who bought it.
+const subscriptionGuard = (opts: { ownerOnly?: boolean } = {}) => async (req: any, _res: any, next: any) => {
+    try {
+        const sub: any = await subscriptionsService.getSubscription(String(req.params.id))
+        const mine = Boolean(sub.user_id) && sub.user_id === req.user?.userId
+        if (!mine && !(await canAccessSalon(req.user, sub.salon_id, opts))) throw new AppError(404, "Subscription not found", "NOT_FOUND")
+        next()
+    } catch (err) { next(err) }
+}
+
 // ─── Trial ────────────────────────────────────────────────────
-router.post("/trial", authMiddleware, validateStartTrial, subscriptionsController.startTrial)
-router.get("/trial/:salonId", authMiddleware, subscriptionsController.getTrialStatus)
+router.post("/trial", authMiddleware, validateStartTrial, salonGuard((req) => req.body.salon_id, { ownerOnly: true }), subscriptionsController.startTrial)
+router.get("/trial/:salonId", authMiddleware, salonGuard((req) => req.params.salonId), subscriptionsController.getTrialStatus)
+
+// Owner stops automatic renewal. The plan stays active until the end of the period already paid for.
+router.post("/cancel-renewal", authMiddleware, billingRoute((salonId) => subscriptionBillingActions.cancelRenewal(salonId)))
 
 // ─── Subscriptions (read-only) ────────────────────────────────
-router.get("/salon/:salonId", authMiddleware, async (req, res, next) => {
+router.get("/salon/:salonId", authMiddleware, salonGuard((req) => req.params.salonId), async (req, res, next) => {
     await reconcileCaller(req)   // this is the call the app's subscription wall is decided on
     return subscriptionsController.getSubscriptionsBySalon(req, res, next)
 })
-router.get("/:id", authMiddleware, subscriptionsController.getSubscription)
-router.get("/:id/payments", authMiddleware, subscriptionsController.getPayments)
+router.get("/:id", authMiddleware, subscriptionGuard(), subscriptionsController.getSubscription)
+router.get("/:id/payments", authMiddleware, subscriptionGuard({ ownerOnly: true }), subscriptionsController.getPayments)
 
 export default router

@@ -6,6 +6,7 @@ import { commissionRulesRepository } from "../commissionRules/commissionRules.re
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { clientMembershipsRepository } from "../client-memberships/client-memberships.repository";
 import { SaleItem } from "../sales/sales.types";
+import { reapplyRefundCommission } from "../refunds/refunds.commission";
 import { normalizeDiscountAppliesTo, type DiscountScope } from "../pricing/pricing.engine";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -128,7 +129,7 @@ const commissionEarnedRepository = {
                 COALESCE(SUM(revenue_amount), 0)                             AS total_revenue,
                 COALESCE(SUM(CASE WHEN status='pending' THEN commission_amount ELSE 0 END), 0) AS pending_payout,
                 COALESCE(SUM(CASE WHEN status='paid'    THEN commission_amount ELSE 0 END), 0) AS paid_out,
-                COUNT(*)                                                      AS count
+                COUNT(*) FILTER (WHERE commission_amount >= 0)                AS count
              FROM commission_earned
              WHERE salon_id = $1 ${filter}`,
             params
@@ -195,7 +196,7 @@ const commissionEarnedRepository = {
                 COALESCE(SUM(ce.commission_amount), 0)::numeric(12,2)  AS total_earned,
                 COALESCE(SUM(CASE WHEN ce.status='pending' THEN ce.commission_amount ELSE 0 END),0)::numeric(12,2) AS pending_payout,
                 COALESCE(SUM(CASE WHEN ce.status='paid'    THEN ce.commission_amount ELSE 0 END),0)::numeric(12,2) AS paid_out,
-                COUNT(*)::int       AS transaction_count,
+                (COUNT(*) FILTER (WHERE ce.commission_amount >= 0))::int AS transaction_count,
                 array_agg(DISTINCT ce.category) AS categories
              FROM commission_earned ce
              JOIN staff s ON s.id = ce.staff_id
@@ -215,8 +216,8 @@ const commissionEarnedRepository = {
 
         if (!status) return mapped;
         return mapped.filter((r) => {
-            const hasPending = r.pending_payout > 0;
-            const hasPaid = r.paid_out > 0;
+            const hasPending = r.pending_payout !== 0;
+            const hasPaid = r.paid_out !== 0;
             if (status === "partial") return hasPending && hasPaid;
             if (status === "pending") return hasPending && !hasPaid;
             if (status === "paid") return hasPaid && !hasPending;
@@ -294,7 +295,8 @@ const commissionEarnedRepository = {
             const { rows: pendingRows } = await client.query(
                 `SELECT * FROM commission_earned
                  WHERE salon_id = $1 AND staff_id = $2 AND status = 'pending'
-                 ORDER BY earned_at ASC
+                 -- Refund take-backs (negative) first, so they are netted against what is paid out.
+                 ORDER BY (commission_amount >= 0), earned_at ASC
                  FOR UPDATE`,
                 [salonId, staffId]
             );
@@ -319,7 +321,7 @@ const commissionEarnedRepository = {
                         `UPDATE commission_earned SET status = 'paid', paid_at = NOW(), updated_at = NOW() WHERE id = $1`,
                         [row.id]
                     );
-                    remaining -= rowAmount;
+                    remaining = Math.round((remaining - rowAmount) * 100) / 100;
                 } else {
                     const ratio = remaining / rowAmount;
                     const paidRevenue = Math.round(rowRevenue * ratio * 100) / 100;
@@ -1239,6 +1241,8 @@ export const commissionCalculationService = {
 
             await Promise.allSettled(inserts);
             logger.info("commissionCalculationService: all commissions saved", { saleId, count: inserts.length });
+            // A recalculation replaces unpaid rows, including what a refund had taken back.
+            if (appointmentId) await reapplyRefundCommission(appointmentId);
 
         } catch (err) {
             // NEVER let commission errors break the checkout flow

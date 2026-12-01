@@ -7,8 +7,9 @@ import { isModuleLocked } from "../../middleware/moduleLock.middleware";
 import { decryptSecret, encryptSecret, secretBoxConfigured } from "./secret-box";
 
 // Per-salon Cloudflare Workers AI credentials for LUNOX. A salon WITH a row has LUNOX; a salon without one doesn't
-// (buttons stay visible, clicking shows the "Upgrade your plan" popup). The token is stored encrypted and is never
-// returned by any API — only whether it is set and its last 4 characters.
+// (buttons stay visible, clicking shows the "Upgrade your plan" popup). The token is stored encrypted. The status
+// response only says whether it is set and its last 4 characters; the full token is returned solely by the Super
+// Admin "reveal" route (GET /super-admin/ai-credentials/:salonId/token).
 
 export type SalonAiCredentials = { accountId: string; apiToken: string };
 

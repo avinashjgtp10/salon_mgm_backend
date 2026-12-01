@@ -1,4 +1,6 @@
-import pool, { safeQuery } from "../../config/database";
+import { safeQuery } from "../../config/database";
+// Reports read bill amounts with refunds already taken off — see refunds.netPool.ts.
+import pool from "../refunds/refunds.netPool";
 import { STOCK_LEDGER_IN_TYPES } from "../inventory/stock-ledger.types";
 import { lowStockThresholdSql } from "../inventory/low-stock.sql";
 import {

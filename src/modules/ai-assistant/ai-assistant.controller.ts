@@ -11,7 +11,8 @@ import { generateCampaign } from "./campaign.service";
 import { dataAssistantService } from "./data/data-assistant.service";
 import { dailyInsightService } from "./data/daily-insight.service";
 import { explainReport, isReportKey, REPORT_PERMISSIONS } from "./report-insights.generic";
-import { userCanUse } from "./ai-assistant.service";
+import { assertWithinLimits, userCanUse } from "./ai-assistant.service";
+import { salonsRepository } from "../salons/salons.repository";
 import { explainCampaign, suggestInboxReplies, writeChainTemplate, writeTemplateCopy } from "./marketing-ai.service";
 import { aiAssistantRepository } from "./ai-assistant.repository";
 import { festivalMessageDrafts, upcomingForSalon } from "../festivals/festivals.service";
@@ -52,10 +53,10 @@ export const aiAssistantController = {
             const user = req.user;
             if (!user?.userId || !user.salonId) throw new AppError(403, "Salon context required", "NO_SALON_CONTEXT");
 
-            const result = await recommendProductsForService(
-                { userId: user.userId, role: user.role, salonId: user.salonId },
-                req.body?.service_id
-            );
+            const actor = { userId: user.userId, role: user.role, salonId: user.salonId };
+            // Checked here, not inside the service: the chat's recommendProducts tool already counted its request.
+            await assertWithinLimits(actor);
+            const result = await recommendProductsForService(actor, req.body?.service_id);
             return sendSuccess(res, 200, result, "OK");
         } catch (err) {
             logger.error("POST /ai-assistant/recommend-products error", { err });
@@ -87,7 +88,8 @@ export const aiAssistantController = {
             if (!user?.salonId) throw new AppError(403, "Salon context required", "NO_SALON_CONTEXT");
             const items = await aiAssistantRepository.listAssets(user.salonId).catch(() => []);
             // Posters made today vs the daily cap, so the UI can show "N left today".
-            const used = await aiAssistantRepository.imagesToday(user.salonId).catch(() => null);
+            const salon = await salonsRepository.findById(user.salonId);
+            const used = await aiAssistantRepository.imagesToday(user.salonId, salon?.timezone || "Asia/Kolkata").catch(() => null);
             const usage = used === null ? null : { used, limit: config.aiAssistant.imagesPerDayPerSalon };
             return sendSuccess(res, 200, { items, usage }, "OK");
         } catch (err) {

@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { AppError } from "../../middleware/error.middleware";
+import { normalizeCustomBookingUrl } from "../link-builder/custom-booking-url";
 
 // ─── Limits ───────────────────────────────────────────────────────────────────
 
@@ -15,6 +16,21 @@ const isNonEmpty      = (v: unknown) => typeof v === "string" && v.trim().length
 const isOptStr        = (v: unknown) => v === undefined || v === null || typeof v === "string";
 const isOptNum        = (v: unknown) => v === undefined || v === null || (typeof v === "number" && isFinite(v));
 const isValidTime     = (v: unknown) => typeof v === "string" && TIME_RE.test(v);
+
+// ─── Booking page counts ──────────────────────────────────────────────────────
+
+// A real calendar date: 2026-02-31 matches the shape but is not one.
+const isDay = (v: unknown) =>
+  typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
+
+export const validateStatsRange = (req: Request, _res: Response, next: NextFunction) => {
+  const { from, to } = req.query;
+  if ([from, to].some((v) => v !== undefined && v !== "" && !isDay(v))) {
+    return next(new AppError(400, "from and to must be dates as YYYY-MM-DD", "VALIDATION_ERROR"));
+  }
+  return next();
+};
 
 // ─── Essentials ───────────────────────────────────────────────────────────────
 
@@ -176,6 +192,44 @@ export const validateUpsertHeadline = (req: Request, _res: Response, next: NextF
     if ((headline && /[<>]/.test(headline)) || (sub && /[<>]/.test(sub)))
       throw new AppError(400, "Heading and subtitle can't contain < or >", "VALIDATION_ERROR");
     req.body = { booking_headline: headline, booking_subheadline: sub };
+    return next();
+  } catch (err) { return next(err); }
+};
+
+// ─── Own booking link ─────────────────────────────────────────────────────────
+
+export const validateUpsertBookingUrl = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    req.body = { custom_booking_url: normalizeCustomBookingUrl(req.body?.custom_booking_url) };
+    return next();
+  } catch (err) { return next(err); }
+};
+
+// ─── Meta Pixel ───────────────────────────────────────────────────────────────
+
+/** A Meta Pixel (dataset) ID is a plain number. Anything else, including a pasted code snippet, is refused. */
+export const META_PIXEL_ID_RE = /^\d{10,20}$/;
+
+export const validateUpsertMetaPixel = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const b = req.body ?? {};
+    if (b.meta_pixel_id !== undefined && b.meta_pixel_id !== null && typeof b.meta_pixel_id !== "string")
+      throw new AppError(400, "meta_pixel_id must be text", "VALIDATION_ERROR");
+    const id: string | null = (b.meta_pixel_id ?? "").trim() || null;
+    if (id && !META_PIXEL_ID_RE.test(id))
+      throw new AppError(400, "Enter only the Meta Pixel ID: 10 to 20 digits, not the Pixel code", "VALIDATION_ERROR");
+    if (typeof b.meta_pixel_enabled !== "boolean")
+      throw new AppError(400, "meta_pixel_enabled must be a boolean", "VALIDATION_ERROR");
+    if (typeof b.meta_pixel_require_consent !== "boolean")
+      throw new AppError(400, "meta_pixel_require_consent must be a boolean", "VALIDATION_ERROR");
+    if (b.meta_pixel_enabled && !id)
+      throw new AppError(400, "Add a Meta Pixel ID before turning tracking on", "VALIDATION_ERROR");
+    // Rebuilt so nothing else in the body (a salon_id, say) travels further.
+    req.body = {
+      meta_pixel_id: id,
+      meta_pixel_enabled: b.meta_pixel_enabled,
+      meta_pixel_require_consent: b.meta_pixel_require_consent,
+    };
     return next();
   } catch (err) { return next(err); }
 };

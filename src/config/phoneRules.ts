@@ -37,6 +37,22 @@ export function phoneRuleForDialCode(dialCode: string | null | undefined): Phone
     return { dialCode: `+${code}`, minLength: min, nationalLength: max, label: hit ? `${label} +${code}` : label };
 }
 
+/**
+ * Splits a full international number, as WhatsApp sends it, into dial code and national number. null when the dial code
+ * isn't in the table or the rest is the wrong length for it. No dial code is the start of another, so only one can fit.
+ */
+export function splitInternationalNumber(raw: unknown): { dialCode: string; national: string } | null {
+    const digits = String(raw ?? "").replace(/[^0-9]/g, "");
+    for (let size = 1; size <= 3; size++) {
+        const code = digits.slice(0, size);
+        const length = TABLE.get(code);
+        if (!length) continue;
+        const national = digits.slice(size);
+        return national.length >= length[0] && national.length <= length[1] ? { dialCode: `+${code}`, national } : null;
+    }
+    return null;
+}
+
 // Salon-level default (enquiries, imports): the salon's country decides the dial code. Countries outside
 // the two we map keep India's rule, as before.
 export function phoneRuleFor(country: string | null | undefined): PhoneRule {

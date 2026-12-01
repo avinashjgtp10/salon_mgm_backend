@@ -50,6 +50,7 @@ import profileRoutes from "./modules/profile/profile.routes";
 import inboxRouter from './modules/marketing/whatsapp/inbox/inbox.routes';
 import salonDashboardRoutes from "./modules/salon-dashboard/salon-dashboard.routes";
 import paymentsRoutes from "./modules/payments/payments.routes";
+import refundsRoutes from "./modules/refunds/refunds.routes";
 import posPaymentsRoutes from "./modules/pos-payments/pos-payments.routes";
 import paymentSettingsRoutes from "./modules/payment-settings/payment-settings.routes";
 import paymentMethodsRoutes from "./modules/payment-methods/payment-methods.routes";
@@ -65,6 +66,7 @@ import reviewsRoutes from './modules/reviews/reviews.routes'
 import reviewsPublicRoutes from './modules/reviews/reviews.public.routes'
 import botRoutes from "./modules/bot/bot.routes";
 import aiAssistantRoutes from "./modules/ai-assistant/ai-assistant.routes";
+import waReceptionistRoutes from "./modules/wa-receptionist/receptionist.routes";
 import botQuestionsRoutes from "./modules/bot/bot-questions.routes";
 import waAutomationRoutes from "./modules/whatsapp-automation/whatsapp-automation.routes";
 import waScheduledMessagesRoutes from "./modules/whatsapp-automation/wa-scheduled-messages.routes";
@@ -101,13 +103,11 @@ import deploymentAnnouncementsRoutes from "./modules/deployment-announcements/de
 import appVersionRoutes from "./modules/app-version/app-version.routes";
 import enquiriesRoutes from "./modules/enquiries/enquiries.routes";
 import mediaRoutes from "./modules/media/media.routes";
-import { emailService } from "./modules/utils/email.service";
 import swaggerUi from "swagger-ui-express";
 import path from "path";
-import { dateLocale } from "./config/currency";
 
 // ── Subscription gate ──────────────────────────────────────────────────────────
-//import { subscriptionMiddleware } from "./middleware/subscription.middleware";
+import { enforceSubscription } from "./middleware/subscription.middleware";
 
 const app: Application = express();
 app.set("trust proxy", 1);
@@ -213,51 +213,6 @@ app.get("/health", (_req, res) => {
   });
 });
 
-// ── Test email endpoint (development only) ─────────────────────────────────────
-app.get("/api/v1/test-email", async (_req, res) => {
-  const smtpInfo = {
-    host: config.smtp.host,
-    port: config.smtp.port,
-    user: config.smtp.user,
-    from: config.smtp.from,
-    passLen: config.smtp.pass?.length ?? 0,
-  };
-  logger.info("[test-email] SMTP config:", smtpInfo);
-
-  try {
-    // Step 1: verify SMTP connection
-    try {
-      await emailService.verifyConnection();
-      logger.info("[test-email] SMTP connection verified OK");
-    } catch (verifyErr: any) {
-      logger.error("[test-email] SMTP verify FAILED:", verifyErr?.message ?? verifyErr);
-      return res.status(500).json({
-        success: false,
-        step: "smtp_verify",
-        error: verifyErr?.message ?? "SMTP connection failed",
-        smtpInfo,
-      });
-    }
-
-    // Step 2: send test email — use query param ?to=owner@email.com or defaults to smtp user for diagnostics only
-    const testTo = ((_req as any).query?.to as string) || config.smtp.user;
-    await emailService.sendNewAppointmentEmail({
-      to:            testTo,
-      salonName:     "Test Salon",
-      clientName:    "Test Client",
-      services:      "Haircut, Styling",
-      date:          new Date().toLocaleDateString(dateLocale()),
-      time:          new Date().toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }),
-      appointmentId: "TEST-001",
-    });
-    logger.info("[test-email] Test email sent successfully to", testTo);
-    return res.json({ success: true, message: `Test email sent to ${testTo}`, smtpInfo });
-  } catch (err: any) {
-    logger.error("[test-email] sendMail FAILED:", err?.message ?? err);
-    return res.status(500).json({ success: false, step: "send_mail", error: err?.message ?? "Unknown error", smtpInfo });
-  }
-});
-
 // ✅ API ROUTES (MUST be before 404)
 app.use("/api/v1/auth", authRoutes);
 // Alias: Google OAuth console uses /api/v1/oauth/google/callback as redirect URI
@@ -274,9 +229,9 @@ app.use("/webhook", marketingWebhooksRoutes);
 app.use("/api/v1/profile", profileRoutes);
 
 // ── Subscription gate — applied after exempt routes are registered ─────────────
-// Every route registered BELOW this line requires an active/trialing subscription.
-// Routes above (auth, billing, subscriptions, webhooks, profile) are always accessible.
-//app.use(subscriptionMiddleware);
+// With SUBSCRIPTION_ENFORCEMENT=true, every route registered BELOW this line requires an active/trialing subscription
+// (it does nothing otherwise). Routes above (auth, billing, subscriptions, webhooks, profile) are always accessible.
+app.use(enforceSubscription);
 
 app.use("/api/v1/users", usersRoutes);
 app.use("/api/v1/categories", categoriesRoutes);
@@ -323,6 +278,7 @@ app.use("/api/v1/coupons", couponsRoutes);
 app.use("/api/v1/coupon-designs", couponDesignsRoutes);
 app.use("/api/v1/brand-kit", brandKitRoutes);
 app.use("/api/v1/payments", paymentsRoutes);
+app.use("/api/v1/refunds", refundsRoutes);
 app.use("/api/v1/pos-payments", posPaymentsRoutes);
 app.use("/api/v1/payment-settings", paymentSettingsRoutes);
 app.use("/api/v1/payment-methods", paymentMethodsRoutes);
@@ -331,6 +287,7 @@ app.use("/api/v1/assets", assetsRoutes);
 app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/bot", botRoutes);
 app.use("/api/v1/ai-assistant", aiAssistantRoutes);
+app.use("/api/v1/wa-receptionist", waReceptionistRoutes);
 app.use("/api/v1/bot-questions", botQuestionsRoutes);
 app.use("/api/report", reportsRoutes);
 app.use("/api/v1/reports", legacyReportsRoutes);

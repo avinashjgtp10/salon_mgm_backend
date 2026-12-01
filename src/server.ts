@@ -12,6 +12,7 @@ import { startWaLimitSyncScheduler, stopWaLimitSyncScheduler } from './modules/m
 import { startWaPricingSyncScheduler, stopWaPricingSyncScheduler } from './modules/marketing/whatsapp/pricing/wa-pricing-sync.scheduler'
 import { startAttendanceReminderScheduler, stopAttendanceReminderScheduler } from './modules/attendance/staffAttendance.scheduler'
 import { startFestivalReminderScheduler, stopFestivalReminderScheduler } from './modules/festivals/festival-reminder.scheduler'
+import { startReceptionistFollowUpScheduler, stopReceptionistFollowUpScheduler } from './modules/wa-receptionist/receptionist.followup'
 import { startCallbackDeadlineScheduler, stopCallbackDeadlineScheduler } from './modules/support/support.callbackScheduler'
 import { startNoShowScheduler, stopNoShowScheduler } from './modules/appointments/appointments.scheduler'
 import { startPushReceiptScheduler, stopPushReceiptScheduler } from './modules/notifications/pushNotification.service'
@@ -63,6 +64,7 @@ httpServer.listen(PORT, () => {
   startAttendanceReminderScheduler()
   // Upcoming-festival reminders to each salon owner (in-app bell, once per festival)
   startFestivalReminderScheduler()
+  startReceptionistFollowUpScheduler()
   // Support callbacks: due-soon / overdue notifications for the Super Admin
   startCallbackDeadlineScheduler()
 
@@ -110,6 +112,7 @@ process.on('SIGTERM', () => {
   stopNoShowScheduler()
   stopAttendanceReminderScheduler()
   stopFestivalReminderScheduler()
+  stopReceptionistFollowUpScheduler()
   stopCallbackDeadlineScheduler()
   stopPushReceiptScheduler()
   stopBotQuestionsCleanupScheduler()

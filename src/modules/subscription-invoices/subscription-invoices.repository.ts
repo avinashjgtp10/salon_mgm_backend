@@ -193,19 +193,23 @@ export const subscriptionInvoicesRepository = {
     async createManual(db: Db, input: {
         salonId: string; planName: string; billingCycle: string | null; periodStart: string | null; periodEnd: string | null;
         subtotal: number; gstPercent: number; paymentMode: string; transactionId: string | null; issuedAt: Date; createdBy: string | null;
+        /** INR (the column default) unless the bill is in the customer's own currency. */
+        currency?: string;
     }) {
         const subtotal = round2(input.subtotal);
         const gst = round2((subtotal * input.gstPercent) / 100);
         const total = round2(subtotal + gst);
         const invoiceNo = await nextInvoiceNo(db, input.issuedAt);
+        const overseas = !!input.currency && input.currency !== PLATFORM_BILLING_CURRENCY;
         const ins = await db.query(
             `INSERT INTO subscription_invoices
                 (invoice_no, salon_id, plan_name, billing_cycle, period_start, period_end, subtotal, gst_percent, gst_amount, total,
-                 payment_mode, transaction_id, status, issued_at, created_by)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'paid',$13,$14)
+                 payment_mode, transaction_id, status, issued_at, created_by${overseas ? ", currency" : ""})
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'paid',$13,$14${overseas ? ", $15" : ""})
              RETURNING id`,
             [invoiceNo, input.salonId, input.planName, input.billingCycle, input.periodStart, input.periodEnd,
-             subtotal, input.gstPercent, gst, total, input.paymentMode, input.transactionId, input.issuedAt.toISOString(), input.createdBy]
+             subtotal, input.gstPercent, gst, total, input.paymentMode, input.transactionId, input.issuedAt.toISOString(), input.createdBy,
+             ...(overseas ? [input.currency] : [])]
         );
         return ins.rows[0].id as string;
     },

@@ -6,6 +6,7 @@ import { salonsRepository } from "../../salons/salons.repository";
 import { AssistantUser, Tool } from "../ai-assistant.types";
 import { recommendProductsForService } from "../recommendations.service";
 import { getSalonDateLocale } from "../../../config/currency";
+import { assertModuleUnlocked } from "../../../middleware/moduleLock.middleware";
 
 // Every tool is read-only and salon-scoped: salonId always comes from the
 // signed-in user, never from model output. `permission` is enforced by the
@@ -22,6 +23,7 @@ const getServicesTool: Tool = {
         properties: { search: { type: "string", description: "Optional keyword, e.g. 'hair spa'" } },
     },
     async execute(args, user: AssistantUser) {
+        await assertModuleUnlocked(user.salonId, "services");
         const result = await servicesService.list(
             { search: args.search ? String(args.search) : undefined, status: "active", page: 1, limit: 30 },
             user.salonId
@@ -46,6 +48,7 @@ const getProductsTool: Tool = {
         },
     },
     async execute(args, user: AssistantUser) {
+        await assertModuleUnlocked(user.salonId, "products");
         const stock = ["all", "low", "in_stock", "out_of_stock"].includes(args.stock) ? args.stock : "all";
         const { data, total } = await productsRepository.list(
             { search: args.search ? String(args.search) : undefined, stock, limit: 30 },
@@ -64,8 +67,10 @@ const getProductsTool: Tool = {
 const getStaffTool: Tool = {
     name: "getStaff",
     description: "List active staff members (name and designation).",
+    permission: "view_team",
     parameters: { type: "object", properties: {} },
     async execute(_args, user: AssistantUser) {
+        await assertModuleUnlocked(user.salonId, "staff_members");
         const result = await staffService.list(user.salonId, { is_active: true, limit: 100 } as any);
         const items: any[] = Array.isArray(result.data) ? result.data : [];
         return {
@@ -84,6 +89,7 @@ const getTodaysAppointmentsTool: Tool = {
     permission: "view_calendar",
     parameters: { type: "object", properties: {} },
     async execute(_args, user: AssistantUser) {
+        await assertModuleUnlocked(user.salonId, "calendar");
         const salon = await salonsRepository.findById(user.salonId);
         const tz = salon?.timezone || "Asia/Kolkata";
         const locale = await getSalonDateLocale(user.salonId);
@@ -125,7 +131,10 @@ const recommendProductsTool: Tool = {
         properties: { service_id: { type: "string", description: "A real service id from getServices" } },
         required: ["service_id"],
     },
-    execute: (args, user) => recommendProductsForService(user, args.service_id),
+    async execute(args, user) {
+        await assertModuleUnlocked(user.salonId, "services");
+        return recommendProductsForService(user, args.service_id);
+    },
 };
 
 export const assistantTools: Tool[] = [getServicesTool, recommendProductsTool, getProductsTool, getStaffTool, getTodaysAppointmentsTool];
