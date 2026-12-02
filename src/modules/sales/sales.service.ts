@@ -86,11 +86,11 @@ export const salesService = {
         return salesRepository.getDailySummary(salonId, date);
     },
 
-    async delete(id: string): Promise<Sale> {
+    async delete(id: string, requesterUserId: string | null = null): Promise<Sale> {
         const existing = await salesRepository.findById(id);
         if (!existing) throw new AppError(404, "Sale not found", "NOT_FOUND");
         await assertBillNotRefunded(existing.appointment_id, "deleted");
-        const deleted = await salesRepository.deleteById(id);
+        const deleted = await salesRepository.deleteById(id, requesterUserId);
         if (!deleted) throw new AppError(500, "Failed to delete sale", "INTERNAL_ERROR");
         logger.info("salesService.delete success", { saleId: id });
         return deleted;
@@ -101,7 +101,7 @@ export const salesService = {
         const existing = await salesRepository.findById(id);
         if (!existing) throw new AppError(404, "Sale not found", "NOT_FOUND");
         await assertBillNotRefunded(existing.appointment_id, "edited");
-        const sale = await salesRepository.update(id, patch);
+        const sale = await salesRepository.update(id, patch, params.requesterUserId);
         const updatedItems = await salesRepository.findItemsBySaleId(id);
 
         // Reverse pending commissions/tips when a sale is cancelled or refunded
@@ -123,7 +123,7 @@ export const salesService = {
             payment_method:    body.payment_method,
             payment_reference: body.payment_reference,
             status:            "completed",
-        });
+        }, params.requesterUserId);
 
         // Fetch enriched sale (with client_phone, client_phone_code, salon_name)
         const sale  = (await salesRepository.findById(rawSale.id)) ?? rawSale;

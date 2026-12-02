@@ -825,7 +825,7 @@ export const salesImportService = {
                         notes: row.notes || undefined,
                         created_at: row.date,
                         items: saleItemsInput,
-                    }, requesterUserId);
+                    }, requesterUserId, "clamp");
                 } catch (saleErr) {
                     await appointmentsRepository.deleteById(appointment.id).catch(() => {});
                     throw saleErr;

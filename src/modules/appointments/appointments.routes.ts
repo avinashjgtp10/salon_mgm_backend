@@ -28,6 +28,7 @@ router.post("/", authMiddleware, ownerAdminStaff, requireAnyPermission(["create_
 router.get("/", authMiddleware, ownerAdminStaff, requireAnyPermission(["view_calendar", "view_dashboard_appointments"]), appointmentsController.list);
 router.get("/export", authMiddleware, ownerAdminStaff, requirePermission("view_calendar"), requireExportFormatPermission(["csv", "excel"], "csv"), appointmentsController.exportAppointments);
 router.post("/bulk-delete", authMiddleware, ownerAdminStaff, requirePermission("delete_appointment"), appointmentsController.bulkDelete);
+router.post("/held-stock", authMiddleware, ownerAdminStaff, requireAnyPermission(["delete_appointment", "cancel_appointment"]), appointmentsController.heldStock);
 router.get("/:id", authMiddleware, ownerAdminStaff, requirePermission("view_appointment"), appointmentsController.getById);
 // create_sales is OR'd in for the same reason as :id/checkout below — editing
 // an in-progress Quick Sale walk-in appointment (e.g. adding another item

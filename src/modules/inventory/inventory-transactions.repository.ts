@@ -7,6 +7,7 @@ import {
   InventoryTransactionParams,
 } from "./inventory-transactions.types";
 import { inventoryAlertsService } from "./inventory-alerts.service";
+import { writeStockLedger } from "./stock-ledger.write";
 
 const REASON_LABEL: Record<InventoryTransactionParams["reason"], string> = {
   consumable_usage: "Consumable usage",
@@ -84,14 +85,27 @@ async function applyMovement(
     for (const [productId, qty] of totals) {
       if (!productInfo.has(productId)) continue;
       const delta = direction === "deduct" ? -qty : qty;
-      await client.query(
-        `UPDATE products SET amount = GREATEST(amount + $1, 0), updated_at = NOW() WHERE id = $2`,
+      const { rows: changed } = await client.query(
+        `UPDATE products SET amount = GREATEST(amount + $1, 0), updated_at = NOW() WHERE id = $2 RETURNING amount`,
         [delta, productId]
       );
+      // The ledger gets what really moved: stock never goes below 0, so it can be less than what was asked for.
+      const balanceAfter = Number(changed[0].amount) || 0;
+      await writeStockLedger(client, {
+        salonId, productId, branchId,
+        type: params.ledger?.type ?? (reason === "consumable_usage" ? (direction === "deduct" ? "usage" : "return") : (direction === "deduct" ? "adjustment_out" : "adjustment_in")),
+        quantity: balanceAfter - productInfo.get(productId)!.amount,
+        balanceAfter,
+        reference: params.referenceType === "revert" ? "Usage reverted" : params.referenceType === "manual" ? "Consumable adjustment" : "Appointment",
+        reason: params.ledger?.reason ?? null,
+        notes: buildNote(params),
+        createdBy: userId,
+      });
       await client.query(
         `INSERT INTO stock_movements (branch_id, product_id, movement_type, quantity, notes, created_by)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [branchId, productId, direction === "deduct" ? "out" : "in", qty, buildNote(params), userId]
+        // The chosen reason is part of the note: Product Inventory's stock history shows this column.
+        [branchId, productId, direction === "deduct" ? "out" : "in", qty, [params.ledger?.reason, buildNote(params)].filter(Boolean).join(" · "), userId]
       );
     }
 

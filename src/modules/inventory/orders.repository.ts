@@ -1,5 +1,7 @@
+import { randomUUID } from "crypto";
 import pool from "../../config/database";
 import { AppError } from "../../middleware/error.middleware";
+import { productInventoryRepository } from "./product-inventory.repository";
 import { CreateOrderDTO, ListOrderFilters, Order, OrderItem, OrderSignature, ReceiveOrderDTO } from "./orders.types";
 import { purchasesRepository } from "./purchases.repository";
 
@@ -354,7 +356,9 @@ export const ordersRepository = {
 
     async getById(id: string, salonId: string): Promise<Order | null> {
         const { rows: orderRows } = await pool.query(
-            `SELECT o.*, sup.name AS supplier_name
+            // The three dates as the plain 'YYYY-MM-DD' they were saved as (these later columns replace the ones in o.*).
+            `SELECT o.*, o.order_date::text AS order_date, o.delivery_date::text AS delivery_date, o.shipment_date::text AS shipment_date,
+                    sup.name AS supplier_name
                FROM orders o
                LEFT JOIN suppliers sup ON sup.id = o.supplier_id
               WHERE o.id = $1 AND o.salon_id = $2`,
@@ -395,121 +399,168 @@ export const ordersRepository = {
 
     /**
      * Records a delivery against this Order — the step the diagrammed flow
-     * calls "Receive Against Order". Reuses purchasesRepository.create()
-     * for the actual stock-in (products.amount + stock_movements + a
-     * SUP-numbered Purchase row, order_id-linked) rather than duplicating
-     * that transaction here, so this and a standalone Purchase always move
-     * stock identically. Supports partial receiving: each call only sends
-     * the quantities that arrived THIS delivery; order_items.received_qty
+     * calls "Receive Against Order". The stock-in is the same code a standalone
+     * Purchase uses. Supports partial receiving: each call only sends the
+     * quantities that arrived THIS delivery; order_items.received_qty
      * accumulates across calls, and the order's status is derived from it.
+     *
+     * Everything (bill, stock, Stock Ledger, order lines, delivery history,
+     * order status) is ONE transaction that starts by locking the order, so:
+     *  - a failure anywhere saves nothing;
+     *  - two receipts of one order take turns, and the second sees what the first
+     *    received before it checks what is still pending;
+     *  - `receipt_id` (saved as the delivery history row's id, its primary key)
+     *    makes a repeat of the same request return the order without adding again.
      */
-    async receive(orderId: string, data: ReceiveOrderDTO, salonId: string, createdBy: string): Promise<Order & { updatedProducts: Awaited<ReturnType<typeof purchasesRepository.create>>["updatedProducts"] }> {
-        const order = await this.getById(orderId, salonId);
-        if (!order) throw new AppError(404, "Order not found", "ORDER_NOT_FOUND");
-        if (order.status === "cancelled") throw new AppError(400, "Cannot receive a cancelled order", "ORDER_CANCELLED");
-        if (order.status === "received") throw new AppError(400, "Order is already fully received", "ORDER_ALREADY_RECEIVED");
-
-        const itemsById = new Map((order.items ?? []).map((i) => [i.id, i]));
-        const purchaseItems: { product_id: string; quantity: number; purchase_price: number; expiry_date: string | null }[] = [];
-
+    async receive(orderId: string, data: ReceiveOrderDTO, salonId: string, createdBy: string): Promise<Order & {
+        updatedProducts: Awaited<ReturnType<typeof purchasesRepository.create>>["updatedProducts"]; already_applied: boolean;
+    }> {
         // The same line twice in one request would each pass the per-line
         // "remaining" check below yet together over-receive — reject it.
         const seenLines = new Set<string>();
         for (const line of data.items) {
-            if (seenLines.has(line.order_item_id)) {
+            const key = line.order_item_id.toLowerCase();
+            if (seenLines.has(key)) {
                 throw new AppError(400, "Each order item may appear only once per receipt", "VALIDATION_ERROR");
             }
-            seenLines.add(line.order_item_id);
+            seenLines.add(key);
         }
+        // An app that sends no receipt_id is still protected against receiving more than was ordered.
+        const receiptId = data.receipt_id?.toLowerCase() ?? randomUUID();
+        const reused = () => new AppError(409, "This delivery was already saved with different quantities. Close the form and check the order's receiving history.", "RECEIPT_ID_REUSED");
 
-        for (const line of data.items) {
-            const orderItem = itemsById.get(line.order_item_id);
-            if (!orderItem) throw new AppError(400, `order_item_id ${line.order_item_id} does not belong to this order`, "VALIDATION_ERROR");
-            const damagedQty = line.damaged_qty ?? 0;
-            const rejectedQty = line.rejected_qty ?? 0;
-            const remaining = Number(orderItem.qty) - Number(orderItem.received_qty) - Number(orderItem.damaged_qty) - Number(orderItem.rejected_qty ?? 0);
-            if (line.received_qty + damagedQty + rejectedQty > remaining + 0.001) {
-                throw new AppError(400, `Cannot account for ${line.received_qty + damagedQty + rejectedQty} of "${orderItem.product_name ?? orderItem.product_id}" — only ${remaining} remaining on this order`, "VALIDATION_ERROR");
-            }
-            // Only the good units are ever stocked in — damaged ones are
-            // recorded on order_items below but never touch products.amount.
-            if (line.received_qty > 0) {
-                purchaseItems.push({ product_id: orderItem.product_id, quantity: line.received_qty, purchase_price: Number(orderItem.cost_price), expiry_date: line.expiry_date ?? orderItem.expiry_date ?? null });
-            }
-        }
-
-        if (!purchaseItems.length && !data.items.some((l) => (l.damaged_qty ?? 0) > 0 || (l.rejected_qty ?? 0) > 0)) {
-            throw new AppError(400, "At least one item must have a received, damaged or rejected quantity > 0", "VALIDATION_ERROR");
-        }
-
-        // The actual stock-in — same code path a standalone Purchase uses,
-        // so products.amount/stock_movements/supplier balance all update
-        // exactly the way they already do today. Its updatedProducts is
-        // returned back out (see below) so PurchaseModal.tsx's "receive
-        // against this PO" flow can patch Product Inventory in place, same
-        // as it already does for an ad-hoc purchase. Skipped entirely when
-        // this call is damaged-only (no good units to stock in).
-        const purchaseResult = purchaseItems.length
-            ? await purchasesRepository.create(
-                { supplier_id: order.supplier_id, purchase_date: data.purchase_date, order_id: orderId, received_by_staff_id: data.received_by_staff_id ?? null, items: purchaseItems },
-                salonId,
-                createdBy,
-            )
-            : null;
-        const updatedProducts = purchaseResult?.updatedProducts ?? [];
+        // What a delivery says arrived, in a form two requests can be compared by.
+        const signature = (lines: { order_item_id: string | null; received_qty: unknown; damaged_qty?: unknown; rejected_qty?: unknown }[]) =>
+            lines
+                .map((l) => [String(l.order_item_id).toLowerCase(), ...[l.received_qty, l.damaged_qty, l.rejected_qty].map((q) => Number(q ?? 0).toFixed(3))])
+                .filter(([, ...q]) => q.some((v) => Number(v) > 0))
+                .map((l) => l.join(":"))
+                .sort()
+                .join("|");
 
         const client = await pool.connect();
+        let stockedIds: string[] = [];
+        let alreadyApplied = false;
         try {
             await client.query("BEGIN");
-            // Lock the order row so concurrent receipts serialise their
-            // order_items updates and the status recompute below sees both.
-            await client.query(`SELECT id FROM orders WHERE id = $1 FOR UPDATE`, [orderId]);
-
-            // History entry for this delivery (one row per Receive click) —
-            // written in the same transaction as the order_items update so the
-            // history and the running totals can never disagree.
-            const { rows: logRows } = await client.query(
-                `INSERT INTO order_receiving_log (salon_id, order_id, purchase_id, received_by, notes, created_by)
-                 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-                [salonId, orderId, purchaseResult?.purchase?.id ?? null, data.received_by_staff_id ?? null, data.notes?.trim() || null, createdBy],
+            // Locked until commit. Another receipt, an edit, a cancel or a bill deletion for this order waits here.
+            const { rows: orderRows } = await client.query(
+                `SELECT id, status, supplier_id FROM orders WHERE id = $1 AND salon_id = $2 FOR UPDATE`,
+                [orderId, salonId],
             );
-            const logId = logRows[0].id;
+            const order = orderRows[0];
+            if (!order) throw new AppError(404, "Order not found", "ORDER_NOT_FOUND");
 
-            for (const line of data.items) {
-                const damagedQty = line.damaged_qty ?? 0;
-                const rejectedQty = line.rejected_qty ?? 0;
-                if (line.received_qty <= 0 && damagedQty <= 0 && rejectedQty <= 0) continue;
-                await client.query(
-                    `UPDATE order_items
-                        SET received_qty = received_qty + $1, damaged_qty = damaged_qty + $2, rejected_qty = rejected_qty + $3
-                      WHERE id = $4`,
-                    [line.received_qty, damagedQty, rejectedQty, line.order_item_id],
+            // Checked before the status: repeating the delivery that completed the order is not "already received".
+            const { rows: priorRows } = await client.query(
+                `SELECT salon_id, order_id FROM order_receiving_log WHERE id = $1`,
+                [receiptId],
+            );
+            if (priorRows.length) {
+                const { rows: priorItems } = await client.query(
+                    `SELECT order_item_id, product_id, received_qty, damaged_qty, rejected_qty FROM order_receiving_log_items WHERE log_id = $1`,
+                    [receiptId],
                 );
-                const orderItem = itemsById.get(line.order_item_id)!;
+                if (priorRows[0].salon_id !== salonId || priorRows[0].order_id !== order.id || signature(priorItems) !== signature(data.items)) throw reused();
+                alreadyApplied = true;
+                stockedIds = [...new Set(priorItems.filter((i) => Number(i.received_qty) > 0).map((i) => i.product_id as string))];
+            } else {
+                if (order.status === "cancelled") throw new AppError(400, "Cannot receive a cancelled order", "ORDER_CANCELLED");
+                if (order.status === "received") throw new AppError(400, "Order is already fully received", "ORDER_ALREADY_RECEIVED");
+
+                // Read under the lock, so "remaining" includes every delivery saved before this one.
+                const { rows: orderItems } = await client.query(
+                    `SELECT oi.*, oi.expiry_date::text AS expiry_date, p.name AS product_name
+                       FROM order_items oi
+                       JOIN products p ON p.id = oi.product_id
+                      WHERE oi.order_id = $1`,
+                    [orderId],
+                );
+                const itemsById = new Map<string, any>(orderItems.map((i: any) => [i.id, i]));
+                const purchaseItems: { product_id: string; quantity: number; purchase_price: number; expiry_date: string | null }[] = [];
+
+                for (const line of data.items) {
+                    const orderItem = itemsById.get(line.order_item_id.toLowerCase());
+                    if (!orderItem) throw new AppError(400, `order_item_id ${line.order_item_id} does not belong to this order`, "VALIDATION_ERROR");
+                    const damagedQty = line.damaged_qty ?? 0;
+                    const rejectedQty = line.rejected_qty ?? 0;
+                    const remaining = Number(orderItem.qty) - Number(orderItem.received_qty) - Number(orderItem.damaged_qty) - Number(orderItem.rejected_qty ?? 0);
+                    if (line.received_qty + damagedQty + rejectedQty > remaining + 0.001) {
+                        throw new AppError(400, `Cannot account for ${line.received_qty + damagedQty + rejectedQty} of "${orderItem.product_name ?? orderItem.product_id}" — only ${remaining} remaining on this order`, "VALIDATION_ERROR");
+                    }
+                    // Only the good units are ever stocked in — damaged ones are
+                    // recorded on order_items below but never touch products.amount.
+                    if (line.received_qty > 0) {
+                        purchaseItems.push({ product_id: orderItem.product_id, quantity: line.received_qty, purchase_price: Number(orderItem.cost_price), expiry_date: line.expiry_date ?? orderItem.expiry_date ?? null });
+                    }
+                }
+
+                if (!purchaseItems.length && !data.items.some((l) => (l.damaged_qty ?? 0) > 0 || (l.rejected_qty ?? 0) > 0)) {
+                    throw new AppError(400, "At least one item must have a received, damaged or rejected quantity > 0", "VALIDATION_ERROR");
+                }
+
+                // The actual stock-in, on this same transaction. Skipped when this
+                // delivery is damaged/rejected-only (no good units to stock in).
+                const purchaseResult = purchaseItems.length
+                    ? await purchasesRepository.createInTransaction(
+                        client,
+                        { supplier_id: order.supplier_id, purchase_date: data.purchase_date, order_id: orderId, received_by_staff_id: data.received_by_staff_id ?? null, items: purchaseItems },
+                        salonId,
+                        createdBy,
+                    )
+                    : null;
+                stockedIds = purchaseResult?.productIds ?? [];
+
+                // History entry for this delivery (one row per Receive click).
                 await client.query(
-                    `INSERT INTO order_receiving_log_items (log_id, order_item_id, product_id, product_name, received_qty, damaged_qty, rejected_qty)
+                    `INSERT INTO order_receiving_log (id, salon_id, order_id, purchase_id, received_by, notes, created_by)
                      VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-                    [logId, line.order_item_id, orderItem.product_id, orderItem.product_name ?? null, line.received_qty, damagedQty, rejectedQty],
+                    [receiptId, salonId, orderId, purchaseResult?.purchase?.id ?? null, data.received_by_staff_id ?? null, data.notes?.trim() || null, createdBy],
                 );
+
+                for (const line of data.items) {
+                    const damagedQty = line.damaged_qty ?? 0;
+                    const rejectedQty = line.rejected_qty ?? 0;
+                    if (line.received_qty <= 0 && damagedQty <= 0 && rejectedQty <= 0) continue;
+                    await client.query(
+                        `UPDATE order_items
+                            SET received_qty = received_qty + $1, damaged_qty = damaged_qty + $2, rejected_qty = rejected_qty + $3
+                          WHERE id = $4`,
+                        [line.received_qty, damagedQty, rejectedQty, line.order_item_id],
+                    );
+                    const orderItem = itemsById.get(line.order_item_id.toLowerCase())!;
+                    await client.query(
+                        `INSERT INTO order_receiving_log_items (log_id, order_item_id, product_id, product_name, received_qty, damaged_qty, rejected_qty)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+                        [receiptId, line.order_item_id, orderItem.product_id, orderItem.product_name ?? null, line.received_qty, damagedQty, rejectedQty],
+                    );
+                }
+                const { rows: refreshedItems } = await client.query(
+                    `SELECT qty, received_qty, damaged_qty, rejected_qty FROM order_items WHERE order_id = $1`,
+                    [orderId],
+                );
+                const accounted = (r: any) => Number(r.received_qty) + Number(r.damaged_qty) + Number(r.rejected_qty);
+                const fullyReceived = refreshedItems.every((r) => accounted(r) >= Number(r.qty) - 0.001);
+                const anyReceived = refreshedItems.some((r) => accounted(r) > 0);
+                const newStatus = fullyReceived ? "received" : anyReceived ? "partially_received" : order.status;
+                await client.query(`UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2`, [newStatus, orderId]);
             }
-            const { rows: refreshedItems } = await client.query(
-                `SELECT qty, received_qty, damaged_qty, rejected_qty FROM order_items WHERE order_id = $1`,
-                [orderId],
-            );
-            const accounted = (r: any) => Number(r.received_qty) + Number(r.damaged_qty) + Number(r.rejected_qty);
-            const fullyReceived = refreshedItems.every((r) => accounted(r) >= Number(r.qty) - 0.001);
-            const anyReceived = refreshedItems.some((r) => accounted(r) > 0);
-            const newStatus = fullyReceived ? "received" : anyReceived ? "partially_received" : order.status;
-            await client.query(`UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2`, [newStatus, orderId]);
             await client.query("COMMIT");
-        } catch (err) {
+        } catch (err: any) {
             await client.query("ROLLBACK");
+            // The same receipt_id sent for two different orders at once: the primary key lets only one through.
+            if (err?.code === "23505" && err?.constraint === "order_receiving_log_pkey") throw reused();
             throw err;
         } finally {
             client.release();
         }
 
-        return { ...(await this.getById(orderId, salonId))!, updatedProducts };
+        // The product rows come back so the screen can patch Product Inventory in place.
+        const updatedProducts = !stockedIds.length ? []
+            : alreadyApplied
+                ? await productInventoryRepository.getRowsByProductIds(stockedIds, salonId)
+                : await purchasesRepository.afterStockAdded(stockedIds, salonId);
+        return { ...(await this.getById(orderId, salonId))!, updatedProducts, already_applied: alreadyApplied };
     },
 
     /** Receiving history for one order: one entry per delivery, oldest first, with its per-line split. */
@@ -583,7 +634,12 @@ export const ordersRepository = {
         if (order.status === "received" || order.status === "partially_received") {
             throw new AppError(400, "Cannot cancel an order that has already been received against", "ORDER_ALREADY_RECEIVED");
         }
-        await pool.query(`UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1 AND salon_id = $2`, [orderId, salonId]);
+        // Checked again in the UPDATE itself: it waits for a delivery being saved right now, then sees its new status.
+        const { rowCount } = await pool.query(
+            `UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1 AND salon_id = $2 AND status NOT IN ('received', 'partially_received')`,
+            [orderId, salonId],
+        );
+        if (!rowCount) throw new AppError(400, "Cannot cancel an order that has already been received against", "ORDER_ALREADY_RECEIVED");
         return (await this.getById(orderId, salonId))!;
     },
 
@@ -596,7 +652,8 @@ export const ordersRepository = {
         if (order.status !== "draft") {
             throw new AppError(400, "Only a draft order can be placed", "ORDER_NOT_DRAFT");
         }
-        await pool.query(`UPDATE orders SET status = 'sent', updated_at = NOW() WHERE id = $1 AND salon_id = $2`, [orderId, salonId]);
+        const { rowCount } = await pool.query(`UPDATE orders SET status = 'sent', updated_at = NOW() WHERE id = $1 AND salon_id = $2 AND status = 'draft'`, [orderId, salonId]);
+        if (!rowCount) throw new AppError(400, "Only a draft order can be placed", "ORDER_NOT_DRAFT");
         return (await this.getById(orderId, salonId))!;
     },
 

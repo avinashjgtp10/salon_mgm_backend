@@ -1,3 +1,5 @@
+import pool from "../../config/database";
+import { assertStockForBill } from "../inventory/sale-stock";
 import ExcelJS from "exceljs";
 import { randomUUID } from "crypto";
 import logger from "../../config/logger";
@@ -1004,6 +1006,9 @@ export const appointmentsService = {
                 tip_added_to_salon: patch.tip_added_to_salon ?? (existing as any).tip_added_to_salon,
                 include_gst:      patch.include_gst        ?? existing.include_gst,
             };
+            // Products this edit adds must be in stock, or nothing about the bill or its payment changes.
+            await assertStockForBill(pool, existing.salon_id, appointmentId, merged.product_items ?? [], existing.product_items ?? []);
+
             const activeTaxes = await getActiveTaxes(existing.salon_id).catch(() => []);
             const totals = computeAppointmentTotals(merged, activeTaxes, await getBillRoundingUnit(existing.salon_id));
             const newGrandTotal = totals.grandTotal;
@@ -1058,6 +1063,8 @@ export const appointmentsService = {
                         appointment_id: appointmentId,
                         staff_id: existing.staff_id ?? undefined,
                         origin: "calendar_checkout",
+                        updated_by: params.requesterUserId,
+                        stock_shortfall: "clamp", // checked above; the payment may already be changed
                         payment_label: existingPayment?.payment_method || "cash",
                         items: buildItems(),
                         discount_amount: totals.manualDiscount,
@@ -1537,6 +1544,7 @@ export const appointmentsService = {
         appointmentId: string;
         requesterUserId: string;
         body: CancelAppointmentBody;
+        restoreStock?: boolean;
     }): Promise<Appointment> {
         const existing = await appointmentsRepository.findById(params.appointmentId);
         if (!existing) throw new AppError(404, "Appointment not found", "NOT_FOUND");
@@ -1546,7 +1554,9 @@ export const appointmentsService = {
 
         const cancelled = await appointmentsRepository.cancelWithReason(
             params.appointmentId,
-            params.body?.reason ?? null
+            params.body?.reason ?? null,
+            params.requesterUserId || null,
+            params.restoreStock ?? true
         );
 
         // ── Package linkage: cancel never deducts the reserved session — the
@@ -1558,11 +1568,6 @@ export const appointmentsService = {
         // package-linked one is handled inside cancelScheduleForAppointment above.
         waScheduledMessagesService.cancelForReference('appointment', params.appointmentId, 'service_reminder_24h')
             .catch((err: any) => logger.error("[wa-scheduled] cancel-on-cancel failed:", err?.message ?? err));
-
-        // No stock restore needed here — cancel() is only reachable for a
-        // not-yet-paid appointment (guarded above), and stock is no longer
-        // deducted before checkout (see create()'s comment), so there's
-        // nothing to give back.
 
         // ── Push Notification: Appointment Cancelled (to salon owner) ─────────
         const nt = await salonTranslator(existing.salon_id);
@@ -1637,19 +1642,14 @@ export const appointmentsService = {
         return cancelled;
     },
 
-    async delete(appointmentId: string): Promise<Appointment> {
+    async delete(appointmentId: string, requesterUserId: string | null = null, restoreStock = true): Promise<Appointment> {
         const existing = await appointmentsRepository.findById(appointmentId);
         if (!existing) throw new AppError(404, "Appointment not found", "NOT_FOUND");
         await assertBillNotRefunded(appointmentId, "deleted");
-        const deleted = await appointmentsRepository.deleteById(appointmentId);
+        // Product stock the bill took is given back in the same transaction (see appointmentsRepository.deleteById).
+        const deleted = await appointmentsRepository.deleteById(appointmentId, requesterUserId, restoreStock);
         if (!deleted) throw new AppError(500, "Failed to delete appointment", "INTERNAL_ERROR");
-        logger.info("appointmentsService.delete success", { appointmentId });
-
-        // No stock restore here either (see cancel()'s comment) — for an
-        // already-PAID appointment being hard-deleted, this never correctly
-        // reversed the checkout-time stock_ledger deduction anyway (it wrote
-        // through the old unaudited path instead); that's a separate,
-        // pre-existing gap this fix doesn't attempt to close.
+        logger.info("appointmentsService.delete success", { appointmentId, restoreStock, requesterUserId });
 
         return deleted;
     },
@@ -1658,12 +1658,12 @@ export const appointmentsService = {
     // delete() logic (hard delete + stock restore) so behavior stays identical to
     // deleting one at a time — just looped, with per-id failures collected instead
     // of aborting the whole batch.
-    async bulkDelete(appointmentIds: string[]): Promise<{ deleted: string[]; failed: { id: string; reason: string }[] }> {
+    async bulkDelete(appointmentIds: string[], requesterUserId: string | null = null, restoreStock = true): Promise<{ deleted: string[]; failed: { id: string; reason: string }[] }> {
         const deleted: string[] = [];
         const failed: { id: string; reason: string }[] = [];
         for (const id of appointmentIds) {
             try {
-                await this.delete(id);
+                await this.delete(id, requesterUserId, restoreStock);
                 deleted.push(id);
             } catch (err: any) {
                 failed.push({ id, reason: err?.message || "Unknown error" });
@@ -1991,6 +1991,7 @@ export const appointmentsService = {
         }
 
         const { sale, items } = await recordTransaction({
+            created_by:      requesterUserId,
             salon_id:        existing.salon_id,
             client_id:       existing.client_id  ?? undefined,
             appointment_id:  appointmentId,
