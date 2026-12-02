@@ -86,7 +86,7 @@ export const clientMembershipsController = {
   async delete(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const salonId = getSalonId(req);
-      await clientMembershipsService.delete(req.params.id as string, salonId);
+      await clientMembershipsService.delete(req.params.id as string, salonId, (req as any).user?.userId ?? null);
       return sendSuccess(res, 200, null, 'Client membership deleted successfully');
     } catch (e) { return next(e); }
   },

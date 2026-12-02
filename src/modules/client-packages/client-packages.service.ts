@@ -359,8 +359,8 @@ export const clientPackagesService = {
     return pkg;
   },
 
-  async delete(id: string, salonId: string): Promise<void> {
-    const deleted = await clientPackagesRepository.delete(id, salonId);
+  async delete(id: string, salonId: string, deletedBy: string | null = null): Promise<void> {
+    const deleted = await clientPackagesRepository.delete(id, salonId, deletedBy);
     if (!deleted) throw { statusCode: 404, message: "Client package not found" };
     waScheduledMessagesService.cancelForReference('package', id)
       .catch((err: any) => logger.error("[wa-scheduled] cancel-on-delete failed:", err?.message ?? err));

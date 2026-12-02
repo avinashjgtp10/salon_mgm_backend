@@ -1,46 +1,39 @@
 // ============================================================
 // SalonOx — Expired Stock Write-Off Scheduler
 // ============================================================
-// Nightly sweep: for any retail product whose ENTIRE current stock has
-// expired (every purchase batch's expiry_date has passed — see
-// stockLedgerRepository.findFullyExpiredProducts for why "entire", not
-// "any"), writes off the full remaining amount as a stock_ledger 'expired'
-// row and zeroes products.amount. Idempotent by construction: a product
-// already at amount=0 no longer matches the finder's `amount > 0` filter,
-// so re-running the sweep never double-writes-off the same stock.
+// Nightly sweep: for any retail product with a passed expiry date, writes off
+// ONLY the stock that has expired, batch by batch (see expiry-batches.ts).
+// Newer deliveries, stock without an expiry date and manual additions are kept.
+// Each write-off is a stock_ledger 'expired' row. Idempotent: what was already
+// written off is counted from the ledger, so re-running never removes it twice.
 
 import logger from '../../config/logger'
 import { stockLedgerRepository } from './stock-ledger.repository'
-import { appointmentConsumablesService } from './inventory.service'
 
 let schedulerInterval: NodeJS.Timeout | null = null
 
-async function runExpiryWriteOffSweep(): Promise<void> {
-  const candidates = await stockLedgerRepository.findFullyExpiredProducts()
+export async function runExpiryWriteOffSweep(): Promise<void> {
+  const candidates = await stockLedgerRepository.findProductsWithExpiredBatches()
   if (!candidates.length) return
 
   let written = 0
   for (const product of candidates) {
     try {
-      const branchId = await appointmentConsumablesService.resolveBranchId(product.salon_id, null)
-      if (!branchId) {
-        logger.warn('[EXPIRY-WRITE-OFF] no branch resolvable, skipping product', { productId: product.id, salonId: product.salon_id })
-        continue
+      const result = await stockLedgerRepository.writeOffExpiredStock({ salonId: product.salon_id, productId: product.id })
+      if (result.written > 0) written++
+      if (result.unverified.length) {
+        // Nothing is removed on a guess: these need a person to check the shelf.
+        logger.warn('[EXPIRY-WRITE-OFF] expired purchases with no Stock Ledger receipt, not written off automatically', {
+          productId: product.id, salonId: product.salon_id, purchases: result.unverified,
+        })
       }
-      await stockLedgerRepository.writeOffExpiredProduct({
-        salonId: product.salon_id,
-        branchId,
-        productId: product.id,
-        amount: product.amount,
-      })
-      written++
     } catch (err: any) {
       logger.error('[EXPIRY-WRITE-OFF] failed to write off product', { productId: product.id, message: err?.message })
     }
   }
 
   if (written > 0) {
-    logger.info(`[EXPIRY-WRITE-OFF] Wrote off ${written} fully-expired product(s)`)
+    logger.info(`[EXPIRY-WRITE-OFF] Wrote off expired stock of ${written} product(s)`)
   }
 }
 

@@ -139,6 +139,8 @@ export interface ReceiveOrderItemDTO {
 
 export interface ReceiveOrderDTO {
     items: ReceiveOrderItemDTO[];
+    // Made by the client, one per delivery. Sending the same one again does not add the stock twice.
+    receipt_id?: string;
     purchase_date?: string;
     // Free-text receiving note, stored on this delivery's history entry.
     notes?: string | null;

@@ -4,6 +4,7 @@ import { stockLedgerRepository } from "./stock-ledger.repository";
 import { appointmentConsumablesService } from "./inventory.service";
 import {
     CreateStockLedgerEntryBody,
+    CreateStockTransferBody,
     UpdateStockLedgerEntryBody,
     ListStockLedgerFilters,
 } from "./stock-ledger.types";
@@ -45,6 +46,16 @@ export const stockLedgerService = {
         return created;
     },
 
+    async createTransfer(params: { requesterUserId: string; requesterRole?: string; salonId: string; body: CreateStockTransferBody }) {
+        const { requesterUserId, requesterRole, salonId, body } = params;
+        const result = await stockLedgerRepository.createTransfer(body, requesterUserId, salonId);
+        logger.info("stockLedgerService.createTransfer success", {
+            requesterUserId, requesterRole, productId: body.product_id, quantity: body.quantity,
+            transferGroupId: result.transfer_group_id, alreadyApplied: result.already_applied,
+        });
+        return result;
+    },
+
     async list(filters: ListStockLedgerFilters, salonId: string) {
         const page = filters.page ?? 1;
         const limit = filters.limit ?? 25;
@@ -70,10 +81,10 @@ export const stockLedgerService = {
         return updated;
     },
 
+    // Ledger entries are never removed: removing one doesn't change stock, so the ledger would stop adding up to it.
     async delete(id: string, salonId: string): Promise<void> {
         await getOwned(id, salonId);
-        const deleted = await stockLedgerRepository.delete(id, salonId);
-        if (!deleted) throw new AppError(404, "Stock ledger entry not found", "NOT_FOUND");
+        throw new AppError(409, "Stock Ledger entries can't be deleted. To correct stock, record a Stock Adjustment.", "LEDGER_ENTRY_PERMANENT");
     },
 
     // Called fire-and-forget from every checkout path right where
@@ -108,7 +119,7 @@ export const stockLedgerService = {
             }
 
             await stockLedgerRepository.deductForSale(
-                { salonId: params.salonId, branchId, saleId: params.saleId, invoiceNumber: params.invoiceNumber, items: productItems },
+                { salonId: params.salonId, branchId, saleId: params.saleId },
                 params.createdBy,
             );
         } catch (err: any) {

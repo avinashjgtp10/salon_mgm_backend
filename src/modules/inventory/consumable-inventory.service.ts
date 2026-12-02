@@ -5,6 +5,9 @@ import { consumableInventoryRepository } from "./consumable-inventory.repository
 import { inventoryTransactionsRepository } from "./inventory-transactions.repository";
 import { inventoryAlertsService } from "./inventory-alerts.service";
 import { appointmentConsumablesService } from "./inventory.service";
+import { ADJUST_STOCK_REASONS } from "./consumable-inventory.types";
+import { serviceRowUsage, setDeductedQty } from "./usage-stock";
+import { stockQty } from "./stock-ledger.write";
 import {
   AdjustStockBody,
   AssignedServiceRow,
@@ -96,9 +99,20 @@ export const consumableInventoryService = {
   // every reason stock ever changes.
   async adjustStock(params: { productId: string; salonId: string; userId: string; body: AdjustStockBody }): Promise<void> {
     const { productId, salonId, userId, body } = params;
-    if (!Number.isFinite(body.qty) || body.qty <= 0) {
-      throw new AppError(400, "qty must be a positive number", "VALIDATION_ERROR");
+    const invalid = (message: string) => new AppError(400, message, "VALIDATION_ERROR");
+    if (body.direction !== "increase" && body.direction !== "decrease") throw invalid("direction must be 'increase' or 'decrease'");
+    // hasOwn: names every object has, such as "constructor", are not reasons.
+    if (!Object.prototype.hasOwnProperty.call(ADJUST_STOCK_REASONS, body.reason)) {
+      throw invalid(`reason must be one of: ${Object.keys(ADJUST_STOCK_REASONS).join(", ")}`);
     }
+    const reason = ADJUST_STOCK_REASONS[body.reason];
+    if (!reason.directions.includes(body.direction)) {
+      throw invalid(`"${reason.label}" can only be used when stock is ${reason.directions[0] === "increase" ? "added" : "removed"}`);
+    }
+    if (body.note !== undefined && body.note !== null && (typeof body.note !== "string" || body.note.length > 500)) {
+      throw invalid("note must be text of at most 500 characters");
+    }
+    if (!Number.isFinite(body.qty) || body.qty <= 0) throw invalid("qty must be a positive number");
     const product = await productsRepository.findById(productId, salonId);
     if (!product) throw new AppError(404, "Consumable product not found", "NOT_FOUND");
 
@@ -113,6 +127,13 @@ export const consumableInventoryService = {
       branchId,
       referenceType: "manual" as const,
       userId,
+      // The reason picked on screen decides how the Stock Ledger shows it, and is saved with the entry.
+      ledger: {
+        type: body.reason === "manual_correction"
+          ? body.direction === "increase" ? "adjustment_in" as const : "adjustment_out" as const
+          : body.reason,
+        reason: [reason.label, body.note?.trim()].filter(Boolean).join(": "),
+      },
       // Damage/expired/manual-correction decreases can legitimately exceed
       // what's on hand if the count was already wrong — but a Purchase
       // (increase) never needs the hard-block, and a "decrease" should still
@@ -159,6 +180,7 @@ export const consumableInventoryService = {
       const { rows } = await client.query(
         `SELECT cu.id, cu.product_id, cu.branch_id, cu.qty, cu.unit, cu.booking_id,
                 cu.service_id, cu.service_row_id, cu.direction, cu.reverted_at,
+                (to_jsonb(cu)->>'deducted_qty')::numeric AS deducted_qty,
                 p.name AS product_name, COALESCE(p.amount, 0) AS current_stock
            FROM consumable_usage cu
            JOIN products p ON p.id = cu.product_id
@@ -181,6 +203,19 @@ export const consumableInventoryService = {
         throw new AppError(400, "This record has no quantity to restore.", "VALIDATION_ERROR");
       }
 
+      // Only what really left stock goes back, never the quantity that was merely recorded as used.
+      if (row.deducted_qty === null || row.deducted_qty === undefined) {
+        throw new AppError(409, "The stock actually taken for this record isn't known, so it can't be reverted automatically. Count the shelf and use Adjust Stock.", "USAGE_NOT_TRACKED");
+      }
+      // The product is locked before reading what is still held, so a revert and an edit take turns.
+      const { rows: locked } = await client.query(`SELECT COALESCE(amount, 0) AS amount FROM products WHERE id = $1 AND salon_id = $2 FOR UPDATE`, [row.product_id, salonId]);
+      let restore = Number(row.deducted_qty) || 0;
+      if (row.booking_id && row.service_row_id) {
+        // Part of it may already have come back through an appointment edit.
+        const usage = await serviceRowUsage(client, salonId, row.booking_id, row.service_row_id, row.product_id);
+        restore = stockQty(Math.min(restore, usage.held));
+      }
+
       const branchId =
         row.branch_id || (await appointmentConsumablesService.resolveBranchId(salonId, null));
       if (!branchId) throw new AppError(400, "No branch found for this salon", "NO_BRANCH");
@@ -193,11 +228,12 @@ export const consumableInventoryService = {
       await inventoryTransactionsRepository.restore(
         {
           reason: "adjustment",
-          items: [{ product_id: row.product_id, qty, unit: row.unit ?? undefined }],
+          items: [{ product_id: row.product_id, qty: restore, unit: row.unit ?? undefined }],
           salonId,
           branchId,
           referenceType: "revert",
           referenceId: usageId,
+          ledger: { type: "return", reason: reason?.trim() || null },
           userId,
         },
         client
@@ -209,17 +245,19 @@ export const consumableInventoryService = {
       // the same deduction fails HERE, inside this transaction, after having
       // passed the reverted_at check above — so its stock restore is rolled
       // back rather than double-counted.
-      await client.query(
+      const { rows: reversal } = await client.query(
         `INSERT INTO consumable_usage
            (salon_id, branch_id, product_id, booking_id, qty, unit, used_by,
             service_row_id, service_id, direction, source, notes, reverts_usage_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'return','revert',$10,$11)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'return','revert',$10,$11) RETURNING id`,
         [
           salonId, branchId, row.product_id, row.booking_id, qty, row.unit ?? null,
           userId, row.service_row_id ?? null, row.service_id ?? null,
           reason?.trim() || null, usageId,
         ]
       );
+
+      await setDeductedQty(client, reversal[0]?.id, restore); // what really came back
 
       const upd = await client.query(
         `UPDATE consumable_usage
@@ -241,8 +279,8 @@ export const consumableInventoryService = {
 
       return {
         product_name: row.product_name,
-        qty,
-        restored_to: Number(row.current_stock) + qty,
+        qty: restore,
+        restored_to: stockQty(Number(locked[0]?.amount ?? row.current_stock) + restore),
       };
     } catch (err: any) {
       // Swallow a rollback failure: if the connection is already broken the

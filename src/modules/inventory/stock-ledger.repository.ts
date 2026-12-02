@@ -2,12 +2,17 @@ import pool from "../../config/database";
 import {
     StockLedgerEntry,
     CreateStockLedgerEntryBody,
+    CreateStockTransferBody,
     UpdateStockLedgerEntryBody,
     ListStockLedgerFilters,
     StockLedgerSummary,
     STOCK_LEDGER_IN_TYPES,
 } from "./stock-ledger.types";
 import { inventoryAlertsService } from "./inventory-alerts.service";
+import { AppError } from "../../middleware/error.middleware";
+import { expiredQuantity } from "./expiry-batches";
+import { ledgerReason, stockQty, writeStockLedger } from "./stock-ledger.write";
+import { notifySaleStock, SaleStockResult, syncSaleStock } from "./sale-stock";
 
 // Shared SELECT list + joins so list/findById/getTimeline all project the
 // same shape — product name/category for display, created_by resolved to a
@@ -15,7 +20,9 @@ import { inventoryAlertsService } from "./inventory-alerts.service";
 const SELECT_WITH_JOINS = `
     SELECT sl.*,
            p.name AS product_name,
-           p.measure_unit AS measure_unit,
+           -- The unit saved with the entry (Migration/add_stock_ledger_unit.sql), so it doesn't change if the product's
+           -- unit is changed later. Entries from before that fall back to the product's unit.
+           COALESCE(to_jsonb(sl)->>'unit', p.measure_unit) AS measure_unit,
            p.bottle_size AS bottle_size,
            sc.name AS category,
            sup.name AS supplier_name,
@@ -175,7 +182,7 @@ export const stockLedgerRepository = {
                 [
                     salonId, data.branch_id, data.product_id, data.transaction_type,
                     data.reference ?? null, signedQty, data.unit_cost ?? null,
-                    balanceAfter, data.reason ?? null, data.notes ?? null, createdBy, data.supplier_id ?? null,
+                    balanceAfter, ledgerReason(data.transaction_type, data.reason), data.notes ?? null, createdBy, data.supplier_id ?? null,
                 ]
             );
 
@@ -200,6 +207,91 @@ export const stockLedgerRepository = {
         }
     },
 
+    // Branch-to-branch transfer inside one salon: a transfer_out row at the source and a transfer_in row at the
+    // destination, saved together or not at all. products.amount is one total for the whole salon, so it ends where it
+    // started: the stock changes branch, it doesn't leave the salon.
+    // `transfer_id` is saved as transfer_group_id on both rows. A repeat of the same request (double click, retry after
+    // a lost reply) finds those rows and moves nothing.
+    async createTransfer(data: CreateStockTransferBody, createdBy: string, salonId: string): Promise<{
+        transfer_group_id: string; out: StockLedgerEntry | null; in: StockLedgerEntry | null; already_applied: boolean;
+    }> {
+        const transferId = data.transfer_id.toLowerCase();
+        const productId = data.product_id.toLowerCase();
+        const sourceId = data.source_branch_id.toLowerCase();
+        const destinationId = data.destination_branch_id.toLowerCase();
+        const quantity = stockQty(data.quantity);
+        if (sourceId === destinationId) throw new AppError(400, "Source and destination branch must be different", "VALIDATION_ERROR");
+        if (!(quantity > 0)) throw new AppError(400, "quantity must be at least 0.001", "VALIDATION_ERROR");
+
+        const findRows = (db: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> }) => db.query(
+            `SELECT id, salon_id, product_id, transaction_type, quantity, source_branch_id, destination_branch_id
+               FROM stock_ledger WHERE transfer_group_id = $1`,
+            [transferId],
+        ).then((r) => r.rows);
+
+        const client = await pool.connect();
+        let alreadyApplied = false;
+        let rows: any[];
+        try {
+            await client.query("BEGIN");
+            // Two requests with the same transfer_id take turns here, so the second one sees what the first saved.
+            await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`stock-transfer:${transferId}`]);
+
+            rows = await findRows(client);
+            if (rows.length) {
+                const sameTransfer = rows.every((r) =>
+                    r.salon_id === salonId && r.product_id === productId
+                    && r.source_branch_id === sourceId && r.destination_branch_id === destinationId
+                    && Math.abs(Number(r.quantity)) === quantity);
+                if (!sameTransfer) {
+                    throw new AppError(409, "This transfer was already saved with different details. Close the form and check the Stock Ledger.", "TRANSFER_ID_REUSED");
+                }
+                alreadyApplied = true;
+            } else {
+                // Both branches must belong to the signed-in salon (salonId comes from the token, never from the request).
+                const { rows: branches } = await client.query(
+                    `SELECT id, is_active FROM branches WHERE id = ANY($1::uuid[]) AND salon_id = $2 FOR SHARE`,
+                    [[sourceId, destinationId], salonId],
+                );
+                for (const [label, id] of [["Source", sourceId], ["Destination", destinationId]]) {
+                    const branch = branches.find((b: any) => b.id === id);
+                    if (!branch) throw new AppError(404, `${label} branch not found in this salon`, "BRANCH_NOT_FOUND");
+                    if (branch.is_active !== true) throw new AppError(400, `${label} branch is not active`, "BRANCH_INACTIVE");
+                }
+
+                // Locked, so a sale or another transfer of this product waits until this one is saved.
+                const { rows: prodRows } = await client.query(
+                    `SELECT COALESCE(amount, 0) AS amount FROM products WHERE id = $1 AND salon_id = $2 FOR UPDATE`,
+                    [productId, salonId],
+                );
+                if (!prodRows.length) throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+                const stock = Number(prodRows[0].amount);
+                if (quantity > stock) throw new AppError(400, "Quantity exceeds current stock", "QUANTITY_EXCEEDS_STOCK");
+
+                const row = {
+                    salonId, productId, createdBy, reason: data.reason?.trim() || null, notes: data.notes?.trim() || null,
+                    transfer: { groupId: transferId, sourceBranchId: sourceId, destinationBranchId: destinationId },
+                };
+                await writeStockLedger(client, { ...row, type: "transfer_out", branchId: sourceId, quantity: -quantity, balanceAfter: stockQty(stock - quantity) });
+                await writeStockLedger(client, { ...row, type: "transfer_in", branchId: destinationId, quantity, balanceAfter: stock });
+                rows = await findRows(client);
+            }
+            await client.query("COMMIT");
+        } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+        } finally {
+            client.release();
+        }
+
+        const leg = async (type: string) => {
+            const row = rows.find((r) => r.transaction_type === type);
+            return row ? this.findById(row.id, salonId) : null;
+        };
+        const [out, inEntry] = await Promise.all([leg("transfer_out"), leg("transfer_in")]);
+        return { transfer_group_id: transferId, out, in: inEntry, already_applied: alreadyApplied };
+    },
+
     async update(id: string, data: UpdateStockLedgerEntryBody, salonId: string): Promise<StockLedgerEntry | null> {
         const sets: string[] = [];
         const values: unknown[] = [];
@@ -210,6 +302,12 @@ export const stockLedgerRepository = {
         if (data.notes !== undefined) { sets.push(`notes = $${idx++}`); values.push(data.notes); }
         if (data.supplier_id !== undefined) { sets.push(`supplier_id = $${idx++}`); values.push(data.supplier_id || null); }
         if (sets.length === 0) return this.findById(id, salonId);
+
+        // A sale's rows are found by their notes when its stock is given back, so those can't be rewritten.
+        if (data.notes !== undefined) {
+            const { rows: current } = await pool.query(`SELECT notes FROM stock_ledger WHERE id = $1 AND salon_id = $2`, [id, salonId]);
+            if (String(current[0]?.notes ?? "").startsWith("sale_id:")) throw new AppError(409, "The notes of a sale's stock entry can't be changed", "LEDGER_ENTRY_LOCKED");
+        }
 
         sets.push(`updated_at = NOW()`);
         values.push(id, salonId);
@@ -224,173 +322,105 @@ export const stockLedgerRepository = {
         return this.findById(id, salonId);
     },
 
-    // Deleting a ledger row does NOT reverse its effect on products.amount —
-    // this is a correction tool for a mis-entered reference/reason row, not
-    // an undo. Reversing stock requires a new, opposite ledger entry instead
-    // so the audit trail still shows both the mistake and its correction.
-    async delete(id: string, salonId: string): Promise<boolean> {
-        const { rowCount } = await pool.query(
-            `DELETE FROM stock_ledger WHERE id = $1 AND salon_id = $2`,
-            [id, salonId]
-        );
-        return (rowCount ?? 0) > 0;
-    },
-
-    // Writes one 'sale' ledger row + products.amount deduction per retail
-    // product line in a completed sale — see stockDeductionService.deductForSale
-    // for the fire-and-forget call sites (every checkout path). `reference`
-    // is the human-readable invoice number (what the "Reference" field shows
-    // everywhere else in this table — a Purchase Order number, a manual
-    // entry's typed reference, etc), NOT the sale's raw UUID. The UUID still
-    // needs to be tracked somewhere for idempotency (a re-entered checkout —
-    // see appointments.service.ts's pre-existing-sale branch — must not
-    // deduct stock twice), so it's tucked into `notes` instead, a column
-    // nothing in the UI currently renders. Skipping (not reversing) on a
-    // repeat call is the safer default: a wrong SKIP just leaves an
-    // already-correct balance alone, while a wrong double-deduct silently
-    // corrupts stock.
+    // Takes the stock of a completed sale's retail product lines — see stockLedgerService.deductForSale for the
+    // fire-and-forget call sites (every checkout path). Safe to call again: only the difference between what the sale
+    // should hold and what it already took is applied (see sale-stock.ts). It reads the sale under its lock, so a
+    // checkout that finishes late can't take stock for a sale that was deleted, cancelled or refunded meanwhile.
     async deductForSale(
-        params: { salonId: string; branchId: string; saleId: string; invoiceNumber: string | null; items: { product_id: string; quantity: number }[] },
+        params: { salonId: string; branchId: string; saleId: string },
         createdBy: string | null,
     ): Promise<void> {
-        const { salonId, branchId, saleId, invoiceNumber, items } = params;
-        if (!items.length) return;
-
-        const idempotencyTag = `sale_id:${saleId}`;
-        const displayReference = invoiceNumber || "Sale";
-
         const client = await pool.connect();
+        let result: SaleStockResult;
         try {
             await client.query("BEGIN");
-
-            const { rows: existing } = await client.query(
-                `SELECT 1 FROM stock_ledger
-                  WHERE salon_id = $1 AND transaction_type = 'sale' AND notes = $2
-                  LIMIT 1`,
-                [salonId, idempotencyTag],
-            );
-            if (existing.length) {
-                await client.query("ROLLBACK");
-                return;
-            }
-
-            for (const item of items) {
-                if (!(item.quantity > 0)) continue;
-
-                const { rows: prodRows } = await client.query(
-                    `SELECT id, COALESCE(amount, 0) AS amount, bottle_size FROM products
-                      WHERE id = $1 AND salon_id = $2
-                      FOR UPDATE`,
-                    [item.product_id, salonId],
-                );
-                if (!prodRows.length) continue; // product deleted/not found — nothing to deduct
-
-                // item.quantity is a count of retail units/bottles sold, but
-                // products.amount is base units (ml/g) whenever bottle_size is
-                // set — same conversion product-inventory.repository.ts#stockIn
-                // and purchases.repository.ts#create already apply on the way
-                // in. Without it, selling 1 bottle only deducted 1 base unit.
-                const bottleSize = Number(prodRows[0].bottle_size) || 0;
-                const baseUnitsPerPack = bottleSize > 0 ? bottleSize : 1;
-                const signedQty = -Math.abs(item.quantity) * baseUnitsPerPack;
-                const balanceAfter = parseFloat(prodRows[0].amount) + signedQty;
-
-                await client.query(
-                    `INSERT INTO stock_ledger (
-                        salon_id, branch_id, product_id, transaction_type,
-                        reference, quantity, balance_after, notes, created_by
-                     ) VALUES ($1,$2,$3,'sale',$4,$5,$6,$7,$8)`,
-                    [salonId, branchId, item.product_id, displayReference, signedQty, balanceAfter, idempotencyTag, createdBy],
-                );
-
-                await client.query(
-                    `UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2`,
-                    [balanceAfter, item.product_id],
-                );
-            }
-
+            result = await syncSaleStock(client, params.saleId, { fromCheckout: true, branchId: params.branchId, createdBy, reason: "Bill changed" });
             await client.query("COMMIT");
-            inventoryAlertsService
-                .checkAndNotify(items.map((i) => i.product_id), salonId)
-                .catch(() => { /* logged internally, never blocks the caller */ });
         } catch (err) {
             await client.query("ROLLBACK");
             throw err;
         } finally {
             client.release();
         }
+        notifySaleStock(result);
     },
 
-    // Finds every retail product, across every salon, whose ENTIRE stock has
-    // expired — see expiryWriteOffScheduler for why "entire": expiry is
-    // tracked per purchase batch (purchase_items.expiry_date), but
-    // products.amount is one pooled total with no per-batch breakdown, so a
-    // product with a mix of expired and still-good batches can't be safely
-    // auto-deducted (would wipe out the still-good portion too). A product
-    // is only "entire stock expired" when its LATEST batch's expiry_date has
-    // passed — falling back to the product's own manual expiry_date when it
-    // has no purchase history, same COALESCE product-inventory.repository.ts
-    // uses for its own 'expired' status label.
-    async findFullyExpiredProducts(): Promise<{ id: string; salon_id: string; amount: number }[]> {
+    // Retail products holding stock that has at least one passed expiry date: a purchased batch's, or the product's own
+    // (which dates its opening stock). Only candidates: how much has really expired is worked out per batch below.
+    async findProductsWithExpiredBatches(): Promise<{ id: string; salon_id: string }[]> {
         const { rows } = await pool.query(
-            `SELECT p.id, p.salon_id, COALESCE(p.amount, 0)::float8 AS amount
+            `SELECT p.id, p.salon_id
                FROM products p
-               LEFT JOIN (
-                 SELECT pi.product_id, MAX(pi.expiry_date) AS latest_expiry
-                   FROM purchase_items pi
-                   JOIN purchases pu ON pu.id = pi.purchase_id
-                  WHERE pi.expiry_date IS NOT NULL
-                  GROUP BY pi.product_id
-               ) expiry_agg ON expiry_agg.product_id = p.id
               WHERE COALESCE(p.product_type, 'retail') IN ('retail', 'both')
                 AND COALESCE(p.is_active, TRUE) = TRUE
                 AND COALESCE(p.amount, 0) > 0
-                AND COALESCE(expiry_agg.latest_expiry, p.expiry_date) < CURRENT_DATE`,
+                AND (p.expiry_date < CURRENT_DATE
+                     OR EXISTS (SELECT 1 FROM purchase_items pi WHERE pi.product_id = p.id AND pi.expiry_date < CURRENT_DATE))`,
         );
         return rows;
     },
 
-    // Writes off one product's full remaining stock as expired — one
-    // stock_ledger 'expired' row + products.amount → 0. Idempotent per
-    // product via the caller's daily sweep window (see
-    // expiryWriteOffScheduler): once amount hits 0 here, this product no
-    // longer matches findFullyExpiredProducts' `amount > 0` filter, so a
-    // re-run never double-writes-off the same batch.
-    async writeOffExpiredProduct(
-        params: { salonId: string; branchId: string; productId: string; amount: number },
-    ): Promise<void> {
+    // Removes only what has expired of one product: never "everything because a date passed" (see expiry-batches.ts).
+    // Everything is read after the product row is locked, so a sale or delivery happening now is counted, not overwritten.
+    // Safe to run again: what has been written off is in the ledger and is not removed twice.
+    async writeOffExpiredStock(params: { salonId: string; productId: string }): Promise<{ written: number; unverified: string[] }> {
+        const { salonId, productId } = params;
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
 
             const { rows: prodRows } = await client.query(
-                `SELECT id, COALESCE(amount, 0) AS amount FROM products
+                `SELECT COALESCE(amount, 0) AS amount, (expiry_date < CURRENT_DATE) AS own_date_passed FROM products
                   WHERE id = $1 AND salon_id = $2
                   FOR UPDATE`,
-                [params.productId, params.salonId],
+                [productId, salonId],
             );
-            if (!prodRows.length) { await client.query("ROLLBACK"); return; }
+            const stock = prodRows.length ? Number(prodRows[0].amount) : 0;
+            if (!(stock > 0)) { await client.query("ROLLBACK"); return { written: 0, unverified: [] }; }
 
-            const currentAmount = parseFloat(prodRows[0].amount);
-            if (currentAmount <= 0) { await client.query("ROLLBACK"); return; }
-
-            await client.query(
-                `INSERT INTO stock_ledger (
-                    salon_id, branch_id, product_id, transaction_type,
-                    reference, quantity, balance_after, reason
-                 ) VALUES ($1,$2,$3,'expired',$4,$5,0,$6)`,
-                [params.salonId, params.branchId, params.productId, "Auto write-off (all batches expired)", -currentAmount, "Expired"],
+            // Per purchase: how much of this product it brought, and how much of that has a passed expiry date.
+            const { rows: batchRows } = await client.query(
+                `SELECT pu.purchase_number, SUM(pi.quantity) AS units,
+                        COALESCE(SUM(pi.quantity) FILTER (WHERE pi.expiry_date < CURRENT_DATE), 0) AS expired_units
+                   FROM purchase_items pi
+                   JOIN purchases pu ON pu.id = pi.purchase_id
+                  WHERE pi.product_id = $1 AND pu.salon_id = $2
+                  GROUP BY pu.purchase_number`,
+                [productId, salonId],
+            );
+            const purchases = new Map<string, number>(
+                batchRows.filter((b: any) => Number(b.expired_units) > 0 && Number(b.units) > 0)
+                    .map((b: any) => [b.purchase_number as string, Number(b.expired_units) / Number(b.units)]),
             );
 
-            await client.query(
-                `UPDATE products SET amount = 0, updated_at = NOW() WHERE id = $1`,
-                [params.productId],
+            const { rows: ledger } = await client.query(
+                `SELECT transaction_type, quantity, balance_after, reference, transfer_group_id, created_at::text AS created_at FROM stock_ledger
+                  WHERE product_id = $1 AND salon_id = $2
+                  ORDER BY created_at ASC, id ASC`,
+                [productId, salonId],
             );
+            const result = expiredQuantity(
+                stock,
+                ledger.map((r: any) => ({ type: r.transaction_type, quantity: Number(r.quantity), balanceAfter: Number(r.balance_after), reference: r.reference, createdAt: r.created_at, transferGroupId: r.transfer_group_id })),
+                { purchases, openingStock: prodRows[0].own_date_passed === true },
+            );
+            // Expired purchases the ledger never saw arrive (older records, or bills that added no stock): left for a person.
+            const received = new Set(ledger.filter((r: any) => r.transaction_type === "purchase").map((r: any) => r.reference));
+            const unverified = [...purchases.keys()].filter((ref) => !received.has(ref));
+            if (!(result.writeOff > 0)) { await client.query("ROLLBACK"); return { written: 0, unverified }; }
+
+            const balanceAfter = stockQty(stock - result.writeOff);
+            await writeStockLedger(client, {
+                salonId, productId, type: "expired", quantity: -result.writeOff, balanceAfter,
+                reference: "Auto write-off (expired batches)", reason: "Expired", notes: `Expired batches: ${result.batches.join(", ")}`,
+            });
+            await client.query(`UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2`, [balanceAfter, productId]);
 
             await client.query("COMMIT");
             inventoryAlertsService
-                .checkAndNotify([params.productId], params.salonId)
+                .checkAndNotify([productId], salonId)
                 .catch(() => { /* logged internally, never blocks the caller */ });
+            return { written: result.writeOff, unverified };
         } catch (err) {
             await client.query("ROLLBACK");
             throw err;

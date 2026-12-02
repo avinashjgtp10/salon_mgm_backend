@@ -2,6 +2,8 @@ import pool from "../../config/database";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { reverseBillLoyalty } from "../payments/bill-loyalty-reversal";
 import { withRefundedAmounts } from "../refunds/refunds.repository";
+import { notifySaleStock, SaleStockResult, syncSaleStock } from "../inventory/sale-stock";
+import { AppError } from "../../middleware/error.middleware";
 import {
     Appointment,
     AppointmentServiceConsumableRecord,
@@ -485,21 +487,50 @@ export const appointmentsRepository = {
     // time from `updated_at`. Falls back to a plain status update on a database
     // where those columns are missing (42703), so cancelling never fails on an
     // environment that's behind on migrations.
-    async cancelWithReason(id: string, reason?: string | null): Promise<Appointment> {
+    //
+    // One transaction: a part-paid booking may already hold product stock, which
+    // is given back together with the cancellation.
+    async cancelWithReason(id: string, reason?: string | null, cancelledBy: string | null = null, restoreStock = true): Promise<Appointment> {
+        // Checked again in the UPDATE itself, so it can't be cancelled twice or after it was just paid.
+        const still = `WHERE id = $1 AND status::text NOT IN ('paid', 'cancelled', 'deleted') RETURNING *`;
+        const client = await pool.connect();
+        const stock: SaleStockResult[] = [];
+        let appointment: any;
         try {
-            const { rows } = await pool.query(
-                `UPDATE appointments
-                    SET status = 'cancelled',
-                        cancelled_at = NOW(),
-                        cancel_reason = COALESCE(NULLIF($2, ''), cancel_reason)
-                  WHERE id = $1 RETURNING *`,
-                [id, reason ?? null]
+            await client.query("BEGIN");
+            await client.query("SAVEPOINT cancel_columns");
+            try {
+                ({ rows: [appointment] } = await client.query(
+                    `UPDATE appointments
+                        SET status = 'cancelled',
+                            cancelled_at = NOW(),
+                            cancel_reason = COALESCE(NULLIF($2, ''), cancel_reason)
+                      ${still}`,
+                    [id, reason ?? null]
+                ));
+            } catch (err: any) {
+                if (err?.code !== "42703") throw err;
+                await client.query("ROLLBACK TO SAVEPOINT cancel_columns");
+                ({ rows: [appointment] } = await client.query(`UPDATE appointments SET status = 'cancelled' ${still}`, [id]));
+            }
+            if (!appointment) throw new AppError(400, "Appointment is already paid or cancelled", "BAD_REQUEST");
+
+            const { rows: sales } = await client.query(
+                `SELECT id FROM sales WHERE appointment_id = $1 OR id = $2 ORDER BY id`,
+                [id, appointment.sale_id ?? null]
             );
-            return rows[0];
-        } catch (err: any) {
-            if (err?.code !== "42703") throw err;
-            return this.updateStatus(id, "cancelled");
+            for (const sale of restoreStock ? sales : []) {
+                stock.push(await syncSaleStock(client, sale.id, { onlyIfTracked: true, createdBy: cancelledBy, reason: "Appointment cancelled" }));
+            }
+            await client.query("COMMIT");
+        } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+        } finally {
+            client.release();
         }
+        notifySaleStock(...stock);
+        return appointment;
     },
 
     // ─── Appointment Consumables (current-state, relational) ───────────────────
@@ -568,7 +599,7 @@ export const appointmentsRepository = {
     // sale and its line items) in one transaction, so nothing is left behind
     // that could still be counted in revenue/commission totals. Runs before
     // the appointments row itself so FK lookups via sale_id still resolve.
-    async deleteById(id: string): Promise<Appointment | null> {
+    async deleteById(id: string, deletedBy: string | null = null, restoreStock = true): Promise<Appointment | null> {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
@@ -582,6 +613,16 @@ export const appointmentsRepository = {
                 return null;
             }
             const saleId: string | null = appointment.sale_id ?? null;
+
+            // First, while the bill still exists: give back the product stock of every sale deleted below.
+            const { rows: billSales } = saleId
+                ? { rows: [{ id: saleId }] }
+                : await client.query(`SELECT id FROM sales WHERE appointment_id = $1 ORDER BY id`, [id]);
+            const stock: SaleStockResult[] = [];
+            // Unless the person chose to keep the products out of stock (the client kept them, or they can't be resold).
+            for (const sale of restoreStock ? billSales : []) {
+                stock.push(await syncSaleStock(client, sale.id, { release: true, createdBy: deletedBy, reason: "Appointment deleted" }));
+            }
 
             // A package sold on this bill (standalone client_packages.sale_id
             // = saleId, or a line item auto-created via autoCreateFromPayment
@@ -648,6 +689,7 @@ export const appointmentsRepository = {
                 [id]
             );
             await client.query('COMMIT');
+            notifySaleStock(...stock);
             return rows[0] || null;
         } catch (e) {
             await client.query('ROLLBACK');

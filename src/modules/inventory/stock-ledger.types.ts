@@ -90,6 +90,19 @@ export type CreateStockLedgerEntryBody = {
     supplier_id?: string;
 };
 
+/** One branch-to-branch transfer inside a salon: a transfer_out row at the source and a transfer_in row at the destination. */
+export type CreateStockTransferBody = {
+    /** Made by the client, one per transfer. Sending the same one again returns the saved transfer instead of moving stock twice. */
+    transfer_id: string;
+    product_id: string;
+    source_branch_id: string;
+    destination_branch_id: string;
+    /** Unsigned, in base units. */
+    quantity: number;
+    reason?: string;
+    notes?: string;
+};
+
 export type UpdateStockLedgerEntryBody = {
     reference?: string;
     reason?: string;

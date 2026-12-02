@@ -104,6 +104,7 @@ export const productAuditController = {
                 salonId,
                 physicalQty,
                 reason: req.body.reason ?? null,
+                countedAgoMs: typeof req.body.counted_ago_ms === "number" && req.body.counted_ago_ms >= 0 ? req.body.counted_ago_ms : undefined,
             });
             sendSuccess(res, 200, audit, "Audit item updated");
         } catch (err) { next(err); }

@@ -1,3 +1,5 @@
+import pool from '../../config/database';
+import { assertStockForBill } from '../inventory/sale-stock';
 import logger from '../../config/logger';
 import { withPoolTransaction } from '../../config/database';
 import { AppError } from '../../middleware/error.middleware';
@@ -80,6 +82,10 @@ export const posPaymentsService = {
     // Replayed verbatim into paymentsService.create() on success — pin it to
     // the tenant and appointment that were actually checked, the same way
     // payments.controller.ts enforces salon_id from the JWT.
+    if (appointmentId) {
+      const bill = await appointmentsRepository.findById(appointmentId);
+      await assertStockForBill(pool, salonId, appointmentId, bill?.product_items ?? []);
+    }
     const payload = { ...params.payload, salon_id: salonId, appointment_id: appointmentId };
     const paymentMode = resolvePosPaymentMode(payload, params.paymentMode);
     assertPosAmountMatchesPayload(params.amount, payload, await getSalonMoneyFormatter(salonId));

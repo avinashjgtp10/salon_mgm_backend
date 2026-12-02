@@ -1,3 +1,5 @@
+import { assertStockForBill } from '../inventory/sale-stock';
+import { oneStockBillAtATime } from '../inventory/stock-bill-queue';
 import { paymentsRepository } from './payments.repository';
 import { couponsRepository } from '../coupons/coupons.repository';
 import { appointmentsRepository } from '../appointments/appointments.repository';
@@ -175,7 +177,15 @@ export const paymentsService = {
    */
   async create(data: CreatePaymentBody, requesterUserId?: string, options: { posPaymentRequestId?: string } = {}): Promise<Payment> {
     const otp: { clientId?: string } = {};
-    const payment = await paymentsService.createInner(data, requesterUserId, options, otp);
+    const pay = () => paymentsService.createInner(data, requesterUserId, options, otp);
+    const bill = data.appointment_id ? await appointmentsRepository.findById(data.appointment_id) : null;
+    const products = (bill?.product_items ?? []).filter((p: any) => p.product_id);
+    // A bill with products: one at a time per salon, checked first, so a refusal leaves no payment behind and the next
+    // payment sees what this one took. A Payment Machine payment isn't refused here: the client has already been charged.
+    const payment = !products.length ? await pay() : await oneStockBillAtATime(data.salon_id, async () => {
+      if (!options.posPaymentRequestId) await assertStockForBill(pool, data.salon_id, data.appointment_id!, products);
+      return pay();
+    });
     // Client OTP is single-use: a payment that redeemed under a verified code uses it up, so the next redemption asks again.
     if (otp.clientId) await redemptionOtpService.consume(data.salon_id, otp.clientId).catch(() => undefined);
     return payment;
@@ -1412,6 +1422,8 @@ export const paymentsService = {
         }
 
         const { sale, items: saleItemsForEvents, wasIdempotentReuse } = await recordTransaction({
+          stock_shortfall: 'clamp', // the payment is already saved
+          created_by: requesterUserId ?? null,
           salon_id: data.salon_id,
           client_id: data.client_id,
           appointment_id: data.appointment_id,
@@ -1600,6 +1612,8 @@ export const paymentsService = {
 
         if (items.length > 0) {
           const { sale } = await recordTransaction({
+            stock_shortfall: 'clamp',
+            created_by: requesterUserId ?? null,
             salon_id: data.salon_id,
             client_id: data.client_id,
             appointment_id: data.appointment_id,

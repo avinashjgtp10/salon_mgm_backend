@@ -124,6 +124,8 @@ export type UsageHistoryRow = {
   /** products.amount at read time, for the revert confirmation dialog. */
   current_stock: number;
   can_revert: boolean;
+  /** What reverting would really put back into stock. NULL when it can't be reverted. */
+  restorable_qty: number | null;
 };
 
 export type UsageHistoryResponse = {
@@ -132,6 +134,14 @@ export type UsageHistoryResponse = {
 };
 
 export type AdjustStockReason = "purchase" | "damage" | "expired" | "manual_correction";
+
+/** Every supported reason: how history shows it, and which way stock can move with it. */
+export const ADJUST_STOCK_REASONS: Record<AdjustStockReason, { label: string; directions: ("increase" | "decrease")[] }> = {
+  purchase: { label: "Purchase", directions: ["increase"] },
+  damage: { label: "Damage", directions: ["decrease"] },
+  expired: { label: "Expired", directions: ["decrease"] },
+  manual_correction: { label: "Manual correction", directions: ["increase", "decrease"] },
+};
 
 export type AdjustStockBody = {
   direction: "increase" | "decrease";

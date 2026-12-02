@@ -49,6 +49,8 @@ export type AppointmentServiceConsumableRow = {
 };
 
 export type InventoryTransactionParams = {
+  /** How this movement appears in the Stock Ledger. Left out = "usage"/"return" for consumable use, "adjustment_out"/"adjustment_in" otherwise. */
+  ledger?: { type?: import("./stock-ledger.types").StockLedgerTransactionType; reason?: string | null };
   reason: InventoryTransactionReason;
   items: InventoryTransactionItem[];
   salonId: string;

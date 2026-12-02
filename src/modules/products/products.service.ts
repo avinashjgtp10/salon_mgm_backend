@@ -93,7 +93,7 @@ export const productsService = {
             throw new AppError(409, "A product with the same name, brand, and category already exists.", "DUPLICATE_PRODUCT");
         }
 
-        const created = await productsRepository.create(body, salonId);
+        const created = await productsRepository.create(body, salonId, requesterUserId);
         let photos: ProductPhoto[] = [];
         if (files.length > 0) {
             photos = await productPhotosRepository.insertMany(created.id, files, 0);

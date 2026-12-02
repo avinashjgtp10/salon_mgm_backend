@@ -1,3 +1,5 @@
+import { stockQty, writeStockLedger } from "./stock-ledger.write";
+import { allowsNegativeStock } from "./sale-stock";
 import pool from "../../config/database";
 import { AppError } from "../../middleware/error.middleware";
 import {
@@ -54,6 +56,22 @@ const STOCK_IN_PACKS = `
   CASE WHEN COALESCE(p.bottle_size, 0) > 0
        THEN COALESCE(p.amount, 0) / p.bottle_size
        ELSE COALESCE(p.amount, 0) END`;
+
+export interface CountUpdate {
+    itemId: string;
+    physicalQty: number | null;
+    reason: string | null;
+    /** How long ago the number was typed. Left out = now (or, if the number is unchanged, the count already saved). */
+    countedAgoMs?: number;
+}
+
+const packSize = (bottleSize: unknown): number => (Number(bottleSize) > 0 ? Number(bottleSize) : 1);
+
+/** Whether Migration/add_audit_count_snapshot.sql has been run. */
+async function tracksCountSnapshot(db: { query: (sql: string) => Promise<{ rows: any[] }> }): Promise<boolean> {
+    const { rows } = await db.query(`SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('product_audit_items') AND attname = 'count_stock_base' AND NOT attisdropped`);
+    return rows.length > 0;
+}
 
 export const productAuditRepository = {
     /** True when userId is a user_id on an active staff row (or the salon
@@ -229,39 +247,70 @@ export const productAuditRepository = {
         );
     },
 
-    async updateItem(
-        auditId: string, itemId: string, physicalQty: number | null, reason: string | null,
-    ): Promise<ProductAuditItem | null> {
-        const { rows } = await pool.query(
-            `UPDATE product_audit_items
-                SET physical_qty = $1, reason = $2, updated_at = NOW()
-              WHERE id = $3 AND audit_id = $4
-              RETURNING *`,
-            [physicalQty, reason, itemId, auditId],
-        );
-        return rows[0] || null;
-    },
-
-    // Applies every locally-edited row in one transaction — the counterpart
-    // to updateItem() above, used by submitForReview so the frontend can
-    // batch every pending qty/reason edit into the single API call that
-    // fires at Submit, instead of one PATCH per field/row as the user works.
-    async updateItems(
-        auditId: string,
-        items: { itemId: string; physicalQty: number | null; reason: string | null }[],
-    ): Promise<void> {
-        if (items.length === 0) return;
+    /**
+     * Saves counted quantities, one transaction for the whole batch. With each count it keeps the stock as it was WHEN
+     * COUNTED (`count_stock_base`, and `system_qty` in packs), so that approval can apply just the difference found.
+     * The screen sends its counts later (at Submit), so it says how long ago each was typed (`countedAgoMs`, a duration:
+     * the computer's clock doesn't matter). The stock then is today's stock less what the ledger recorded since.
+     */
+    async saveCounts(auditId: string, salonId: string, updates: CountUpdate[]): Promise<void> {
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
-            for (const it of items) {
-                await client.query(
-                    `UPDATE product_audit_items
-                        SET physical_qty = $1, reason = $2, updated_at = NOW()
-                      WHERE id = $3 AND audit_id = $4`,
-                    [it.physicalQty, it.reason, it.itemId, auditId],
-                );
+            // The audit is locked, so counts can't change under an approval.
+            const { rows: audits } = await client.query(`SELECT status FROM product_audits WHERE id = $1 AND salon_id = $2 FOR UPDATE`, [auditId, salonId]);
+            if (!audits.length) throw new AppError(404, "Audit not found", "AUDIT_NOT_FOUND");
+            if (audits[0].status !== "in_progress" && audits[0].status !== "rejected") {
+                throw new AppError(409, `Counts can't be changed on an audit that is ${audits[0].status}`, "AUDIT_NOT_EDITABLE");
             }
+            const tracked = await tracksCountSnapshot(client);
+
+            const { rows: items } = await client.query(
+                `SELECT pai.*, p.name AS product_name, p.bottle_size FROM product_audit_items pai JOIN products p ON p.id = pai.product_id
+                  WHERE pai.audit_id = $1 AND pai.id = ANY($2::uuid[]) ORDER BY pai.product_id`,
+                [auditId, updates.map((u) => u.itemId)],
+            );
+            const byId = new Map(updates.map((u) => [u.itemId, u]));
+            if (items.length !== byId.size) throw new AppError(404, "Audit item not found", "AUDIT_ITEM_NOT_FOUND");
+
+            const noReason: string[] = [];
+            for (const item of items) {
+                const update = byId.get(item.id)!;
+                let systemQty = Number(item.system_qty);
+                // A new snapshot when the count is new: a different number, typed again, or none kept yet.
+                const unchanged = item.physical_qty !== null && Number(item.physical_qty) === update.physicalQty;
+                const takeSnapshot = tracked && update.physicalQty !== null && (!unchanged || update.countedAgoMs !== undefined || item.count_stock_base === null);
+                let snapshot: { stock: number; countedAt: string } | null = null;
+                if (takeSnapshot) {
+                    // Locked, so no sale or purchase lands between reading the stock and the ledger.
+                    const { rows: product } = await client.query(`SELECT COALESCE(amount, 0) AS amount FROM products WHERE id = $1 AND salon_id = $2 FOR UPDATE`, [item.product_id, salonId]);
+                    // Never earlier than the product was added to the audit, never in the future.
+                    const { rows: at } = await client.query(
+                        `SELECT GREATEST(created_at, LEAST(clock_timestamp(), clock_timestamp() - ($2::numeric * INTERVAL '1 millisecond')))::text AS counted_at
+                           FROM product_audit_items WHERE id = $1`,
+                        [item.id, Math.max(0, update.countedAgoMs ?? 0)],
+                    );
+                    const { rows: since } = await client.query(
+                        `SELECT COALESCE(SUM(quantity), 0) AS moved FROM stock_ledger WHERE salon_id = $1 AND product_id = $2 AND created_at > $3::timestamptz`,
+                        [salonId, item.product_id, at[0].counted_at],
+                    );
+                    snapshot = { stock: stockQty(Number(product[0]?.amount ?? 0) - Number(since[0].moved)), countedAt: at[0].counted_at };
+                    systemQty = stockQty(snapshot.stock / packSize(item.bottle_size));
+                }
+
+                if (update.physicalQty !== null && update.physicalQty !== systemQty && !update.reason) {
+                    noReason.push(`"${item.product_name}" (stock was ${systemQty} when counted, you counted ${update.physicalQty})`);
+                }
+
+                await client.query(`UPDATE product_audit_items SET physical_qty = $1, reason = $2, updated_at = NOW() WHERE id = $3`, [update.physicalQty, update.reason, item.id]);
+                if (snapshot) {
+                    await client.query(`UPDATE product_audit_items SET system_qty = $1, count_stock_base = $2, counted_at = $3::timestamptz WHERE id = $4`, [systemQty, snapshot.stock, snapshot.countedAt, item.id]);
+                } else if (tracked && update.physicalQty === null) {
+                    await client.query(`UPDATE product_audit_items SET count_stock_base = NULL, counted_at = NULL WHERE id = $1`, [item.id]);
+                }
+            }
+            // Reason required whenever the count differs. Nothing in the batch is saved without it.
+            if (noReason.length) throw new AppError(400, `Reason is required for: ${noReason.join("; ")}`, "REASON_REQUIRED");
             await client.query("COMMIT");
         } catch (err) {
             await client.query("ROLLBACK");
@@ -269,6 +318,17 @@ export const productAuditRepository = {
         } finally {
             client.release();
         }
+    },
+
+    /** Counted products with no count-time stock (counted before the migration): they must be counted again. */
+    async countedWithoutSnapshot(auditId: string): Promise<string[]> {
+        if (!(await tracksCountSnapshot(pool))) return [];
+        const { rows } = await pool.query(
+            `SELECT p.name FROM product_audit_items pai JOIN products p ON p.id = pai.product_id
+              WHERE pai.audit_id = $1 AND pai.physical_qty IS NOT NULL AND pai.count_stock_base IS NULL`,
+            [auditId],
+        );
+        return rows.map((r: any) => r.name);
     },
 
     async countMissingReasons(auditId: string): Promise<number> {
@@ -318,33 +378,12 @@ export const productAuditRepository = {
         return rows[0];
     },
 
-    // Approval is the moment a physical count becomes the official stock —
-    // NOT a plain status change. For every item with a counted physical_qty,
-    // this sets products.amount to match what was physically counted and
-    // writes a stock_ledger row (transaction_type audit_adjustment_in/out)
-    // tagged back to this audit, atomically with the status flip to
-    // 'complete'. A partial apply (some products adjusted, audit still
-    // pending_review) would be worse than the audit staying open, so
-    // everything shares one transaction.
-    //
-    // Deliberately an ABSOLUTE set to physical_qty, not "current amount +
-    // (physical_qty - system_qty)": system_qty was snapshotted when the item
-    // was added to the audit, so if any other stock movement (a sale, a
-    // purchase, another audit) happened since, that snapshot is stale. Using
-    // it as a delta base would apply the right-sized correction to the
-    // wrong baseline and land on a number that doesn't match what was
-    // physically counted — silently defeating the audit. Setting straight to
-    // physical_qty is correct regardless of what happened in between; the
-    // ledger's signed quantity is then derived from that (target - live
-    // amount at approval time), so the audit trail still shows the real
-    // change actually applied.
-    //
-    // system_qty/physical_qty are stored in PACKS (see STOCK_IN_PACKS above —
-    // same convention Product Inventory's "Available" column uses), but
-    // products.amount and stock_ledger are BASE units whenever bottle_size is
-    // set, so physical_qty is converted to base units here before touching
-    // either — same conversion product-inventory.repository and
-    // purchases.repository already apply on every other stock-writing path.
+    // Approval applies what the count FOUND, not the number counted. For each counted product:
+    //     difference = counted - stock at the time of counting
+    //     new stock  = stock now + difference
+    // so sales, purchases and other movements since the count stay as they are. (Setting stock to the counted number
+    // would undo them.) Each difference gets a ledger row, and all of it is one transaction with the status change.
+    // Counts are in PACKS (see STOCK_IN_PACKS), stock and the ledger in base units.
     async approveWithAdjustments(
         auditId: string,
         salonId: string,
@@ -367,51 +406,62 @@ export const productAuditRepository = {
                 throw new AppError(409, `Cannot approve an audit that is ${audit.status}`, "INVALID_TRANSITION");
             }
 
+            if (!(await tracksCountSnapshot(client))) {
+                throw new AppError(409, "Audits can't be approved until the database is updated (Migration/add_audit_count_snapshot.sql). Nothing was changed.", "AUDIT_MIGRATION_NEEDED");
+            }
+
+            // Products are locked in a fixed order, so two approvals can't deadlock each other.
             const { rows: items } = await client.query(
-                `SELECT pai.id, pai.product_id, pai.physical_qty, pai.reason,
-                        COALESCE(p.amount, 0) AS amount, p.bottle_size
+                `SELECT pai.id, pai.product_id, pai.physical_qty, pai.system_qty, pai.reason, pai.count_stock_base, pai.counted_at,
+                        p.name AS product_name, COALESCE(p.amount, 0) AS amount, p.bottle_size
                    FROM product_audit_items pai
                    JOIN products p ON p.id = pai.product_id
                   WHERE pai.audit_id = $1
                     AND pai.physical_qty IS NOT NULL
+                  ORDER BY pai.product_id
                   FOR UPDATE OF p`,
                 [auditId],
             );
+            const names = (list: any[]) => list.map((i) => `"${i.product_name}"`).join(", ");
+            const unknown = items.filter((i: any) => i.count_stock_base === null);
+            if (unknown.length) {
+                throw new AppError(409, `The stock at the time of counting isn't known for ${names(unknown)}. Reject the audit, reopen it and enter the counts again.`, "COUNT_SNAPSHOT_MISSING");
+            }
 
             let adjustedCount = 0;
             const adjustedProductIds: string[] = [];
             for (const item of items) {
-                const bottleSize = Number(item.bottle_size) || 0;
-                const baseUnitsPerPack = bottleSize > 0 ? bottleSize : 1;
-                const currentAmount = parseFloat(item.amount);
-                const targetAmount = Number(item.physical_qty) * baseUnitsPerPack;
-                const baseDelta = targetAmount - currentAmount;
+                // Equal to the system figure on screen = no difference (that figure is rounded to 3 decimals of a pack).
+                const difference = Number(item.physical_qty) === Number(item.system_qty)
+                    ? 0
+                    : stockQty(Number(item.physical_qty) * packSize(item.bottle_size) - Number(item.count_stock_base));
+                if (difference === 0) continue;
 
-                // Nothing to reconcile — the live balance already matches the
-                // physical count (e.g. a concurrent correction beat this
-                // approval to it). Leave stock and the ledger untouched.
-                if (baseDelta === 0) continue;
+                // Another audit corrected this product after this count: applying both could correct one loss twice.
+                const { rows: corrected } = await client.query(
+                    `SELECT 1 FROM stock_ledger l, product_audit_items pai
+                      WHERE pai.id = $1 AND l.salon_id = $2 AND l.product_id = pai.product_id AND l.created_at > pai.counted_at
+                        AND l.transaction_type IN ('audit_adjustment_in', 'audit_adjustment_out') LIMIT 1`,
+                    [item.id, salonId],
+                );
+                if (corrected.length) {
+                    throw new AppError(409, `${names([item])} was corrected by another audit after this count. Reject this audit, reopen it and count it again.`, "RECOUNT_NEEDED");
+                }
+
+                const balanceAfter = stockQty(Number(item.amount) + difference);
+                if (balanceAfter < 0 && difference < 0 && !(await allowsNegativeStock(client, salonId))) {
+                    throw new AppError(409, `${names([item])}: removing the ${Math.abs(difference)} found missing would take stock below zero (${Number(item.amount)} now). Reject the audit, reopen it and count it again.`, "RECOUNT_NEEDED");
+                }
+
                 adjustedCount++;
                 adjustedProductIds.push(item.product_id);
-
-                const txnType = baseDelta > 0 ? "audit_adjustment_in" : "audit_adjustment_out";
-
-                await client.query(
-                    `UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2`,
-                    [targetAmount, item.product_id],
-                );
-
-                await client.query(
-                    `INSERT INTO stock_ledger (
-                        salon_id, branch_id, product_id, transaction_type,
-                        reference, quantity, balance_after, reason, notes, created_by
-                     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-                    [
-                        salonId, audit.branch_id, item.product_id, txnType,
-                        `Audit: ${audit.name}`, baseDelta, targetAmount,
-                        item.reason, `audit_id:${auditId}`, reviewerId,
-                    ],
-                );
+                await client.query(`UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2`, [balanceAfter, item.product_id]);
+                await writeStockLedger(client, {
+                    salonId, productId: item.product_id, branchId: audit.branch_id,
+                    type: difference > 0 ? "audit_adjustment_in" : "audit_adjustment_out",
+                    quantity: difference, balanceAfter,
+                    reference: `Audit: ${audit.name}`, reason: item.reason, notes: `audit_id:${auditId}`, createdBy: reviewerId,
+                });
             }
 
             const { rows: updatedRows } = await client.query(

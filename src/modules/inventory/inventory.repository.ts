@@ -1,4 +1,6 @@
 import pool from "../../config/database";
+import { stockQty, writeStockLedger } from "./stock-ledger.write";
+import { setDeductedQty, tracksDeductedQty } from "./usage-stock";
 import {
     Supplier, CreateSupplierBody, UpdateSupplierBody, SupplierWithBalance,
     StockMovement, CreateStockMovementBody, ListStockMovementsFilters,
@@ -428,6 +430,7 @@ export const consumableUsageRepository = {
         try {
             await client.query("BEGIN");
 
+            const tracked = await tracksDeductedQty(client);
             let recorded = 0;
             for (const item of body.items) {
                 // Verify product belongs to this salon; lock the row so a
@@ -446,10 +449,10 @@ export const consumableUsageRepository = {
                 // instead (see inventory-transactions.repository.ts), which
                 // stamps source='appointment_complete'/'appointment_adjustment'
                 // so reports can tell the two apart.
-                await client.query(
+                const { rows: usageRows } = await client.query(
                     `INSERT INTO consumable_usage
                        (salon_id, branch_id, product_id, booking_id, qty, unit, used_by, direction, source)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'deduct', 'manual')`,
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'deduct', 'manual') RETURNING id`,
                     [
                         salonId, body.branch_id, item.product_id,
                         body.booking_id ?? null, item.qty,
@@ -458,20 +461,30 @@ export const consumableUsageRepository = {
                 );
 
                 // Reduce actual stock — GREATEST prevents negative qty
-                await client.query(
+                const { rows: changed } = await client.query(
                     `UPDATE products
-                     SET amount = GREATEST(amount - $1, 0), updated_at = NOW()
-                     WHERE id = $2 AND salon_id = $3`,
+                     SET amount = GREATEST(amount - $1, LEAST(amount, 0)), updated_at = NOW()
+                     WHERE id = $2 AND salon_id = $3
+                     RETURNING amount`,
                     [item.qty, item.product_id, salonId]
                 );
+                const balanceAfter = Number(changed[0].amount) || 0;
+                // What really left stock: less than what was used when there wasn't enough.
+                const deducted = stockQty(Math.max(0, (Number(prodRows[0].amount) || 0) - balanceAfter));
+                if (tracked) await setDeductedQty(client, usageRows[0]?.id, deducted);
+                await writeStockLedger(client, {
+                    salonId, productId: item.product_id, branchId: body.branch_id, type: "usage",
+                    quantity: balanceAfter - (Number(prodRows[0].amount) || 0), balanceAfter,
+                    reference: "Consumable usage", notes: body.booking_id ? `booking ${body.booking_id}` : null, createdBy: userId,
+                });
 
                 // Audit trail in stock_movements
-                await client.query(
+                if (deducted > 0) await client.query(
                     `INSERT INTO stock_movements
                        (branch_id, product_id, movement_type, quantity, notes, created_by)
                      VALUES ($1, $2, 'out', $3, $4, $5)`,
                     [
-                        body.branch_id, item.product_id, item.qty,
+                        body.branch_id, item.product_id, deducted,
                         `Consumable used in appointment${body.booking_id ? ` (booking ${body.booking_id})` : ''}`,
                         userId,
                     ]
@@ -588,7 +601,7 @@ export const stockTakeRepository = {
                      WHERE product_id = $1 AND branch_id = $2`,
                     [item.product_id, params.branch_id]
                 );
-                const currentQty = parseInt(stockRows[0].current_qty, 10);
+                const currentQty = parseFloat(stockRows[0].current_qty); // a part quantity must not be cut off
                 const diff = item.actual_qty - currentQty;
 
                 if (diff !== 0) {
@@ -614,10 +627,22 @@ export const stockTakeRepository = {
                     // Inventory's "Available" column shows (products.amount),
                     // which is what every other stock-writing flow (Purchase,
                     // Add Stock, appointment consumption) updates directly.
+                    // Locked, so the ledger's "before" is the stock at the very moment it is replaced.
+                    const { rows: locked } = await client.query(
+                        `SELECT COALESCE(amount, 0) AS amount FROM products WHERE id = $1 AND salon_id = $2 FOR UPDATE`,
+                        [item.product_id, params.salonId]
+                    );
+                    if (!locked.length) continue;
                     await client.query(
                         `UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2 AND salon_id = $3`,
                         [item.actual_qty, item.product_id, params.salonId]
                     );
+                    const change = item.actual_qty - Number(locked[0].amount);
+                    await writeStockLedger(client, {
+                        salonId: params.salonId, productId: item.product_id, branchId: params.branch_id,
+                        type: change > 0 ? "audit_adjustment_in" : "audit_adjustment_out", quantity: change, balanceAfter: item.actual_qty,
+                        reference: "Stock take", reason: item.notes ?? params.notes ?? "Stock take adjustment", createdBy: params.created_by,
+                    });
                 }
             }
 

@@ -379,7 +379,16 @@ export const consumableInventoryRepository = {
          -- Revertable = a deduction that has not already been undone. Computed
          -- here so the button stops depending on the client re-deriving the
          -- same three conditions.
-         (cu.direction = 'deduct' AND cu.reverted_at IS NULL) AS can_revert
+         -- ...and whose real deduction is known (NULL for older records, or before the column exists).
+         (cu.direction = 'deduct' AND cu.reverted_at IS NULL AND (to_jsonb(cu)->>'deducted_qty') IS NOT NULL) AS can_revert,
+         -- What reverting would really put back: never more than left stock and hasn't already come back.
+         CASE WHEN cu.direction <> 'deduct' OR cu.reverted_at IS NOT NULL OR (to_jsonb(cu)->>'deducted_qty') IS NULL THEN NULL
+              WHEN cu.booking_id IS NULL OR cu.service_row_id IS NULL THEN (to_jsonb(cu)->>'deducted_qty')::numeric
+              ELSE LEAST((to_jsonb(cu)->>'deducted_qty')::numeric, GREATEST(0, (
+                     SELECT COALESCE(SUM(CASE WHEN o.direction = 'deduct' THEN 1 ELSE -1 END * COALESCE((to_jsonb(o)->>'deducted_qty')::numeric, 0)), 0)
+                       FROM consumable_usage o
+                      WHERE o.salon_id = cu.salon_id AND o.booking_id = cu.booking_id AND o.product_id = cu.product_id AND o.service_row_id = cu.service_row_id)))
+         END AS restorable_qty
        FROM consumable_usage cu
        JOIN products p ON p.id = cu.product_id
        LEFT JOIN services s ON s.id = cu.service_id
@@ -394,6 +403,6 @@ export const consumableInventoryRepository = {
       [...values, limit, offset]
     );
 
-    return { data: rows.map((r) => coerceRowNumerics(r, ["qty", "current_stock"])), total };
+    return { data: rows.map((r) => coerceRowNumerics(r, ["qty", "current_stock", ...(r.restorable_qty === null ? [] : ["restorable_qty"])] as any)), total };
   },
 };
