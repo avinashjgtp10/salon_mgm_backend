@@ -1,6 +1,7 @@
 import pool from "../../config/database";
 import { getSalonTimezone, DEFAULT_SALON_TIMEZONE } from "../../config/salonTimezone";
 import { digitalMenuRepository } from "../digital-menu/digital-menu.repository";
+import { parseHomeServiceConfig, type HomeServiceConfig } from "./homeServiceBooking";
 
 // Postgres "undefined_column" — thrown if Migration/add_marketplace_booking_
 // settings_and_saved_links.sql hasn't been run yet. Booking-policy reads are
@@ -199,6 +200,7 @@ export const bookingsRepository = {
             `SELECT s.id, s.name, s.description, s.price, s.price_type,
                     s.duration_minutes AS duration,
                     s.category_id,
+                    s.home_service_enabled, s.home_service_price, s.home_service_travel_minutes,
                     COALESCE(NULLIF(TRIM(c.name), ''), 'Other') AS category_name,
                     NULLIF(TRIM(COALESCE(s.image_url, '')), '') AS image_url,
                     COALESCE(b.booking_count, 0)::int AS booking_count
@@ -369,7 +371,8 @@ export const bookingsRepository = {
         const specific = menu?.service_selection_mode === "specific";
 
         const { rows } = await pool.query(
-            `SELECT s.id, s.name, s.description, s.price, s.price_type, s.duration_minutes AS duration
+            `SELECT s.id, s.name, s.description, s.price, s.price_type, s.duration_minutes AS duration,
+                    s.home_service_enabled, s.home_service_price, s.home_service_travel_minutes
              FROM services s
              ${specific ? "JOIN digital_menu_services dms ON dms.service_id = s.id AND dms.menu_id = $3" : ""}
              WHERE s.id = $1 AND s.salon_id = $2 AND s.is_active = true`,
@@ -403,9 +406,15 @@ export const bookingsRepository = {
         const tz = await getSalonTimezone(salonId);
         const { rows } = await pool.query(
             `SELECT id, staff_id,
+                    CASE WHEN is_home_service THEN COALESCE(home_service_travel_minutes, 0) ELSE 0 END AS travel_minutes,
                     (EXTRACT(HOUR   FROM (scheduled_at AT TIME ZONE $3)) * 60 +
                      EXTRACT(MINUTE FROM (scheduled_at AT TIME ZONE $3)))::int AS start_minute,
-                    duration_minutes
+                    duration_minutes,
+                    ARRAY(
+                        SELECT DISTINCT co.id
+                        FROM jsonb_array_elements(COALESCE(services, '[]'::jsonb)) AS svc(value),
+                             jsonb_array_elements_text(COALESCE(svc.value->'co_staff_ids', '[]'::jsonb)) AS co(id)
+                    ) AS co_staff_ids
              FROM appointments
              WHERE salon_id = $1
                AND (scheduled_at AT TIME ZONE $3) >= $2::date
@@ -475,16 +484,20 @@ export const bookingsRepository = {
             `SELECT 1
              FROM appointments
              WHERE salon_id = $1
-               AND staff_id = $2
+               AND (staff_id = $2 OR EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(COALESCE(services, '[]'::jsonb)) AS svc(value)
+                   WHERE COALESCE(svc.value->'co_staff_ids', '[]'::jsonb) ? $2::text))
                AND status NOT IN ('cancelled', 'deleted')
                AND ($6::uuid IS NULL OR id <> $6::uuid)
                AND (scheduled_at AT TIME ZONE $7) >= $3::date
                AND (scheduled_at AT TIME ZONE $7) <  ($3::date + INTERVAL '1 day')
                AND (EXTRACT(HOUR   FROM (scheduled_at AT TIME ZONE $7)) * 60 +
-                    EXTRACT(MINUTE FROM (scheduled_at AT TIME ZONE $7))) < $5
+                    EXTRACT(MINUTE FROM (scheduled_at AT TIME ZONE $7))
+                    - CASE WHEN is_home_service THEN COALESCE(home_service_travel_minutes, 0) ELSE 0 END) < $5
                AND (EXTRACT(HOUR   FROM (scheduled_at AT TIME ZONE $7)) * 60 +
                     EXTRACT(MINUTE FROM (scheduled_at AT TIME ZONE $7))
-                    + COALESCE(duration_minutes, 30)) > $4
+                    + COALESCE(duration_minutes, 30)
+                    + CASE WHEN is_home_service THEN COALESCE(home_service_travel_minutes, 0) ELSE 0 END) > $4
              LIMIT 1`,
             [params.salonId, params.staffId, params.dateStr, params.startMinute, params.endMinute, params.excludeId ?? null, tz]
         );
@@ -545,6 +558,19 @@ export const bookingsRepository = {
     // columns actually exist and select only those, merging defaults for the
     // rest. Cached for the process lifetime, so the API needs a restart after
     // running a migration before the new settings take effect.
+    // Never throws: a salon whose setting can't be read simply offers no Home Service.
+    async findHomeServiceConfig(salonId: string): Promise<HomeServiceConfig> {
+        try {
+            const { rows } = await pool.query(
+                `SELECT value FROM salon_settings WHERE salon_id = $1 AND key = 'home_service'`,
+                [salonId]
+            );
+            return parseHomeServiceConfig(rows[0]?.value);
+        } catch {
+            return parseHomeServiceConfig(null);
+        }
+    },
+
     async findBookingPolicy(salonId: string) {
         const present = await optionalProfileColumns();
         const wanted = Object.keys(DEFAULT_BOOKING_POLICY).filter((c) => present.has(c));
@@ -568,6 +594,8 @@ export const bookingsRepository = {
         durationMinutes: number;
         notes?: string | null;
         services: unknown[];
+        /** Set for a Home Service. */
+        homeService?: { address: string; travelMinutes: number } | null;
     }, client?: import("pg").PoolClient) {
         // Online booking passes its locking transaction, so the new appointment is committed as the lock is released.
         const { rows } = await (client ?? pool).query(
@@ -582,14 +610,16 @@ export const bookingsRepository = {
                 scheduled_at, duration_minutes,
                 ends_at,
                 colour, created_by,
-                services, source, is_any_staff, booking_number
+                services, source, is_any_staff, booking_number,
+                is_home_service, home_service_address, home_service_travel_minutes
             ) VALUES (
                 $1, $2, $3, $4,
                 $5, $6, $7,
                 $8, $9,
                 ($8::timestamptz + ($9::integer * INTERVAL '1 minute')),
                 $10, $11,
-                $12::jsonb, $13, $14, (SELECT last_number FROM n)
+                $12::jsonb, $13, $14, (SELECT last_number FROM n),
+                $15, $16, $17
             )
             RETURNING *`,
             [
@@ -607,6 +637,9 @@ export const bookingsRepository = {
                 JSON.stringify(params.services),
                 "online_booking",
                 params.isAnyStaff ?? false,
+                !!params.homeService,
+                params.homeService?.address ?? null,
+                params.homeService?.travelMinutes ?? null,
             ]
         );
         return rows[0];

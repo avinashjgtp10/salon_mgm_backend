@@ -1,5 +1,6 @@
 import pool from '../../config/database';
-import { Payment, CreatePaymentBody } from './payments.types';
+import { Payment, CreatePaymentBody, PaymentCollector } from './payments.types';
+import logger from '../../config/logger';
 
 // Bootstrap: patch the pre-existing `payments` table with the membership-wallet
 // column (this table itself is created by a formal migration, not by this
@@ -50,6 +51,22 @@ export async function ensureTable(): Promise<void> {
   );
 }
 
+// Set once the column is seen, so payments keep saving before Migration/add_payment_collected_by.sql is run.
+let collectedByColumnExists = false;
+async function hasCollectedByColumn(): Promise<boolean> {
+  if (!collectedByColumnExists) {
+    // Read on the pool, not the payment's transaction: it only looks at the schema.
+    const { rows } = await pool.query(
+      `SELECT 1 FROM information_schema.columns WHERE table_name = 'payments' AND column_name = 'collected_by_staff_id'`,
+    );
+    collectedByColumnExists = rows.length > 0;
+    if (!collectedByColumnExists) {
+      logger.warn('payments.collected_by_staff_id is missing, collector not saved (run Migration/add_payment_collected_by.sql)');
+    }
+  }
+  return collectedByColumnExists;
+}
+
 export const paymentsRepository = {
 
   // Cumulative (not additive) per appointment — every payment row for one
@@ -92,6 +109,10 @@ export const paymentsRepository = {
     const posLink = data.pos_payment_request_id
       ? { column: ', pos_payment_request_id', value: ', $24::uuid', params: [data.pos_payment_request_id] }
       : { column: '', value: '', params: [] as string[] };
+    // Same rule for the collector: only added when one was chosen and the column exists.
+    const collector = data.collected_by_staff_id && (await hasCollectedByColumn())
+      ? { column: ', collected_by_staff_id', value: `, $${24 + posLink.params.length}::uuid`, params: [data.collected_by_staff_id] }
+      : { column: '', value: '', params: [] as string[] };
     const { rows } = await db.query(
       `INSERT INTO payments (
         payment_id, amount,
@@ -101,13 +122,13 @@ export const paymentsRepository = {
         coupon_code, payment_method, split_details,
         status, paid_at, notes, membership_wallet_used, reward_points_value, tax_breakdown,
         referral_discount_applied, reward_points_used, referral_credit_used,
-        membership_discount_used, package_used${posLink.column}
+        membership_discount_used, package_used${posLink.column}${collector.column}
       ) VALUES (
         gen_random_uuid()::text, $13,
         $1,$2,$3,$4,$5,$6,$7,
         $14,$15,
         $8,$9,$10::jsonb,$11,NOW(),$12,$16,$17,$18::jsonb,
-        $19,$20,$21,$22,$23${posLink.value}
+        $19,$20,$21,$22,$23${posLink.value}${collector.value}
       )
       RETURNING *`,
       [
@@ -135,6 +156,7 @@ export const paymentsRepository = {
         data.membership_discount_used ?? 0,  // $22
         data.package_used ?? 0,              // $23
         ...posLink.params,                   // $24 — Payment Machine only
+        ...collector.params,                 // the next number — only when a collector was chosen
       ]
     );
     return rows[0];
@@ -191,6 +213,28 @@ export const paymentsRepository = {
       rewardPointsUsed: parseFloat(row.reward_points_used ?? '0'),
       referralCreditUsed: parseFloat(row.referral_credit_used ?? '0'),
     };
+  },
+
+  /** Who collected each payment on a bill, oldest first. Payments with no collector are left out. */
+  async findCollectorsByAppointment(appointmentId: string, salonId: string): Promise<PaymentCollector[]> {
+    // to_jsonb: returns nothing, rather than failing, before the column exists
+    const { rows } = await pool.query(
+      `SELECT p.id AS payment_id, s.id AS staff_id,
+              NULLIF(TRIM(CONCAT_WS(' ', s.first_name, s.last_name)), '') AS staff_name,
+              COALESCE(p.paid_amount, 0)::float AS paid_amount, p.payment_method, p.created_at
+         FROM payments p
+         JOIN staff s ON s.id::text = to_jsonb(p) ->> 'collected_by_staff_id' AND s.salon_id = p.salon_id
+        WHERE p.appointment_id = $1 AND p.salon_id = $2 AND p.status <> 'refunded'
+        ORDER BY p.created_at, p.id`,
+      [appointmentId, salonId]
+    );
+    return rows;
+  },
+
+  /** True when the id is a staff member of this salon. */
+  async isSalonStaff(staffId: string, salonId: string): Promise<boolean> {
+    const { rows } = await pool.query(`SELECT 1 FROM staff WHERE id::text = $1 AND salon_id = $2`, [staffId, salonId]);
+    return rows.length > 0;
   },
 
   async findByAppointmentId(appointmentId: string): Promise<Payment | null> {

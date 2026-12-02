@@ -5,6 +5,8 @@ import { getSalonTimezone } from "../../config/salonTimezone";
 import { AppError } from "../../middleware/error.middleware";
 import { assertModuleUnlocked } from "../../middleware/moduleLock.middleware";
 import { appointmentsRepository } from "./appointments.repository";
+import { staffChanges } from "./homeServiceStaff";
+import { maskClientName } from "../notifications/staffNotificationContent";
 import { salesRepository } from "../sales/sales.repository";
 import type { SaleItem } from "../sales/sales.types";
 import { productsRepository } from "../products/products.repository";
@@ -525,6 +527,54 @@ async function resolveReceiptContext(appointmentId: string, salonId: string) {
     };
 }
 
+// The time as written in the client's confirmation and reschedule messages. A Home
+// Service adds the departure time inside the same value: the Meta-approved templates
+// have fixed slots, and a slot can't contain a line break.
+async function clientTimeText(appointment: Appointment): Promise<string> {
+    const time = await formatTime(appointment.scheduled_at, appointment.salon_id);
+    if (!appointment.is_home_service || !appointment.home_service_travel_minutes) return time;
+    const leave = new Date(new Date(appointment.scheduled_at).getTime() - appointment.home_service_travel_minutes * 60000);
+    const nt = await salonTranslator(appointment.salon_id);
+    return nt("notify.homeServiceClientTime", { time, leaveBy: await formatTime(leave.toISOString(), appointment.salon_id) });
+}
+
+// A failure here must never fail the booking itself.
+async function saveHomeServiceAddress(clientId?: string | null, address?: string | null): Promise<void> {
+    if (!clientId || !address?.trim()) return;
+    try {
+        await clientsRepository.addHomeAddressIfNew(clientId, address.trim());
+    } catch (err: any) {
+        logger.warn("Saving home service address to the client profile failed", { clientId, message: err?.message });
+    }
+}
+
+// Tells each person taken off a Home Service, with the visit as they knew it.
+// Its own type: the staff app rebuilds "appointment" alerts from who is assigned
+// now, which would drop this one from the removed person's list.
+async function notifyRemovedFromHomeService(before: Appointment, staffIds: string[]) {
+    const nt = await salonTranslator(before.salon_id);
+    const date = formatDate(before.scheduled_at, await getSalonTimezone(before.salon_id));
+    const time = await formatTime(before.scheduled_at, before.salon_id);
+    for (const staffId of staffIds) {
+        const staff = await staffService.getById(staffId, before.salon_id).catch(() => null);
+        if (!staff?.is_active || !staff.user_id) continue;
+        await notificationsService.create({
+            salon_id: before.salon_id,
+            type: "appointment_removed",
+            reference_id: before.id,
+            target_staff_user_id: staff.user_id,
+            event_key: "newAppointment",
+            // Owners see this too, so it names the person instead of saying "you".
+            title: nt("notify.homeServiceRemovedTitle"),
+            body: nt("notify.homeServiceRemovedBody", {
+                staff: [staff.first_name, staff.last_name].filter(Boolean).join(" "),
+                client: maskClientName(before.client_name ?? nt("notify.walkIn")),
+                date, time,
+            }),
+        });
+    }
+}
+
 // ── Service ───────────────────────────────────────────────────────────────────
 
 export const appointmentsService = {
@@ -586,6 +636,7 @@ export const appointmentsService = {
 
         const appointment = await appointmentsRepository.create(body, requesterUserId);
         logger.info("appointmentsService.create success", { appointmentId: appointment.id });
+        if (body.is_home_service) await saveHomeServiceAddress(body.client_id, body.home_service_address);
 
         if (consumableRows.length) {
             await appointmentsRepository.replaceServiceConsumables(appointment.id, consumableRows);
@@ -614,7 +665,10 @@ export const appointmentsService = {
         // Fire notification (fire-and-forget). Skipped for Quick Sale: it books
         // and checks out in one step, so nothing was "booked" for later and the
         // checkout's "Payment Complete" notification is the only one wanted.
-        if (body.source !== "quick_sale") {
+        // The exception is a Quick Sale for a Home Service still to be visited: its
+        // staff need telling when to leave. The client only sends travel minutes then.
+        const upcomingHomeVisit = !!body.is_home_service && !!body.home_service_travel_minutes;
+        if (body.source !== "quick_sale" || upcomingHomeVisit) {
             const nt = await salonTranslator(appointment.salon_id);
             notificationsService.create({
                 salon_id: appointment.salon_id,
@@ -658,7 +712,7 @@ export const appointmentsService = {
                                 "1": full.client_name                      ?? "Valued Customer",
                                 "2": (full as any).salon_name              ?? "our salon",
                                 "3": formatDate(full.scheduled_at, await getSalonTimezone(full.salon_id)),
-                                "4": await formatTime(full.scheduled_at, full.salon_id),
+                                "4": await clientTimeText(full),
                                 "5": full.services?.[0]?.name ?? full.title ?? "your service",
                                 "6": full.staff_name ?? "our team",
                             },
@@ -924,6 +978,9 @@ export const appointmentsService = {
                                 "ex_charges", "tip_amount", "tip_added_to_salon", "include_gst"]
                                 .some((k) => k in patch);
 
+        // Set once this edit has rewritten the bill's lines with each line's own staff.
+        let saleLinesRefreshed = false;
+
         if (existing.status === "no-show" && isReschedule) {
             patch = { ...patch, status: "booked" };
         } else if (existing.status === "cancelled" || existing.status === "deleted") {
@@ -976,7 +1033,7 @@ export const appointmentsService = {
                     const buildItems = (): import("../transactions/transaction.types").TransactionItemInput[] => [
                         ...(merged.services ?? []).filter((s: any) => !s.is_package_service).map((s: any) => ({
                             item_type: "service" as const, item_id: s.service_id ?? undefined,
-                            staff_id: s.staff_id ?? undefined, name: s.name,
+                            staff_id: s.staff_id ?? undefined, co_staff_ids: s.co_staff_ids, name: s.name,
                             quantity: Number(s.quantity) || Number(s.qty) || 1, unit_price: Number(s.price) || 0,
                         })),
                         ...(merged.package_items ?? []).map((p: any) => ({
@@ -1010,6 +1067,7 @@ export const appointmentsService = {
                         tip_added_to_salon: !!merged.tip_added_to_salon,
                         created_at: existing.scheduled_at,
                     });
+                    saleLinesRefreshed = true;
 
                     // The reverse case: a package REMOVED on this edit (or
                     // the last one, emptying package_items entirely) leaves
@@ -1179,6 +1237,7 @@ export const appointmentsService = {
         // processing time) — no conflict check on reschedule/staff/duration changes.
 
         const updated = await appointmentsRepository.update(appointmentId, patch);
+        if (existing.is_home_service) await saveHomeServiceAddress(patch.client_id ?? existing.client_id, patch.home_service_address);
 
         // Apply the pre-validated consumable deduction/return now that the
         // core appointment write has succeeded, then persist the new
@@ -1217,7 +1276,7 @@ export const appointmentsService = {
             // Awaited (still non-fatal) so the commission recalculation just below reads the sale_items
             // that already carry the new staff.
             try {
-                await salesRepository.reassignStaffForAppointment(appointmentId, patch.staff_id);
+                await salesRepository.reassignStaffForAppointment(appointmentId, patch.staff_id, saleLinesRefreshed);
             } catch (err: any) {
                 logger.warn("Sale staff reassignment failed (non-fatal)", {
                     appointmentId, newStaffId: patch.staff_id, err: err?.message,
@@ -1236,6 +1295,8 @@ export const appointmentsService = {
         const staffSignature = (a: any): string => [
             a?.staff_id,
             ...(a?.services ?? []).map((i: any) => i?.staff_id),
+            // Extra staff on shared services: adding or removing one changes the split.
+            ...(a?.services ?? []).map((i: any) => (i?.co_staff_ids ?? []).join(",")),
             ...(a?.package_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.product_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.membership_items ?? []).map((i: any) => i?.staff_id),
@@ -1325,7 +1386,21 @@ export const appointmentsService = {
         const scheduledAtChanged = !!patch.scheduled_at &&
             new Date(patch.scheduled_at).getTime() !== new Date(existing.scheduled_at).getTime();
         const staffChanged = !!patch.staff_id && patch.staff_id !== existing.staff_id;
-        if (scheduledAtChanged || staffChanged) {
+        // A new travel time moves a Home Service's departure time.
+        const travelChanged = !!existing.is_home_service && !!patch.home_service_travel_minutes &&
+            patch.home_service_travel_minutes !== existing.home_service_travel_minutes;
+        // Home Service only: someone taken off the visit must not still travel to it.
+        // "paid" counts while the visit is still ahead: a Quick Sale or prepaid booking.
+        const stillToVisit = updated.status === "booked" || updated.status === "partial"
+            || (updated.status === "paid" && new Date(updated.scheduled_at).getTime() > Date.now());
+        const visitStaff = existing.is_home_service && stillToVisit
+            ? staffChanges(existing, updated)
+            : { removed: [], added: [] };
+        if (visitStaff.removed.length) {
+            notifyRemovedFromHomeService(existing, visitStaff.removed).catch((err: any) =>
+                logger.error("Home service removal notification failed", { appointmentId, message: err?.message }));
+        }
+        if (scheduledAtChanged || staffChanged || travelChanged || visitStaff.added.length) {
             const nt = await salonTranslator(existing.salon_id);
             notificationsService.create({
                 salon_id: existing.salon_id,
@@ -1403,7 +1478,7 @@ export const appointmentsService = {
                             "3": formatDate(existing.scheduled_at, await getSalonTimezone(existing.salon_id)),
                             "4": await formatTime(existing.scheduled_at, existing.salon_id),
                             "5": formatDate(full.scheduled_at, await getSalonTimezone(full.salon_id)),
-                            "6": await formatTime(full.scheduled_at, full.salon_id),
+                            "6": await clientTimeText(full),
                             "7": full.services?.[0]?.name ?? full.title ?? "your service",
                             "8": full.staff_name ?? "our team",
                         },
@@ -1860,6 +1935,7 @@ export const appointmentsService = {
                     item_type: "service",
                     item_id: s.service_id,
                     staff_id: s.staff_id ?? undefined,
+                    co_staff_ids: (s as any).co_staff_ids,
                     name: s.name,
                     quantity: Number(s.quantity) || Number((s as any).qty) || 1,
                     unit_price: s.price,

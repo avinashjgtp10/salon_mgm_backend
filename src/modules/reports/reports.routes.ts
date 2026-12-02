@@ -5,6 +5,7 @@ import { roleMiddleware } from "../../middleware/role.middleware";
 import { subscriptionMiddleware } from "../../middleware/subscription.middleware";
 import { requirePermission, requireAnyPermission } from "../../middleware/permission.middleware";
 import { reportsController } from "./reports.controller";
+import { hideEnquiryAddress } from "../enquiries/enquiryAddressPrivacy";
 
 // ======================================================
 // SALES SUMMARY REPORT (independent report API)
@@ -339,6 +340,7 @@ router.post(
 router.post(
     "/enquiries",
     ...baseGuard, viewReport("view_report_enquiry_report"),
+    hideEnquiryAddress,
     reportsController.getEnquiryReport
 );
 

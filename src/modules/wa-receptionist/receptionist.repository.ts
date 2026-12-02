@@ -15,7 +15,9 @@ export type BookingDraft = {
     choices?: string[]; // numbered list the client was asked to pick from
     serviceChoices?: string[]; // service ids in the numbered list of services the client was shown
     serviceMisses?: number; // times in a row nothing in the catalogue matched
-    asking?: "stylist" | "details"; // the question just asked, so a short answer is understood
+    asking?: "stylist" | "details" | "address"; // the question just asked, so a short answer is understood
+    home?: boolean; // a Home Service: home services and prices only
+    homeAddress?: string; // typed by the client, never written by the model
     timeAsked?: boolean; // the time was asked on its own or free times were shown, so don't ask for it again
     period?: DayPart | "any";
     serviceId?: string;

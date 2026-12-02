@@ -19,6 +19,8 @@
       "quick": "Jualan Pantas"
     },
     "method": {
+      "online": "Bayaran Dalam Talian",
+      "split": "Bayaran Berasingan",
       "cash": "Tunai",
       "card": "Kad",
       "upi": "UPI",
@@ -72,6 +74,7 @@
     "yourReferralCode": "Kod Rujukan Anda",
     "referralEarnings": "Pendapatan Rujukan",
     "apptDetails": "Butiran Temu Janji",
+    "staffLeaveBy": "Staf bertolak pada",
     "staff": "Kakitangan",
     "staffName": "Kakitangan: {{name}}",
     "paymentMethod": "Kaedah Pembayaran",
@@ -270,6 +273,10 @@
       "title": "Temu Janji Dibatalkan"
     },
     "appointmentLine": "{{client}} — {{date}} pada {{time}}",
+    "homeServiceLeaveBy": "Servis Rumah: bertolak sebelum {{leaveBy}} (temu janji {{time}}, {{date}})",
+    "homeServiceClientTime": "{{time}} (Servis Rumah, staf kami bertolak pada {{leaveBy}})",
+    "homeServiceRemovedTitle": "Dikeluarkan daripada Servis Rumah",
+    "homeServiceRemovedBody": "{{staff}} tidak lagi ditugaskan: {{client}}, {{date}} pada {{time}}. Tidak perlu pergi.",
     "paymentComplete": {
       "title": "Pembayaran Selesai"
     },

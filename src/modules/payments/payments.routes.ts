@@ -31,6 +31,12 @@ router.patch(
   paymentsController.changeMethod
 );
 router.get(
+  '/appointment/:appointmentId/collectors',
+  authMiddleware,
+  roleMiddleware('salon_owner', 'admin', 'staff'),
+  paymentsController.getCollectors
+);
+router.get(
   '/:appointmentId',
   authMiddleware,
   roleMiddleware('salon_owner', 'admin', 'staff'),

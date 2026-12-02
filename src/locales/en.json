@@ -74,6 +74,7 @@
     "yourReferralCode": "Your Referral Code",
     "referralEarnings": "Referral Earnings",
     "apptDetails": "Appointment Details",
+    "staffLeaveBy": "Staff leave at",
     "staff": "Staff",
     "staffName": "Staff: {{name}}",
     "paymentMethod": "Payment Method",
@@ -272,6 +273,10 @@
       "title": "Appointment Cancelled"
     },
     "appointmentLine": "{{client}} — {{date}} at {{time}}",
+    "homeServiceLeaveBy": "Home Service: leave by {{leaveBy}} (appointment {{time}}, {{date}})",
+    "homeServiceClientTime": "{{time}} (Home Service, our staff leave at {{leaveBy}})",
+    "homeServiceRemovedTitle": "Removed from Home Service",
+    "homeServiceRemovedBody": "{{staff}} is no longer assigned: {{client}}, {{date}} at {{time}}. No need to travel.",
     "paymentComplete": {
       "title": "Payment Complete"
     },

@@ -49,6 +49,18 @@ export const paymentsController = {
     } catch (err) { return next(err); }
   },
 
+  // GET /payments/appointment/:appointmentId/collectors — who collected each payment (View Bill)
+  async getCollectors(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const salonId = req.user?.salonId;
+      if (!salonId) throw new AppError(403, 'Salon context required', 'NO_SALON_CONTEXT');
+      const id = String(req.params.appointmentId || '').trim();
+      if (!/^[0-9a-f-]{36}$/i.test(id)) throw new AppError(400, 'appointmentId must be a UUID', 'VALIDATION_ERROR');
+      const collectors = await paymentsService.getCollectors(id, salonId);
+      return sendSuccess(res, 200, collectors, 'Collectors fetched successfully');
+    } catch (err) { return next(err); }
+  },
+
   async getByAppointmentId(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const id = String(req.params.appointmentId || '').trim();

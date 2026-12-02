@@ -15,7 +15,7 @@ import { salonsRepository } from "../salons/salons.repository";
 import { arePackageTaxesInclusive } from "../settings/tax.util";
 import { bookingsRepository } from "../bookings/bookings.repository";
 import { receptionistRepository as repo, type BookingDraft, type PauseReason } from "./receptionist.repository";
-import { asksWhoStylists, confirmBooking, priceLabel, confirmedByYes, extractionPrompt, isNo, loadBookingContext, nextStep, parseExtraction, type BookingContext, type Extraction, type Turn } from "./receptionist.booking";
+import { asksForHome, asksWhoStylists, homeCatalogue, readAddress, confirmBooking, priceLabel, confirmedByYes, extractionPrompt, isNo, loadBookingContext, nextStep, parseExtraction, type BookingContext, type Extraction, type Turn } from "./receptionist.booking";
 import { confirmChange, manageStep } from "./receptionist.manage";
 import { stepTimer, type StepTimer } from "./receptionist.timing";
 import { asksForDiscount, asksServiceList, asksToBook, changeRequest, describeHours, handoffTopic, isOpenAt, parseDecision, replyProblem, type Decision, type HoursSlot } from "./receptionist.rules";
@@ -390,6 +390,9 @@ async function handle(salonId: string, msg: InboundMessage, timer: StepTimer): P
                 const picked = /^\s*([1-6])\s*[.)]?\s*$/.exec(msg.text);
                 const pickedService = picked && !changing ? draft.serviceChoices?.[Number(picked[1]) - 1] : undefined;
                 if (pickedService) return await bookingTurn(await nextStep(bookingCtx, draft, { ...NO_WORDS, intent: "book", pickedServiceId: pickedService }));
+                // The address is taken word for word by code, so the model can never alter it.
+                const typedAddress = !changing && draft.asking === "address" ? readAddress(msg.text) : null;
+                if (typedAddress) return await bookingTurn(await nextStep(bookingCtx, draft, { ...NO_WORDS, intent: "book", homeAddress: typedAddress }));
                 if (changing && picked && draft.choices?.[Number(picked[1]) - 1]) {
                     const chosen = { ...draft, appointmentId: draft.choices[Number(picked[1]) - 1], choices: undefined };
                     return await bookingTurn(await manageStep(bookingCtx, chosen, draft.kind as "cancel" | "reschedule", NO_WORDS));
@@ -409,7 +412,9 @@ async function handle(salonId: string, msg: InboundMessage, timer: StepTimer): P
                 await repo.saveBookingDraft(salonId, phone, { ...draft, step: "collect" });
             } else {
                 // Cancelling and moving must not depend on how the general answer step reads the message.
-                if (asksToBook(msg.text)) return await bookingTurn(await nextStep(bookingCtx, null, { ...NO_WORDS, intent: "book" }));
+                if (asksToBook(msg.text)) {
+                    return await bookingTurn(await nextStep(bookingCtx, null, { ...NO_WORDS, intent: "book", ...(asksForHome(msg.text) ? { atHome: true } : {}) }));
+                }
                 const change = changeRequest(msg.text);
                 if (change?.plain) return await bookingTurn(await act(bookingCtx, null, change.kind, { ...NO_WORDS, intent: change.kind }));
                 if (change) {
@@ -433,7 +438,12 @@ async function handle(salonId: string, msg: InboundMessage, timer: StepTimer): P
 
         const faq = settings.faq?.trim() ?? "";
         const asked = history.filter((m) => m.direction === "INBOUND").slice(-3).map((m) => String(m.body ?? ""));
-        const { facts, bookingUrl, freeServices, itemNames } = await buildFacts(salon, salonId, slots, branch, faq, asked);
+        const built = await buildFacts(salon, salonId, slots, branch, faq, asked);
+        const { bookingUrl, freeServices, itemNames } = built;
+        // So "do you do home service?" can be answered, with the home prices.
+        const facts = bookingCtx?.homeOffered
+            ? `${built.facts}\nHome service is available for (name — home price): ${homeCatalogue(bookingCtx).slice(0, LIMITS.maxServices).map((s) => `${s.name} — ${priceLabel(s, salon.currency)}`).join("; ")}`
+            : built.facts;
         timer.mark("salon data");
         const decision: Decision | null = parseDecision(await timedAi("AI answer", askAi(salonId, systemPrompt(salon.business_name, facts, !!bookingCtx), history)));
 

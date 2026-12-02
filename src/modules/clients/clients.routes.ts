@@ -19,6 +19,7 @@ import {
     validateUnblockClients,
     validateSearchClients,
 } from "./clients.validator";
+import { managersOnlyClientAddresses } from "./clientAddressPrivacy";
 
 const router = Router();
 const ownerAdmin = roleMiddleware("salon_owner", "admin");
@@ -43,6 +44,8 @@ const editClients = requireAnyPermission(["edit_clients", "quick_sale_edit_clien
 const viewClientHistory = requireAnyPermission(["view_client_history", "quick_sale_client_history", "calendar_client_history"]);
 
 router.use(authMiddleware, requireModule("clients"));
+// Client addresses are for managers and receptionists only, in every response below.
+router.use(managersOnlyClientAddresses);
 
 // LIST + CREATE
 router.get("/", authMiddleware, ownerAdminStaff, viewClients, validateClientsListQuery, clientsController.list);
