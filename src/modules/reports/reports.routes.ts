@@ -646,6 +646,18 @@ router.post(
 );
 
 // ======================================================
+// HOME SERVICE REPORT (independent report API)
+// One row per Home Service booking. The client's address is withheld from
+// anyone the Home Service address rule hides it from.
+// ======================================================
+
+router.post(
+    "/home-service",
+    ...baseGuard, viewReport("view_report_home_service"),
+    reportsController.getHomeServiceReport
+);
+
+// ======================================================
 // ONLINE APPOINTMENT REPORT (independent report API)
 // Same query as Appointment Detail, filtered to appointments classified as
 // booked online (no dedicated source column — see APPOINTMENT_SOURCE_SQL in
