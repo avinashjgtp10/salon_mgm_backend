@@ -56,6 +56,7 @@ import paymentSettingsRoutes from "./modules/payment-settings/payment-settings.r
 import paymentMethodsRoutes from "./modules/payment-methods/payment-methods.routes";
 import tabbyRoutes from "./modules/tabby/tabby.routes";
 import tabbyWebhookRoutes from "./modules/tabby/tabby.webhook";
+import tabbyPublicRoutes from "./modules/tabby/tabby.public";
 import couponsRoutes from "./modules/coupons/coupons.routes";
 import couponDesignsRoutes from "./modules/coupon-designs/coupon-designs.routes";
 import brandKitRoutes from "./modules/brand-kit/brand-kit.routes";
@@ -288,6 +289,8 @@ app.use("/api/v1/pos-payments", posPaymentsRoutes);
 app.use("/api/v1/payment-settings", paymentSettingsRoutes);
 app.use("/api/v1/payment-methods", paymentMethodsRoutes);
 app.use("/api/v1/payment-gateways/tabby", tabbyRoutes);
+// Public (no login): the booking page's "Pay with Tabby" calls.
+app.use("/api/v1/booking-payments/tabby", tabbyPublicRoutes);
 app.use("/api/v1/blocked-times", blockedTimesRoutes);
 app.use("/api/v1/assets", assetsRoutes);
 app.use("/api/v1/settings", settingsRoutes);

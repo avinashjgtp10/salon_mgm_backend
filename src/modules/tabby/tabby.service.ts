@@ -357,6 +357,56 @@ export const tabbyService = {
     };
   },
 
+  /**
+   * Hosted-page checkout for an online booking: the full session Tabby asks for (buyer, order, items,
+   * address, history, return URLs), not the small eligibility payload. Never retried: after a timeout a
+   * session may exist, and the caller releases the slot hold instead of guessing.
+   */
+  async createTabbyOnlineSession(
+    creds: TabbyCredentials,
+    input: {
+      amount: number; subtotal: number; orderReference: string; lang: 'en' | 'ar';
+      buyer: { name: string; email: string; phone: string };
+      items: Array<{ title: string; unit_price: number }>;
+      shipping: { city: string; address: string; zip: string };
+      registeredSince: string;
+      urls: { success: string; cancel: string; failure: string };
+    },
+  ): Promise<{ rejected: boolean; rejectionReason: string | null; sessionId: string | null; paymentId: string | null; webUrl: string | null }> {
+    // Tabby checks that items + tax add up to the amount, so the tax is exactly the difference.
+    const tax = Math.round((input.amount - input.subtotal) * 100) / 100;
+    const res = await tabbyRequest<TabbyCheckoutResponse>({
+      baseUrl: creds.baseUrl, secretKey: creds.secretKey, method: 'POST', path: '/api/v2/checkout', label: 'checkout.online',
+      body: {
+        payment: {
+          amount: toTabbyAmount(input.amount),
+          currency: creds.currency,
+          buyer: input.buyer,
+          buyer_history: { registered_since: input.registeredSince, loyalty_level: 0 },
+          order_history: [],
+          shipping_address: input.shipping,
+          order: {
+            reference_id: input.orderReference,
+            tax_amount: toTabbyAmount(Math.max(0, tax)),
+            discount_amount: toTabbyAmount(Math.max(0, -tax)),
+            items: input.items.map((i) => ({ title: i.title, quantity: 1, unit_price: toTabbyAmount(i.unit_price), category: 'Beauty services' })),
+          },
+        },
+        lang: input.lang,
+        merchant_code: creds.merchantCode,
+        merchant_urls: input.urls,
+      },
+    });
+    const product = res.configuration?.available_products?.installments?.[0];
+    if (String(res.status).toLowerCase() !== 'created' || !res.payment?.id || !product?.web_url) {
+      return {
+        rejected: true, rejectionReason: res.configuration?.products?.installments?.rejection_reason ?? 'not_available',
+        sessionId: res.id ?? null, paymentId: res.payment?.id ?? null, webUrl: null,
+      };
+    }
+    return { rejected: false, rejectionReason: null, sessionId: res.id ?? null, paymentId: res.payment.id, webUrl: product.web_url };
+  },
+
   retrieveTabbyPayment(creds: TabbyCredentials, paymentId: string): Promise<TabbyPaymentResponse> {
     return tabbyRequest<TabbyPaymentResponse>({
       baseUrl: creds.baseUrl, secretKey: creds.secretKey, method: 'GET',

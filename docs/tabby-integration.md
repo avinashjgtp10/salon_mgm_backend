@@ -1,7 +1,31 @@
 # Tabby (buy now, pay later) integration
 
 Release 1: in-store (Quick Sale / Calendar) payments by Tabby QR, refunds, webhook, reconciliation.
-Not included yet: online booking prepayment, public package/membership purchase, Tabby disputes.
+Release 2: optional prepayment on the public online booking page (see "Online booking" below).
+Not included: public package/membership purchase (does not exist in the app), Tabby disputes.
+
+## Online booking (Release 2)
+
+Switch on in Add-ons > Tabby > "Offer Tabby on the online booking page". The client then chooses
+"Pay at the salon" or "Pay later with Tabby" next to their details.
+
+1. The page asks `POST /api/v1/booking-payments/tabby/eligibility` (amount worked out on the server from real prices
+   through the bill calculator, GST included). Tabby's rejection hides Tabby with Tabby's approved wording; if Tabby cannot be
+   reached Tabby still shows.
+2. `POST /api/v1/booking-payments/tabby/checkout` (same body as a booking): the normal booking checks run (hours, breaks,
+   overlaps, notice, blocked client) and the slot is **held** (`online_booking_holds`, 20 minutes), not booked. A Tabby session is
+   created with the full payload and the client is sent to Tabby's page. A refusal or failure frees the slot at once.
+3. The client returns to `/book/<slug>/tabby-return`. That page only asks `GET .../status/:holdId?token=` (signed per hold);
+   the server reads the real payment from Tabby. If the browser was closed, the webhook/scheduler does the same.
+4. When Tabby has **captured** the payment, `finalizeHold` (one winner, atomic): creates the real appointment through the
+   normal booking code, records the payment as `Tabby`, runs the full checkout (invoice, commission, stock, receipt) at once,
+   and marks the hold PAID. Confirmation messages show the amount paid.
+5. If the slot cannot be kept (someone else got it, hours changed), the payment is **refunded in full automatically**
+   (reference `hold-refund-<id>`) and the client is told. Unpaid holds expire and release the slot.
+6. A client cannot cancel a Tabby-paid booking from the manage link: they are told to contact the salon, who cancels and
+   refunds from the refund screen. (The app deliberately refuses to cancel a paid or refunded bill.)
+
+If the client cancels on Tabby they return to `/book/<slug>?restore=1` with their services, stylists and details put back.
 
 Each salon connects **its own** Tabby merchant account (Add-ons > Tabby). Credentials are per salon and per
 environment (TEST / LIVE) and are never shared between salons or between environments.
@@ -67,6 +91,7 @@ Order matters. Per project policy the migrations are **not** run automatically; 
 1. `Migration/create_payment_gateway_configs.sql` (also adds the two permission keys; staff need a role that grants them)
 2. `Migration/create_tabby_payments.sql`
 3. `Migration/add_tabby_method_support.sql` (also re-sets `sales_payment_method_check` to the permissive form)
+4. `Migration/create_online_booking_holds.sql` (online booking only; adds `online_booking_holds` and `tabby_payments.hold_id`)
 
 Server settings:
 - `PUBLIC_BASE_URL` must be the public HTTPS address of this API, otherwise the webhook cannot be registered
