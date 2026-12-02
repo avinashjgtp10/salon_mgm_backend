@@ -19,7 +19,7 @@ const viewAttendanceRules = requirePermission("view_attendance_rules");
 // reuses this range endpoint. New report-specific key OR'd alongside the
 // existing feature permission, same treatment as the other 4 no-route
 // reports (see inventory.routes.ts).
-const viewAttendanceListOrReport = requireAnyPermission(["view_attendance_list", "view_report_attendance_report"]);
+const viewAttendanceListOrReport = requireAnyPermission(["view_attendance_list", "view_report_attendance_report", "view_report_staff_absent_report"]);
 
 // Settings (Attendance Rules)
 router.get("/settings",    authMiddleware, ownerAdminStaff, viewAttendanceRules, attendanceController.getSettings);
