@@ -13,6 +13,7 @@ import { sendBillReceiptTemplateMessage } from "../whatsapp-automation/wa-bill-r
 import { generateFeedbackToken } from "../reviews/feedback-token.util";
 import { notificationChannelsService } from "../notification-channels/notification-channels.service";
 import logger from "../../config/logger";
+import pool from "../../config/database";
 import { formatBillMoney } from "../../config/currency";
 
 // Dedicated production domain for the public feedback form (points at the
@@ -78,6 +79,21 @@ type ReceiptContextParams = {
      *  the calendar print's isPackagePaid branch, when > 0. */
     packageCoveredAmount?: number;
 };
+
+// Looked up here so every caller's receipt shows the departure time. null for a salon
+// appointment, and on any failure: the receipt itself must still go out.
+async function homeServiceTravelMinutes(appointmentId: string): Promise<number | null> {
+    try {
+        const { rows } = await pool.query(
+            `SELECT home_service_travel_minutes FROM appointments WHERE id = $1 AND is_home_service = true`,
+            [appointmentId],
+        );
+        return rows[0]?.home_service_travel_minutes ?? null;
+    } catch (err: any) {
+        logger.warn("Home service lookup for a receipt failed", { appointmentId, message: err?.message });
+        return null;
+    }
+}
 
 // Shared by every purchase-completion call site (sales, packages, memberships,
 // appointments) — gathers the salon/branch/staff/client context the PDF
@@ -165,7 +181,9 @@ async function gatherReceiptContext(params: ReceiptContextParams) {
         sale: params.sale,
         items: params.items,
         staffNames,
-        appointment: params.appointment ?? null,
+        appointment: params.appointment
+            ? { ...params.appointment, homeServiceTravelMinutes: await homeServiceTravelMinutes(params.appointment.id) }
+            : null,
         paidAmount: params.paidAmount,
         dueAmount: params.dueAmount ?? 0,
         couponCode: params.couponCode ?? null,

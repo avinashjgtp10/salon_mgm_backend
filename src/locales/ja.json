@@ -19,6 +19,8 @@
       "quick": "クイック販売"
     },
     "method": {
+      "online": "オンライン決済",
+      "split": "分割払い",
       "cash": "現金",
       "card": "カード",
       "upi": "UPI",
@@ -72,6 +74,7 @@
     "yourReferralCode": "あなたの紹介コード",
     "referralEarnings": "紹介報酬",
     "apptDetails": "予約詳細",
+    "staffLeaveBy": "スタッフ出発時刻",
     "staff": "スタッフ",
     "staffName": "スタッフ：{{name}}",
     "paymentMethod": "支払い方法",
@@ -270,6 +273,10 @@
       "title": "予約キャンセル"
     },
     "appointmentLine": "{{client}} — {{date}} {{time}}",
+    "homeServiceLeaveBy": "出張サービス: {{leaveBy}}までに出発（予約 {{time}}、{{date}}）",
+    "homeServiceClientTime": "{{time}}（出張サービス、スタッフは{{leaveBy}}に出発します）",
+    "homeServiceRemovedTitle": "出張サービスの担当から外れました",
+    "homeServiceRemovedBody": "{{staff}}さんは担当ではなくなりました: {{client}}、{{date}} {{time}}。訪問は不要です。",
     "paymentComplete": {
       "title": "支払い完了"
     },

@@ -7,6 +7,7 @@ import { AssistantUser, Tool } from "../ai-assistant.types";
 import { recommendProductsForService } from "../recommendations.service";
 import { getSalonDateLocale } from "../../../config/currency";
 import { assertModuleUnlocked } from "../../../middleware/moduleLock.middleware";
+import { bookingStaffNamesSql } from "../../reports/reports.repository";
 
 // Every tool is read-only and salon-scoped: salonId always comes from the
 // signed-in user, never from model output. `permission` is enforced by the
@@ -96,10 +97,9 @@ const getTodaysAppointmentsTool: Tool = {
         const { rows } = await pool.query(
             `SELECT a.id, a.scheduled_at, a.status, a.duration_minutes,
                     c.first_name AS client_first, c.last_name AS client_last,
-                    st.first_name AS staff_first, st.last_name AS staff_last
+                    ${bookingStaffNamesSql("a")} AS staff_names
              FROM appointments a
              LEFT JOIN clients c ON c.id = a.client_id
-             LEFT JOIN staff st ON st.id = a.staff_id
              WHERE a.salon_id = $1
                AND LOWER(a.status::text) NOT IN ('cancelled', 'deleted')
                AND (a.scheduled_at AT TIME ZONE $2)::date = (NOW() AT TIME ZONE $2)::date
@@ -116,7 +116,7 @@ const getTodaysAppointmentsTool: Tool = {
                 status: r.status,
                 duration_minutes: r.duration_minutes,
                 client: [r.client_first, r.client_last].filter(Boolean).join(" ") || null,
-                staff: [r.staff_first, r.staff_last].filter(Boolean).join(" ") || null,
+                staff: r.staff_names || null,
             })),
         };
     },

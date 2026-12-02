@@ -159,6 +159,10 @@ async function applyMembershipDiscountForBooking(
 }
 
 export const paymentsService = {
+  async getCollectors(appointmentId: string, salonId: string) {
+    return paymentsRepository.findCollectorsByAppointment(appointmentId, salonId);
+  },
+
 
   /**
    * Records a payment. For an appointment payment, the appointment's payment
@@ -189,6 +193,13 @@ export const paymentsService = {
       throw new AppError(400, 'A Payment Machine payment must belong to an appointment', 'VALIDATION_ERROR');
     }
     const body: CreatePaymentBody = posPaymentRequestId ? { ...clean, pos_payment_request_id: posPaymentRequestId } : clean;
+
+    // The collector is only a note on the payment, so a bad id is dropped rather than refused: a machine
+    // payment is recorded after the client has already paid.
+    if (body.collected_by_staff_id && !(await paymentsRepository.isSalonStaff(String(body.collected_by_staff_id), body.salon_id))) {
+      logger.warn('Collected By is not a staff member of this salon, not saved', { salonId: body.salon_id, staffId: body.collected_by_staff_id });
+      delete body.collected_by_staff_id;
+    }
 
     // A payment method that has been switched off can't take new money (history
     // keeps its name; this only guards the new payment). Built-ins are checked
@@ -1352,11 +1363,12 @@ export const paymentsService = {
           return Math.max(0, unitPrice * q - lineTotal);
         };
 
-        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; name: string; quantity: number; unit_price: number; discount_amount: number; tax_amount?: number; taxable_amount?: number }> = [
+        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; co_staff_ids?: string[]; name: string; quantity: number; unit_price: number; discount_amount: number; tax_amount?: number; taxable_amount?: number }> = [
           ...(appt.services || []).map((s, i) => ({
             item_type: 'service' as const,
             item_id: s.service_id,
             staff_id: s.staff_id || undefined,
+            co_staff_ids: (s as any).co_staff_ids,
             name: s.name || 'Service',
             quantity: itemQty(s),
             unit_price: Number(s.price) || 0,
@@ -1577,11 +1589,12 @@ export const paymentsService = {
     // change), just for package sessions instead.
     if (data.appointment_id && data.status === 'completed' && appt && isPackagePayment) {
       try {
-        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; name: string; quantity: number; unit_price: number; discount_amount: number }> = [
+        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; co_staff_ids?: string[]; name: string; quantity: number; unit_price: number; discount_amount: number }> = [
           ...(appt.services || []).map((s) => ({
             item_type: 'service' as const,
             item_id: s.service_id,
             staff_id: s.staff_id || undefined,
+            co_staff_ids: (s as any).co_staff_ids,
             name: s.name || 'Service',
             quantity: Number(s.quantity) || Number((s as any).qty) || 1,
             unit_price: Number(s.price) || 0,

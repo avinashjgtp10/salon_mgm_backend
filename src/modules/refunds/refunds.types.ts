@@ -13,6 +13,8 @@ export type RefundLine = {
     item_type: string;
     item_id: string | null;
     staff_id: string | null;
+    /** Extra staff sharing a service line. */
+    co_staff_ids?: string[];
     name: string;
     /** Quantity on the bill. */
     quantity: number;

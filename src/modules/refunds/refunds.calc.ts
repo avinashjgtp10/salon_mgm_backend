@@ -6,6 +6,7 @@
 // and refunding every line returns exactly what the bill charged.
 
 import { RefundLine, RefundSummary } from "./refunds.types";
+import { coStaffOf } from "../commission/sharedService";
 
 export const REFUNDABLE_TYPES = ["service", "product"];
 
@@ -17,6 +18,7 @@ export type SaleItemRow = {
     item_type: string;
     item_id?: string | null;
     staff_id?: string | null;
+    co_staff_ids?: string[] | null;
     name: string;
     quantity: unknown;
     unit_price: unknown;
@@ -32,8 +34,11 @@ export type PriorRefundLine = { line_key: string; quantity: unknown; amount: unk
 
 // Built from the line's own content, never from sale_items.id: those rows are
 // re-inserted whenever the sale is rewritten.
-export const lineKey = (i: SaleItemRow): string =>
-    [i.item_type, i.item_id ?? "", i.name, num(i.unit_price).toFixed(2), i.staff_id ?? ""].join("|");
+// Extra staff are added only when there are any, so keys saved by earlier refunds still match.
+export const lineKey = (i: SaleItemRow): string => {
+    const shared = coStaffOf(i);
+    return [i.item_type, i.item_id ?? "", i.name, num(i.unit_price).toFixed(2), i.staff_id ?? "", ...(shared.length ? [shared.join(",")] : [])].join("|");
+};
 
 /** Share of the bill's tax that was added on top of prices (the rest was already inside them). */
 export function exclusiveTaxShare(taxBreakdown: unknown): number {
@@ -106,6 +111,7 @@ export function buildRefundLines(params: {
             item_type: g.first.item_type,
             item_id: g.first.item_id ?? null,
             staff_id: g.first.staff_id ?? null,
+            co_staff_ids: coStaffOf(g.first),
             name: g.first.name,
             quantity: g.quantity,
             billable_quantity: billable,
