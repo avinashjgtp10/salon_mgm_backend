@@ -54,6 +54,8 @@ import refundsRoutes from "./modules/refunds/refunds.routes";
 import posPaymentsRoutes from "./modules/pos-payments/pos-payments.routes";
 import paymentSettingsRoutes from "./modules/payment-settings/payment-settings.routes";
 import paymentMethodsRoutes from "./modules/payment-methods/payment-methods.routes";
+import tabbyRoutes from "./modules/tabby/tabby.routes";
+import tabbyWebhookRoutes from "./modules/tabby/tabby.webhook";
 import couponsRoutes from "./modules/coupons/coupons.routes";
 import couponDesignsRoutes from "./modules/coupon-designs/coupon-designs.routes";
 import brandKitRoutes from "./modules/brand-kit/brand-kit.routes";
@@ -277,11 +279,15 @@ app.use("/api/v1/dashboard", salonDashboardRoutes);
 app.use("/api/v1/coupons", couponsRoutes);
 app.use("/api/v1/coupon-designs", couponDesignsRoutes);
 app.use("/api/v1/brand-kit", brandKitRoutes);
+// Public (no login): Tabby calls this, authenticated by the per-salon secret header.
+// Mounted BEFORE paymentsRoutes so that router's auth never sees it.
+app.use("/api/v1/payments/tabby", tabbyWebhookRoutes);
 app.use("/api/v1/payments", paymentsRoutes);
 app.use("/api/v1/refunds", refundsRoutes);
 app.use("/api/v1/pos-payments", posPaymentsRoutes);
 app.use("/api/v1/payment-settings", paymentSettingsRoutes);
 app.use("/api/v1/payment-methods", paymentMethodsRoutes);
+app.use("/api/v1/payment-gateways/tabby", tabbyRoutes);
 app.use("/api/v1/blocked-times", blockedTimesRoutes);
 app.use("/api/v1/assets", assetsRoutes);
 app.use("/api/v1/settings", settingsRoutes);

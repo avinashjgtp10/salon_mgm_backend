@@ -69,6 +69,12 @@ function resolveMoneyMethod(
     return { method: "pos_machine" };
   }
 
+  // Tabby (buy now, pay later) is always a single-method payment: the POS flow
+  // refuses to send a split to it, so it never appears as one leg of a split here.
+  if (normalizedLabel === "tabby") {
+    return { method: "tabby" };
+  }
+
   if (normalizedLabel === "gift_card" || normalizedLabel === "gift card" || normalizedLabel === "giftcard") {
     return { method: "gift_card" };
   }

@@ -926,6 +926,7 @@ const DAY_WISE_BASE_CTES = `
         WHEN LOWER(COALESCE(sb.payment_method_raw, '')) = 'upi' THEN 'UPI'
         WHEN LOWER(COALESCE(sb.payment_method_raw, '')) = 'wallet' THEN 'Wallet'
         WHEN LOWER(COALESCE(sb.payment_method_raw, '')) IN ('bank', 'bank_transfer', 'split') THEN 'Bank'
+        WHEN LOWER(COALESCE(sb.payment_method_raw, '')) = 'tabby' THEN 'Tabby'
         ELSE 'Other'
       END AS payment_mode
     FROM sales_base sb
@@ -20400,6 +20401,7 @@ async getGuestCollectionReport(
           WHEN LOWER(COALESCE(payment_mode_raw, '')) = 'bank_transfer' THEN 'Bank Transfer'
           WHEN LOWER(COALESCE(payment_mode_raw, '')) = 'gift_card' THEN 'Wallet'
           WHEN LOWER(COALESCE(payment_mode_raw, '')) = 'split' THEN 'Online'
+          WHEN LOWER(COALESCE(payment_mode_raw, '')) = 'tabby' THEN 'Tabby'
           ELSE UPPER(COALESCE(payment_mode_raw, 'N/A'))
         END AS payment_mode,
         CASE
