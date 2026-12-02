@@ -19,7 +19,7 @@ export const posPaymentsController = {
       const { appointment_id, branch_id, client_id, terminal_id, provider, payment_mode, amount, payload } = req.body;
       if (!appointment_id) throw new AppError(400, 'appointment_id is required', 'VALIDATION_ERROR');
       if (!provider) throw new AppError(400, 'provider is required', 'VALIDATION_ERROR');
-      if (provider !== 'paytm' && provider !== 'manual') throw new AppError(400, `Unknown provider: ${provider}`, 'UNKNOWN_PROVIDER');
+      if (provider !== 'paytm' && provider !== 'manual' && provider !== 'tabby') throw new AppError(400, `Unknown provider: ${provider}`, 'UNKNOWN_PROVIDER');
       if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) throw new AppError(400, 'amount must be a positive number', 'VALIDATION_ERROR');
       if (!payload || typeof payload !== 'object') throw new AppError(400, 'payload is required', 'VALIDATION_ERROR');
 

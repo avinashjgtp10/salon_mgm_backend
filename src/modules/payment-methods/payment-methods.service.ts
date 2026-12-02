@@ -5,6 +5,7 @@ import { paymentMethodsRepository, SalonPaymentMethod } from './payment-methods.
 const RESERVED_NAMES = new Set([
   'cash', 'card', 'upi', 'ewallet', 'e-wallet', 'e wallet', 'wallet', 'payment machine', 'pos machine',
   'pos_machine', 'package', 'membership', 'gift card', 'gift_card', 'giftcard', 'split', 'bank', 'other',
+  'tabby',
 ]);
 
 const MAX_NAME = 40;

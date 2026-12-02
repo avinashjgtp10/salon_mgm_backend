@@ -12,6 +12,7 @@ import { returnableStock, returnToStock } from "./refunds.stock";
 import { creditEwallet } from "./refunds.wallet";
 import { assertCommissionColumn, syncRefundCommission } from "./refunds.commission";
 import { CreateRefundBody } from "./refunds.types";
+import { assertTabbyRefundAllowed, markTabbyPending, runTabbyRefund, tabbyLegAmount, tabbyRefundableLocal, type TabbyRefundOutcome } from "./refunds.tabby";
 
 // These move balances rather than money, or aren't a way of paying money back.
 const BLOCKED_METHODS = new Set(["membership", "package", "split"]);
@@ -35,8 +36,10 @@ export const refundsService = {
         const { appointment, sale } = await loadBill(salonId, appointmentId);
         const history = await refundsRepository.listByAppointment(appointmentId);
         if (!sale || !["paid", "partial"].includes(appointment.status)) {
-            return { lines: [], summary: summarize(0, 0, 0), history, can_refund_to_ewallet: false };
+            return { lines: [], summary: summarize(0, 0, 0), history, can_refund_to_ewallet: false, tabby_refundable: 0 };
         }
+        // What can still go back through Tabby (0 unless the bill was paid with it).
+        const tabbyRefundable = await tabbyRefundableLocal(salonId, appointmentId);
         const { lines, summary } = await computeState(appointment, sale);
         const stock = lines.some((l) => l.item_type === "product") ? await returnableStock(salonId, sale.id) : null;
         return {
@@ -44,6 +47,7 @@ export const refundsService = {
             summary,
             history,
             can_refund_to_ewallet: !!appointment.client_id,
+            tabby_refundable: tabbyRefundable,
         };
     },
 
@@ -58,13 +62,20 @@ export const refundsService = {
         if (blocked) throw new AppError(400, `A refund can't be paid by '${blocked.method}'`, "VALIDATION_ERROR");
 
         // Saved under one name, however it was typed.
-        const methods = body.payment_methods.map((p) =>
-            EWALLET_METHODS.has(p.method.trim().toLowerCase()) ? { ...p, method: "eWallet" } : p);
+        const methods = body.payment_methods.map((p) => {
+            const name = p.method.trim().toLowerCase();
+            if (EWALLET_METHODS.has(name)) return { ...p, method: "eWallet" };
+            return name === "tabby" ? { ...p, method: "Tabby" } : p;
+        });
+        // A Tabby leg is checked against Tabby's own numbers before anything is saved.
+        const toTabby = tabbyLegAmount(methods);
+        if (toTabby > 0) await assertTabbyRefundAllowed(salonId, appointmentId, methods);
         const toEwallet = round2(methods.filter((p) => p.method === "eWallet").reduce((s, p) => s + p.amount, 0));
         if (toEwallet > 0 && !appointment.client_id) {
             throw new AppError(400, "A walk-in bill has no eWallet. Choose another way to return the money.", "VALIDATION_ERROR");
         }
 
+        let refundId = "";
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
@@ -102,7 +113,7 @@ export const refundsService = {
                 throw new AppError(409, `The refund amount is ${priced.total.toFixed(2)}, but the payment methods add up to ${paidBack.toFixed(2)}`, "AMOUNT_MISMATCH");
             }
 
-            const refundId = await refundsRepository.insert({
+            refundId = await refundsRepository.insert({
                 salon_id: salonId,
                 appointment_id: appointmentId,
                 sale_id: sale.id,
@@ -114,6 +125,7 @@ export const refundsService = {
                 request_id: body.request_id,
                 created_by: userId,
             }, client);
+            if (toTabby > 0) await markTabbyPending(client, refundId);
 
             for (const [index, item] of priced.items.entries()) {
                 // priced.items is in the same order as picks.
@@ -157,6 +169,11 @@ export const refundsService = {
             client.release();
         }
 
+        // The refund is saved. Only now is Tabby asked to send the money back, with one fixed reference,
+        // so a repeat can never refund twice. If Tabby can't answer, the scheduler repeats the same call.
+        let tabbyRefund: TabbyRefundOutcome | null = null;
+        if (toTabby > 0) tabbyRefund = await runTabbyRefund(refundId);
+
         // Open calendars already reload on this event, so the refunded colour shows without a manual refresh.
         try {
             getIO().to([salonRoom(salonId), salonStaffRoom(salonId)]).emit("payment_updated", {
@@ -168,6 +185,7 @@ export const refundsService = {
             // socket not ready: the colour appears on the next calendar load
         }
 
-        return this.getForAppointment(salonId, appointmentId);
+        const state = await this.getForAppointment(salonId, appointmentId);
+        return tabbyRefund ? { ...state, tabby_refund: tabbyRefund } : state;
     },
 };

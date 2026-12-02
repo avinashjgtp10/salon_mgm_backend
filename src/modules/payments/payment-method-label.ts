@@ -29,6 +29,8 @@ const KEY: Record<string, string> = {
 function nameOf(method: string | null | undefined, t: Translator): string {
     const raw = String(method ?? "").trim();
     if (!raw) return "";
+    // A brand name: shown the same in every language, so it has no translation key.
+    if (raw.toLowerCase() === "tabby") return "Tabby";
     const key = KEY[raw.toLowerCase()];
     return key ? t(`receipt.method.${key}`) : raw;
 }
