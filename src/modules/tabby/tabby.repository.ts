@@ -144,19 +144,41 @@ export const tabbyRepository = {
     order_reference: string; pos_payment_request_id: string | null;
     tabby_session_id: string | null; tabby_payment_id: string;
     amount: number; currency: string; checkout_url: string | null; qr_code_url: string | null;
+    /** Online booking: the slot hold this payment is for. */
+    hold_id?: string | null;
   }): Promise<TabbyPaymentRow> {
     const { rows } = await pool.query(
       `INSERT INTO tabby_payments
          (salon_id, bill_id, order_type, channel, environment, order_reference, pos_payment_request_id,
-          tabby_session_id, tabby_payment_id, amount, currency, status, checkout_url, qr_code_url)
-       VALUES ($1,$2,'APPOINTMENT',$3,$4,$5,$6,$7,$8,$9,$10,'CREATED',$11,$12)
+          tabby_session_id, tabby_payment_id, amount, currency, status, checkout_url, qr_code_url, hold_id)
+       VALUES ($1,$2,'APPOINTMENT',$3,$4,$5,$6,$7,$8,$9,$10,'CREATED',$11,$12,$13)
        RETURNING *`,
       [
         p.salon_id, p.bill_id, p.channel, p.environment, p.order_reference, p.pos_payment_request_id,
-        p.tabby_session_id, p.tabby_payment_id, p.amount, p.currency, p.checkout_url, p.qr_code_url,
+        p.tabby_session_id, p.tabby_payment_id, p.amount, p.currency, p.checkout_url, p.qr_code_url, p.hold_id ?? null,
       ],
     );
     return rows[0];
+  },
+
+  async findPaymentByHold(holdId: string): Promise<(TabbyPaymentRow & { hold_id: string }) | null> {
+    const { rows } = await pool.query(`SELECT * FROM tabby_payments WHERE hold_id = $1`, [holdId]);
+    return rows[0] ?? null;
+  },
+
+  /** The captured online payment that paid an appointment, if any (for a refund on cancellation). */
+  async findCapturedOnlineForBill(salonId: string, billId: string): Promise<TabbyPaymentRow | null> {
+    const { rows } = await pool.query(
+      `SELECT * FROM tabby_payments
+        WHERE salon_id = $1 AND bill_id = $2 AND channel = 'ONLINE' AND status = 'CLOSED' AND captured_amount > 0
+        ORDER BY created_at DESC LIMIT 1`,
+      [salonId, billId],
+    );
+    return rows[0] ?? null;
+  },
+
+  async attachBill(id: string, billId: string): Promise<void> {
+    await pool.query(`UPDATE tabby_payments SET bill_id = $2, updated_at = NOW() WHERE id = $1`, [id, billId]);
   },
 
   async findPaymentByTabbyId(tabbyPaymentId: string): Promise<TabbyPaymentRow | null> {

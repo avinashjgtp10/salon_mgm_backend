@@ -3,6 +3,10 @@ import crypto from "crypto";
 import { AppError } from "../../middleware/error.middleware";
 import { isModuleLocked } from "../../middleware/moduleLock.middleware";
 import { bookingsRepository } from "./bookings.repository";
+import { bookingHoldsRepository } from "./booking-holds.repository";
+import { tabbyRepository } from "../tabby/tabby.repository";
+import { computeAppointmentTotals } from "../appointments/appointment-totals";
+import { getActiveTaxes } from "../settings/tax.util";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { clientsRepository } from "../clients/clients.repository";
 import { generateUniqueReferralCode } from "../clients/clients.service";
@@ -18,7 +22,7 @@ import {
 } from "./homeServiceBooking";
 import { loadStaffPresence } from "../attendance/attendance.presence";
 import logger from "../../config/logger";
-import { formatMoney, getSalonDateLocale } from "../../config/currency";
+import { formatMoney, getSalonDateLocale, getBillRoundingUnit } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
 
 // Attaches booking policy, brand kit, the marketplace gallery, and (only when
@@ -567,11 +571,17 @@ const publicBaseUrl = () =>
 const MANAGE_TOKEN_SECRET =
     process.env.BOOKING_MANAGE_SECRET || process.env.JWT_ACCESS_SECRET || "dev-booking-manage-secret";
 
-function generateManageToken(appointmentId: string): string {
+export function generateManageToken(appointmentId: string): string {
     return crypto.createHmac("sha256", MANAGE_TOKEN_SECRET).update(appointmentId).digest("hex");
 }
 
-function assertManageToken(appointmentId: string, token: string | undefined | null) {
+/** The signed token the Tabby return page uses to read one held booking: tied to the hold, not usable on an appointment. */
+export const holdToken = (holdId: string): string => generateManageToken(`hold:${holdId}`);
+export function assertHoldToken(holdId: string, token: string | undefined | null): void {
+    assertManageToken(`hold:${holdId}`, token);
+}
+
+export function assertManageToken(appointmentId: string, token: string | undefined | null) {
     const expected = generateManageToken(appointmentId);
     const provided = Buffer.from(String(token || ""));
     const expectedBuf = Buffer.from(expected);
@@ -697,10 +707,48 @@ export const bookingsService = {
     },
 
     /**
+     * What this booking will cost, worked out on the server only: the services' real prices (the Home Service
+     * price when it is one) through the same bill calculator the appointment bill uses, so the amount charged
+     * on Tabby is exactly the bill total, GST included. Nothing the browser sends is trusted for money.
+     */
+    async quoteBooking(body: { salon_id: string; service_ids: string[]; home_service?: boolean }) {
+        const salon = await bookingsRepository.findSalonById(body.salon_id);
+        if (!salon) throw new AppError(404, "This salon is not accepting online bookings", "NOT_FOUND");
+        await assertSalonBookable(body.salon_id);
+        const found = await Promise.all(body.service_ids.map((id) => bookingsRepository.findServiceById(id, body.salon_id)));
+        if (found.length === 0 || found.some((s) => !s)) throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
+        const homeConfig = body.home_service ? await bookingsRepository.findHomeServiceConfig(body.salon_id) : null;
+        if (homeConfig && (!homeConfig.enabled || !found.every((s) => isHomeBookable(s!)))) {
+            throw new AppError(409, "Home service isn't available for the selected services.", "HOME_SERVICE_UNAVAILABLE");
+        }
+        const priced = found.map((s) => ({ ...s!, price: homeConfig ? s!.home_service_price : s!.price }));
+        const totals = computeAppointmentTotals(
+            { services: priced.map((s) => ({ price: Number(s.price) || 0, quantity: 1 })), include_gst: true },
+            await getActiveTaxes(body.salon_id),
+            await getBillRoundingUnit(body.salon_id),
+        );
+        return {
+            amount: Math.round(Number(totals.grandTotal) * 100) / 100,
+            subtotal: Math.round(priced.reduce((sum, s) => sum + (Number(s.price) || 0), 0) * 100) / 100,
+            currency: String((salon as any).currency || "AED"),
+            salon: salon as any,
+            items: priced.map((s) => ({ title: String(s.name), unit_price: Number(s.price) || 0 })),
+        };
+    },
+
+    /**
      * `options` is for callers inside the app only; it is never read from the public request. `clientDialCode` ("+91")
      * is saved on a client created here, when the caller knows it for certain, as from a WhatsApp sender number.
      */
-    async createBooking(body: PublicBookingRequest, options: { clientDialCode?: string } = {}) {
+    async createBooking(body: PublicBookingRequest, options: {
+        clientDialCode?: string;
+        /** Hold the slot for a client paying on Tabby instead of creating the appointment; returns the hold. */
+        holdMode?: { amount: number; holdMinutes: number };
+        /** Create the appointment for a hold that has been paid: its own hold must not block it. */
+        fromHoldId?: string;
+        /** Money already collected (Tabby), shown in the confirmation message instead of "nothing paid". */
+        paidAmount?: number;
+    } = {}): Promise<any> {
         // findSalonById already excludes inactive/unpublished salons — reject
         // up front instead of letting an unpublished salon still take bookings
         // via a direct link (the marketplace Unpublish toggle must actually work).
@@ -918,6 +966,12 @@ export const bookingsService = {
                         dbClient
                     );
                     if (taken) return { message: "This time has just been booked. Please pick another slot.", code: "SLOT_TAKEN" };
+                    // Someone else may be paying for this slot right now (their own hold never blocks them).
+                    const held = await bookingHoldsRepository.hasOverlap(
+                        { salonId: body.salon_id, staffId, dateStr, startMinute: need.start, endMinute: need.end, excludeId: options.fromHoldId ?? null },
+                        dbClient
+                    );
+                    if (held) return { message: "This time has just been booked. Please pick another slot.", code: "SLOT_TAKEN" };
                     return null;
                 };
 
@@ -950,6 +1004,20 @@ export const bookingsService = {
                 }
 
                 // Saved before the lock is released: the next booking for this day must see this one.
+                // A client paying on Tabby gets a hold on the same slots instead of an appointment.
+                if (options.holdMode) {
+                    const hold = await bookingHoldsRepository.create(dbClient, {
+                        salonId: body.salon_id,
+                        request: body,
+                        scheduledAt: body.scheduled_at,
+                        lines: lines.map((l, i) => ({ staff_id: assignedByLine[i] as string, duration_minutes: l.durationMinutes })),
+                        travelMinutes: home?.travelMinutes ?? 0,
+                        amount: options.holdMode.amount,
+                        currency: (salon as any).currency || "AED",
+                        holdMinutes: options.holdMode.holdMinutes,
+                    });
+                    return { saved: { hold } as any, lastReason: null as { message: string; code: string } | null };
+                }
                 return { saved: await saveBooking(assignedByLine as string[], dbClient), lastReason: null as { message: string; code: string } | null };
             }
         );
@@ -962,7 +1030,9 @@ export const bookingsService = {
             throw new AppError(409, reason.message, reason.code);
         }
 
-        const { appointment, isAnyStaff } = assignment.saved;
+        if (options.holdMode) return (assignment.saved as any).hold;
+
+        const { appointment, isAnyStaff } = assignment.saved as Awaited<ReturnType<typeof saveBooking>>;
 
         // After the booking is committed; a failure here must never fail it.
         if (home && appointment.client_id) {
@@ -1023,7 +1093,7 @@ export const bookingsService = {
                 // front and the whole amount is still due at the salon. Written
                 // out rather than assumed, so it stays correct if a deposit
                 // step is ever added here.
-                const paidAmount = 0;
+                const paidAmount = Number(options.paidAmount) || 0;
                 const address = (salon as any).address ?? "";
                 const cancellationHours = Number(policy.cancellation_notice_hours) || 0;
                 // A failed lookup must not stop the confirmation; it falls back to the SalonOx link.
@@ -1150,6 +1220,17 @@ export const bookingsService = {
         // public policy text and the actual behaviour now agree.
         const appointment = await appointmentsRepository.findById(appointmentId);
         if (!appointment) throw new AppError(404, "Booking not found", "NOT_FOUND");
+
+        // A booking paid online with Tabby already has a settled bill, and the app deliberately won't cancel a
+        // paid bill on its own (the salon refunds it from the refund screen). Say so plainly instead of failing.
+        const prepaid = await tabbyRepository.findCapturedOnlineForBill(appointment.salon_id, appointment.id).catch(() => null);
+        if (prepaid) {
+            throw new AppError(
+                409,
+                "This booking was paid online with Tabby. Please contact the salon to cancel it and refund your payment.",
+                "PREPAID_CONTACT_SALON"
+            );
+        }
 
         return this.cancelWithNotice(appointment, reason, "public-client");
     },

@@ -4,6 +4,7 @@ import logger from '../../config/logger';
 import { decryptSecret } from '../ai-credentials/secret-box';
 import { tabbyRepository } from './tabby.repository';
 import { applyTabbyOutcomeToPosRequest } from './tabby.pos-link';
+import { applyTabbyOutcomeToHold } from './tabby.online';
 import { normalizeStatus, syncPaymentFromTabby } from './tabby.sync';
 import { TabbyPaymentRow } from './tabby.types';
 
@@ -42,6 +43,8 @@ export async function processTabbyPayment(row: TabbyPaymentRow): Promise<void> {
   // Tabby is asked directly: the webhook body only says "something changed for this id".
   const { row: synced, live } = await syncPaymentFromTabby(row);
   await applyTabbyOutcomeToPosRequest(synced, live);
+  // An online booking waits on a slot hold instead of a POS request; at most one of these applies.
+  await applyTabbyOutcomeToHold(synced, live);
 }
 
 async function handleEvent(eventId: string, row: TabbyPaymentRow): Promise<void> {

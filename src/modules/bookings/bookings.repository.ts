@@ -2,6 +2,7 @@ import pool from "../../config/database";
 import { getSalonTimezone, DEFAULT_SALON_TIMEZONE } from "../../config/salonTimezone";
 import { digitalMenuRepository } from "../digital-menu/digital-menu.repository";
 import { parseHomeServiceConfig, type HomeServiceConfig } from "./homeServiceBooking";
+import { bookingHoldsRepository } from "./booking-holds.repository";
 
 // Postgres "undefined_column" — thrown if Migration/add_marketplace_booking_
 // settings_and_saved_links.sql hasn't been run yet. Booking-policy reads are
@@ -422,7 +423,8 @@ export const bookingsRepository = {
                AND status NOT IN ('cancelled', 'deleted')`,
             [salonId, dateStr, tz]
         );
-        return rows;
+        // A slot a client is paying for (Tabby) is not offered to anyone else while they pay.
+        return [...rows, ...(await bookingHoldsRepository.listLiveForDate(salonId, dateStr))];
     },
 
     // Does this staff member already have a non-cancelled appointment

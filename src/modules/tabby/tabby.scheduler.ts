@@ -22,6 +22,7 @@ import { tabbyRepository } from './tabby.repository';
 import { tabbyService } from './tabby.service';
 import { processTabbyPayment, retryWebhookEvent } from './tabby.webhook';
 import { retryPendingTabbyRefunds } from '../refunds/refunds.tabby';
+import { runOnlineHoldSweep } from './tabby.online';
 import { TabbyPaymentRow } from './tabby.types';
 
 const SWEEP_INTERVAL_MS = 60 * 1000;
@@ -108,6 +109,8 @@ export async function runTabbySweep(): Promise<boolean> {
       ['stale created', runStaleCreatedSweep],
       // Refunds saved in SalonOx that Tabby never confirmed: same reference, so never a second refund.
       ['pending refunds', retryPendingTabbyRefunds],
+      // Online bookings: free unpaid slot holds, finish paid bookings that stopped halfway.
+      ['online holds', runOnlineHoldSweep],
     ];
     // Each stage is isolated, so e.g. a missing table never stops the others.
     for (const [name, stage] of stages) {

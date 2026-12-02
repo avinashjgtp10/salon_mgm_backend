@@ -9,6 +9,7 @@ jest.mock('./tabby.repository', () => ({
   tabbyRepository: { findPaymentByTabbyId: jest.fn(), findConfig: jest.fn(), insertWebhookEvent: jest.fn(), markWebhookEvent: jest.fn() },
 }));
 jest.mock('./tabby.pos-link', () => ({ applyTabbyOutcomeToPosRequest: jest.fn() }));
+jest.mock('./tabby.online', () => ({ applyTabbyOutcomeToHold: jest.fn() }));
 jest.mock('./tabby.sync', () => ({
   normalizeStatus: (v: unknown) => (['CREATED', 'AUTHORIZED', 'CLOSED', 'REJECTED', 'EXPIRED'].includes(String(v).toUpperCase()) ? String(v).toUpperCase() : null),
   syncPaymentFromTabby: jest.fn(),

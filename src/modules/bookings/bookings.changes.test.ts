@@ -12,6 +12,11 @@ jest.mock("./bookings.repository", () => ({
             "findAppointmentsForDate", "hasAppointmentOverlap", "createAppointment"].map((n) => [n, jest.fn()])
     ),
 }));
+// A slot being paid for on Tabby also blocks a booking; no slot is ever held in these tests.
+jest.mock("./booking-holds.repository", () => ({
+    bookingHoldsRepository: { hasOverlap: jest.fn().mockResolvedValue(false), listLiveForDate: jest.fn().mockResolvedValue([]) },
+}));
+jest.mock("../tabby/tabby.repository", () => ({ tabbyRepository: { findCapturedOnlineForBill: jest.fn().mockResolvedValue(null) } }));
 jest.mock("../appointments/appointments.service", () => ({ appointmentsService: { update: jest.fn(), cancel: jest.fn() } }));
 jest.mock("../appointments/appointments.repository", () => ({ appointmentsRepository: { findById: jest.fn() } }));
 jest.mock("../blocked_times/blocked_times.repository", () => ({ blockedTimesRepository: { hasOverlap: jest.fn(), list: jest.fn().mockResolvedValue([]) } }));
