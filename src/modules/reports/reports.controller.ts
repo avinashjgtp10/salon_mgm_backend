@@ -3,6 +3,7 @@ import { reportsService } from "./reports.service";
 import { sendSuccess } from "../utils/response.util";
 import { getSalonId } from "../utils/salon.util";
 import { AppError } from "../../middleware/error.middleware";
+import { getHomeServiceReport } from "./homeService.report";
 
 type AuthRequest = Request & {
     user?: {
@@ -3369,6 +3370,38 @@ async getAppointmentDetailReport(
             data,
             "Appointment detail report fetched successfully"
         );
+    } catch (error) {
+        next(error);
+    }
+},
+
+// ======================================================
+// HOME SERVICE REPORT (independent report API)
+// POST /api/report/home-service
+// ======================================================
+
+async getHomeServiceReport(
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction
+): Promise<void> {
+    try {
+        const salonId = await getSalonId(req);
+        const body = req.body ?? {};
+        const day = /^\d{4}-\d{2}-\d{2}$/;
+        if (typeof body.from !== "string" || !day.test(body.from) || typeof body.to !== "string" || !day.test(body.to)) {
+            throw new AppError(400, "from and to are required (YYYY-MM-DD)", "VALIDATION_ERROR");
+        }
+        if (body.to < body.from) throw new AppError(400, "to must not be before from", "VALIDATION_ERROR");
+        const list = (value: unknown): string[] | undefined =>
+            Array.isArray(value) ? value.map((v) => String(v)).filter((v) => v.trim() !== "") : undefined;
+
+        const data = await getHomeServiceReport(
+            salonId,
+            { from: body.from, to: body.to, statuses: list(body.statuses), staff_ids: list(body.staff_ids), search: asString(body.search) },
+            req.user as any,
+        );
+        sendSuccess(res, 200, data, "Home service report fetched successfully");
     } catch (error) {
         next(error);
     }
