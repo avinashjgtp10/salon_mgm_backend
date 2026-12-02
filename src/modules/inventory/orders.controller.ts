@@ -95,7 +95,7 @@ export const ordersController = {
             logger.debug("POST /inventory/orders/:id/receive called", { salonId, userId, orderId: req.params.id });
 
             const order = await ordersRepository.receive(String(req.params.id), body, salonId, userId);
-            sendSuccess(res, 200, order, "Order received successfully");
+            sendSuccess(res, 200, order, order.already_applied ? "This delivery was already recorded" : "Order received successfully");
         } catch (err) { next(err); }
     },
 

@@ -1,4 +1,6 @@
+import type { PoolClient } from "pg";
 import pool from "../../config/database";
+import { writeStockLedger } from "./stock-ledger.write";
 import { productInventoryRepository, ProductInventoryRow } from "./product-inventory.repository";
 import { CreatePurchaseDTO, CreateHistoricalPurchaseDTO, AddHistoricalItemsDTO, ListPurchaseFilters, Purchase, PurchaseItem, PurchaseChartFilters } from "./purchases.types";
 import { inventoryAlertsService } from "./inventory-alerts.service";
@@ -190,6 +192,9 @@ async function deleteStockedBill(
         [bill.id],
     );
 
+    // The order first, then the products: the same lock order as receiving against the order, so the two can't deadlock.
+    if (bill.order_id) await tx.query(`SELECT id FROM orders WHERE id = $1 FOR UPDATE`, [bill.order_id]);
+
     // Lock every product once, in a fixed order (same rule as create(): no deadlocks between two concurrent bills).
     const productIds = Array.from(new Set(lines.map((l: any) => l.product_id as string))).sort();
     const running = new Map<string, { amount: number; perPack: number; name: string }>();
@@ -231,21 +236,19 @@ async function deleteStockedBill(
         const r = running.get(l.product_id);
         if (!r) continue;
         const baseQty = l.quantity * r.perPack;
+        const previous = r.amount;
         r.amount = Math.max(0, r.amount - baseQty);
         await tx.query(`UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2 AND salon_id = $3`, [r.amount, l.product_id, salonId]);
-        if (branchId) {
-            await tx.query(
-                `INSERT INTO stock_ledger (salon_id, branch_id, product_id, transaction_type, reference, quantity, unit_cost, balance_after, supplier_id, reason, created_by)
-                 VALUES ($1, $2, $3, 'adjustment_out', $4, $5, $6, $7, $8, $9, $10)`,
-                [salonId, branchId, l.product_id, `Reversal of ${bill.purchase_number}`, -baseQty, l.purchase_price, r.amount, bill.supplier_id,
-                 "Supplier bill deleted: stock reversed", userId],
-            );
-        }
+        // Written even when the original receipt has no ledger row to copy the branch from (the main branch is used).
+        await writeStockLedger(tx, {
+            salonId, productId: l.product_id, branchId, type: "adjustment_out", reference: `Reversal of ${bill.purchase_number}`,
+            quantity: -(previous - r.amount), balanceAfter: r.amount, unitCost: l.purchase_price, supplierId: bill.supplier_id,
+            reason: "Supplier bill deleted: stock reversed", createdBy: userId,
+        });
     }
 
     // Purchase order: hand the quantities back so the order shows them as pending again.
     if (bill.order_id) {
-        await tx.query(`SELECT id FROM orders WHERE id = $1 FOR UPDATE`, [bill.order_id]);
         const { rows: logs } = await tx.query(`SELECT id FROM order_receiving_log WHERE purchase_id = $1`, [bill.id]);
         if (logs.length) {
             const logIds = logs.map((x: any) => x.id);
@@ -288,6 +291,177 @@ async function deleteStockedBill(
     if (movementIds.length) await tx.query(`DELETE FROM stock_movements WHERE id = ANY($1::uuid[])`, [movementIds]);
 }
 
+/**
+ * Writes one purchase (bill, lines, stock, stock movements and Stock Ledger) on the CALLER's transaction: it never begins
+ * or commits. Receiving a purchase order uses it so the stock and the order's progress are saved together or not at all.
+ */
+async function insertPurchase(client: PoolClient, data: CreatePurchaseDTO, salonId: string, createdBy: string): Promise<{ purchase: Purchase; productIds: string[] }> {
+    // The same product can appear on more than one line (different batch/
+    // expiry/price per delivery) — each line stays its own purchase_items
+    // + stock_movements row so that history isn't lost. Only the row LOCK
+    // is deduplicated per product (sorted, so two concurrent purchases
+    // touching the same products always lock in the same order and can't
+    // deadlock each other) — quantities from every line for that product
+    // are then applied to products.amount in sequence.
+    const productIds = Array.from(new Set(data.items.map((i) => i.product_id))).sort();
+
+    // Purchases (and the products they add stock to) aren't scoped to
+    // a branch, but stock_ledger.branch_id is NOT NULL — use the
+    // caller's explicit branch_id when given (Confirm Receiving picks
+    // one), else fall back to resolving the salon's main branch (or
+    // any branch), the same way the ledger's own manual "Add Stock"
+    // flow requires a branch to be picked.
+    // The receiver must be one of THIS salon's staff — never trust an id
+    // from the request body to point at another salon's staff row.
+    if (data.received_by_staff_id) {
+        const { rows: receiverRows } = await client.query(
+            `SELECT 1 FROM staff WHERE id = $1 AND salon_id = $2`,
+            [data.received_by_staff_id, salonId],
+        );
+        if (!receiverRows.length) {
+            throw new AppError(400, "received_by_staff_id is not a staff member of this salon", "VALIDATION_ERROR");
+        }
+    }
+
+    let branchId: string | null = data.branch_id ?? null;
+    if (!branchId) {
+        const { rows: branchRows } = await client.query(
+            `SELECT id FROM branches WHERE salon_id = $1 ORDER BY is_main DESC, created_at ASC LIMIT 1`,
+            [salonId],
+        );
+        branchId = branchRows[0]?.id ?? null;
+    }
+
+    // Per-salon sequential purchase numbers — identical retry pattern to
+    // sales.repository.ts's invoice numbers (see next_invoice_seq).
+    let purchase: any;
+    for (let attempt = 0; ; attempt++) {
+        const { rows: seqRows } = await client.query(
+            `UPDATE salons SET next_purchase_seq = next_purchase_seq + 1
+             WHERE id = $1 RETURNING next_purchase_seq - 1 AS seq`,
+            [salonId],
+        );
+        const seq = seqRows[0].seq;
+        const purchaseNumber = `SUP-${String(seq).padStart(5, "0")}`;
+
+        await client.query("SAVEPOINT purchase_insert_attempt");
+        try {
+            const purchaseResult = await client.query(
+                `INSERT INTO purchases (salon_id, supplier_id, purchase_number, purchase_date, created_by, order_id, received_by_staff_id)
+                 VALUES ($1, $2, $3, COALESCE($4, CURRENT_DATE), $5, $6, $7)
+                 RETURNING *`,
+                [salonId, data.supplier_id, purchaseNumber, data.purchase_date ?? null, createdBy, data.order_id ?? null, data.received_by_staff_id ?? null],
+            );
+            await client.query("RELEASE SAVEPOINT purchase_insert_attempt");
+            purchase = purchaseResult.rows[0];
+            break;
+        } catch (insertErr: any) {
+            await client.query("ROLLBACK TO SAVEPOINT purchase_insert_attempt");
+            const isCollision = insertErr?.code === "23505"
+                && insertErr?.constraint === "purchases_salon_id_purchase_number_key";
+            if (!isCollision || attempt >= 5) throw insertErr;
+        }
+    }
+
+    let totalAmount = 0;
+    const items: PurchaseItem[] = [];
+
+    // before/afterBase tracks each product's running stock (in base
+    // units) across however many lines it appears on in this purchase,
+    // so a second line for the same product continues from the first
+    // line's result instead of overwriting it.
+    const runningBase = new Map<string, { amount: number; baseUnitsPerPack: number }>();
+
+    for (const productId of productIds) {
+        const { rows: prodRows } = await client.query(
+            `SELECT id, COALESCE(amount, 0)::float8 AS amount, bottle_size
+               FROM products
+              WHERE id = $1 AND salon_id = $2
+              FOR UPDATE`,
+            [productId, salonId],
+        );
+        if (!prodRows.length) {
+            throw new Error(`Product not found in this salon: ${productId}`);
+        }
+        const bottleSize = Number(prodRows[0].bottle_size) || 0;
+        runningBase.set(productId, {
+            amount: Number(prodRows[0].amount) || 0,
+            baseUnitsPerPack: bottleSize > 0 ? bottleSize : 1,
+        });
+    }
+
+    for (const line of data.items) {
+        const running = runningBase.get(line.product_id)!;
+        const beforeBase = running.amount;
+        const addedBase = line.quantity * running.baseUnitsPerPack;
+        const afterBase = beforeBase + addedBase;
+        running.amount = afterBase;
+
+        await client.query(
+            `UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2 AND salon_id = $3`,
+            [afterBase, line.product_id, salonId],
+        );
+
+        const lineTotal = line.quantity * line.purchase_price;
+        totalAmount += lineTotal;
+
+        const { rows: mvRows } = await client.query(
+            `INSERT INTO stock_movements
+               (product_id, movement_type, quantity, unit_price, total_amount,
+                supplier_id, notes, created_by, before_stock, after_stock)
+             VALUES ($1, 'in', $2, $3, $4, $5, $6, $7, $8, $9)
+             RETURNING id`,
+            [
+                line.product_id,
+                line.quantity,
+                line.purchase_price,
+                lineTotal,
+                data.supplier_id,
+                `Purchase ${purchase.purchase_number}`,
+                createdBy,
+                beforeBase / running.baseUnitsPerPack,
+                afterBase / running.baseUnitsPerPack,
+            ],
+        );
+
+        // Mirrors the stock_movements row above into stock_ledger (base
+        // units, same as balance_after everywhere else in that table)
+        // so Receive Stock/Receive Against Order show up in the Stock
+        // Ledger page and Stock Movement Report exactly like every
+        // other "purchase" transaction_type entry does.
+        await writeStockLedger(client, {
+            salonId, productId: line.product_id, branchId, type: "purchase", reference: purchase.purchase_number,
+            quantity: addedBase, unitCost: line.purchase_price, balanceAfter: afterBase, supplierId: data.supplier_id, createdBy,
+        });
+
+        const { rows: itemRows } = await client.query(
+            `INSERT INTO purchase_items
+               (purchase_id, product_id, quantity, purchase_price, total_price, expiry_date, stock_movement_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             RETURNING *`,
+            [purchase.id, line.product_id, line.quantity, line.purchase_price, lineTotal, line.expiry_date ?? null, mvRows[0].id],
+        );
+        items.push(itemRows[0]);
+    }
+
+    const { rows: updatedPurchaseRows } = await client.query(
+        `UPDATE purchases SET total_amount = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+        [totalAmount, purchase.id],
+    );
+    purchase = updatedPurchaseRows[0];
+
+    return { purchase: { ...purchase, items }, productIds };
+}
+
+/** After the commit: the fresh product rows for the screen, and the low-stock alerts. */
+async function afterStockAdded(productIds: string[], salonId: string): Promise<ProductInventoryRow[]> {
+    const updatedProducts = await productInventoryRepository.getRowsByProductIds(productIds, salonId);
+    inventoryAlertsService
+        .checkAndNotify(productIds, salonId)
+        .catch(() => { /* logged internally, never blocks the caller */ });
+    return updatedProducts;
+}
+
 export const purchasesRepository = {
     /**
      * Records a purchase from a supplier: one header row, one row per product
@@ -309,191 +483,23 @@ export const purchasesRepository = {
         purchase: Purchase;
         updatedProducts: ProductInventoryRow[];
     }> {
-        // The same product can appear on more than one line (different batch/
-        // expiry/price per delivery) — each line stays its own purchase_items
-        // + stock_movements row so that history isn't lost. Only the row LOCK
-        // is deduplicated per product (sorted, so two concurrent purchases
-        // touching the same products always lock in the same order and can't
-        // deadlock each other) — quantities from every line for that product
-        // are then applied to products.amount in sequence.
-        const productIds = Array.from(new Set(data.items.map((i) => i.product_id))).sort();
-
         const client = await pool.connect();
+        let saved: Awaited<ReturnType<typeof insertPurchase>>;
         try {
             await client.query("BEGIN");
-
-            // Purchases (and the products they add stock to) aren't scoped to
-            // a branch, but stock_ledger.branch_id is NOT NULL — use the
-            // caller's explicit branch_id when given (Confirm Receiving picks
-            // one), else fall back to resolving the salon's main branch (or
-            // any branch), the same way the ledger's own manual "Add Stock"
-            // flow requires a branch to be picked.
-            // The receiver must be one of THIS salon's staff — never trust an id
-            // from the request body to point at another salon's staff row.
-            if (data.received_by_staff_id) {
-                const { rows: receiverRows } = await client.query(
-                    `SELECT 1 FROM staff WHERE id = $1 AND salon_id = $2`,
-                    [data.received_by_staff_id, salonId],
-                );
-                if (!receiverRows.length) {
-                    throw new AppError(400, "received_by_staff_id is not a staff member of this salon", "VALIDATION_ERROR");
-                }
-            }
-
-            let branchId: string | null = data.branch_id ?? null;
-            if (!branchId) {
-                const { rows: branchRows } = await client.query(
-                    `SELECT id FROM branches WHERE salon_id = $1 ORDER BY is_main DESC, created_at ASC LIMIT 1`,
-                    [salonId],
-                );
-                branchId = branchRows[0]?.id ?? null;
-            }
-
-            // Per-salon sequential purchase numbers — identical retry pattern to
-            // sales.repository.ts's invoice numbers (see next_invoice_seq).
-            let purchase: any;
-            for (let attempt = 0; ; attempt++) {
-                const { rows: seqRows } = await client.query(
-                    `UPDATE salons SET next_purchase_seq = next_purchase_seq + 1
-                     WHERE id = $1 RETURNING next_purchase_seq - 1 AS seq`,
-                    [salonId],
-                );
-                const seq = seqRows[0].seq;
-                const purchaseNumber = `SUP-${String(seq).padStart(5, "0")}`;
-
-                await client.query("SAVEPOINT purchase_insert_attempt");
-                try {
-                    const purchaseResult = await client.query(
-                        `INSERT INTO purchases (salon_id, supplier_id, purchase_number, purchase_date, created_by, order_id, received_by_staff_id)
-                         VALUES ($1, $2, $3, COALESCE($4, CURRENT_DATE), $5, $6, $7)
-                         RETURNING *`,
-                        [salonId, data.supplier_id, purchaseNumber, data.purchase_date ?? null, createdBy, data.order_id ?? null, data.received_by_staff_id ?? null],
-                    );
-                    await client.query("RELEASE SAVEPOINT purchase_insert_attempt");
-                    purchase = purchaseResult.rows[0];
-                    break;
-                } catch (insertErr: any) {
-                    await client.query("ROLLBACK TO SAVEPOINT purchase_insert_attempt");
-                    const isCollision = insertErr?.code === "23505"
-                        && insertErr?.constraint === "purchases_salon_id_purchase_number_key";
-                    if (!isCollision || attempt >= 5) throw insertErr;
-                }
-            }
-
-            let totalAmount = 0;
-            const items: PurchaseItem[] = [];
-
-            // before/afterBase tracks each product's running stock (in base
-            // units) across however many lines it appears on in this purchase,
-            // so a second line for the same product continues from the first
-            // line's result instead of overwriting it.
-            const runningBase = new Map<string, { amount: number; baseUnitsPerPack: number }>();
-
-            for (const productId of productIds) {
-                const { rows: prodRows } = await client.query(
-                    `SELECT id, COALESCE(amount, 0)::float8 AS amount, bottle_size
-                       FROM products
-                      WHERE id = $1 AND salon_id = $2
-                      FOR UPDATE`,
-                    [productId, salonId],
-                );
-                if (!prodRows.length) {
-                    throw new Error(`Product not found in this salon: ${productId}`);
-                }
-                const bottleSize = Number(prodRows[0].bottle_size) || 0;
-                runningBase.set(productId, {
-                    amount: Number(prodRows[0].amount) || 0,
-                    baseUnitsPerPack: bottleSize > 0 ? bottleSize : 1,
-                });
-            }
-
-            for (const line of data.items) {
-                const running = runningBase.get(line.product_id)!;
-                const beforeBase = running.amount;
-                const addedBase = line.quantity * running.baseUnitsPerPack;
-                const afterBase = beforeBase + addedBase;
-                running.amount = afterBase;
-
-                await client.query(
-                    `UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2 AND salon_id = $3`,
-                    [afterBase, line.product_id, salonId],
-                );
-
-                const lineTotal = line.quantity * line.purchase_price;
-                totalAmount += lineTotal;
-
-                const { rows: mvRows } = await client.query(
-                    `INSERT INTO stock_movements
-                       (product_id, movement_type, quantity, unit_price, total_amount,
-                        supplier_id, notes, created_by, before_stock, after_stock)
-                     VALUES ($1, 'in', $2, $3, $4, $5, $6, $7, $8, $9)
-                     RETURNING id`,
-                    [
-                        line.product_id,
-                        line.quantity,
-                        line.purchase_price,
-                        lineTotal,
-                        data.supplier_id,
-                        `Purchase ${purchase.purchase_number}`,
-                        createdBy,
-                        beforeBase / running.baseUnitsPerPack,
-                        afterBase / running.baseUnitsPerPack,
-                    ],
-                );
-
-                // Mirrors the stock_movements row above into stock_ledger (base
-                // units, same as balance_after everywhere else in that table)
-                // so Receive Stock/Receive Against Order show up in the Stock
-                // Ledger page and Stock Movement Report exactly like every
-                // other "purchase" transaction_type entry does.
-                if (branchId) {
-                    await client.query(
-                        `INSERT INTO stock_ledger (
-                            salon_id, branch_id, product_id, transaction_type,
-                            reference, quantity, unit_cost, balance_after, supplier_id, created_by
-                         ) VALUES ($1,$2,$3,'purchase',$4,$5,$6,$7,$8,$9)`,
-                        [
-                            salonId, branchId, line.product_id,
-                            purchase.purchase_number, addedBase, line.purchase_price,
-                            afterBase, data.supplier_id, createdBy,
-                        ],
-                    );
-                }
-
-                const { rows: itemRows } = await client.query(
-                    `INSERT INTO purchase_items
-                       (purchase_id, product_id, quantity, purchase_price, total_price, expiry_date, stock_movement_id)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)
-                     RETURNING *`,
-                    [purchase.id, line.product_id, line.quantity, line.purchase_price, lineTotal, line.expiry_date ?? null, mvRows[0].id],
-                );
-                items.push(itemRows[0]);
-            }
-
-            const { rows: updatedPurchaseRows } = await client.query(
-                `UPDATE purchases SET total_amount = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
-                [totalAmount, purchase.id],
-            );
-            purchase = updatedPurchaseRows[0];
-
+            saved = await insertPurchase(client, data, salonId, createdBy);
             await client.query("COMMIT");
-
-            const updatedProducts = await productInventoryRepository.getRowsByProductIds(
-                productIds,
-                salonId,
-            );
-
-            inventoryAlertsService
-                .checkAndNotify(productIds, salonId)
-                .catch(() => { /* logged internally, never blocks the caller */ });
-            return { purchase: { ...purchase, items }, updatedProducts };
         } catch (err) {
             await client.query("ROLLBACK");
             throw err;
         } finally {
             client.release();
         }
+        return { purchase: saved.purchase, updatedProducts: await afterStockAdded(saved.productIds, salonId) };
     },
+
+    createInTransaction: insertPurchase,
+    afterStockAdded,
 
     /**
      * Records an OLD supplier bill for the books only. Same purchases + purchase_items rows as create(), so the bill shows in the

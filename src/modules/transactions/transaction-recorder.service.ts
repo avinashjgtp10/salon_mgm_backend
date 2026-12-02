@@ -62,7 +62,7 @@ export async function recordTransaction(input: RecordTransactionInput): Promise<
           tax_amount: item.tax_amount != null ? String(item.tax_amount) : undefined,
           taxable_amount: item.taxable_amount != null ? String(item.taxable_amount) : undefined,
         })),
-      });
+      }, input.updated_by ?? null, input.stock_shortfall);
       const items = await salesRepository.findItemsBySaleId(updated.id);
       const enriched = await salesRepository.findById(updated.id);
       return { sale: enriched ?? updated, items, wasIdempotentReuse: true };
@@ -120,6 +120,8 @@ export async function recordTransaction(input: RecordTransactionInput): Promise<
     const enriched = await salesRepository.findById(sale.id);
     return { sale: enriched ?? sale, items, wasIdempotentReuse: false };
   } catch (err) {
+    // "Not enough stock" is for the person at the till: passed on as it is.
+    if ((err as any)?.code === "INSUFFICIENT_STOCK") throw err;
     logger.error("[SALE_RECORD_FAILED] recordTransaction insert failed", {
       origin: input.origin,
       appointment_id: input.appointment_id,

@@ -139,14 +139,6 @@ export const consumableInventoryController = {
       if (!userId) throw new AppError(401, "Unauthorized", "UNAUTHORIZED");
 
       const body = req.body as AdjustStockBody;
-      if (body.direction !== "increase" && body.direction !== "decrease") {
-        throw new AppError(400, "direction must be 'increase' or 'decrease'", "VALIDATION_ERROR");
-      }
-      const validReasons = ["purchase", "damage", "expired", "manual_correction"];
-      if (!validReasons.includes(body.reason)) {
-        throw new AppError(400, `reason must be one of: ${validReasons.join(", ")}`, "VALIDATION_ERROR");
-      }
-
       const id = String(req.params.id || "").trim();
       await consumableInventoryService.adjustStock({ productId: id, salonId, userId, body });
       return sendSuccess(res, 200, null, "Stock adjusted");

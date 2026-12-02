@@ -1,3 +1,4 @@
+import { ledgerReason } from "../inventory/stock-ledger.write";
 import { randomUUID } from "crypto";
 import { safeQuery } from "../../config/database";
 // Money read for display has refunds already taken off — see refunds.netPool.ts.
@@ -748,7 +749,7 @@ export const branchOwnerRepository = {
         `INSERT INTO stock_ledger (salon_id, branch_id, product_id, transaction_type, reference, quantity, balance_after, reason, created_by,
                                    transfer_group_id, source_branch_id, destination_branch_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-        [salonId, branchId, productId, type, reference, signedQty, balanceAfter, reason, createdBy,
+        [salonId, branchId, productId, type, reference, signedQty, balanceAfter, ledgerReason(type, reason), createdBy,
          transferGroupId, sourceBranchId, destBranchId]
       );
 

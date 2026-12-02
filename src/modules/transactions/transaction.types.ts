@@ -23,6 +23,10 @@ export interface TransactionItemInput {
 }
 
 export interface RecordTransactionInput {
+  /** Who is saving an edit of an existing sale; shown on the stock rows it writes. */
+  updated_by?: string | null;
+  /** "clamp" when money has already been taken, so the sale must be recorded even if stock has run out. */
+  stock_shortfall?: "reject" | "clamp";
   salon_id: string;
   client_id?: string;
   appointment_id?: string;

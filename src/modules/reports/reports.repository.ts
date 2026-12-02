@@ -1390,6 +1390,14 @@ type SalesSummaryChartFilters = {
 // No Show: the calendar already shows it that way (appointments.service deriveDisplayStatus), but the background sweep that writes
 // "no-show" into the table only runs now and then, so reading the raw column showed those bookings as "Booked" and the No Show filter
 // missed them. The older "no_show" spelling in the enum counts as the same status.
+// Home Service filter: "yes" -> home visits only, "no" -> everything else, anything else -> no filter. The text is fixed, never user input.
+// Needs the appointment alias `a`; a sale with no booking has a NULL `a`, so it counts as a salon visit.
+function homeServiceSql(value: unknown): string | null {
+  if (value === "yes") return "COALESCE(a.is_home_service, FALSE) = TRUE";
+  if (value === "no") return "COALESCE(a.is_home_service, FALSE) = FALSE";
+  return null;
+}
+
 const EFFECTIVE_APPT_STATUS_SQL = `(CASE
     WHEN a.status::text = 'no_show' THEN 'no-show'
     WHEN a.status::text = 'booked' AND a.ends_at < NOW() AND a.deleted_at IS NULL THEN 'no-show'
@@ -1535,11 +1543,16 @@ _buildSalesSummaryWhere(
     // `a` alias already joined, same requirement as _STATUS_EXPR itself.
     payment_status?: string;
     payment_statuses?: string[];
+    /** "yes" = Home Service only, "no" = salon visits only. */
+    home_service?: string;
   }
 ): { where: string; values: any[]; nextIndex: number } {
   const values: any[] = [salonId];
   const where = ["s.salon_id = $1"];
   let idx = 2;
+  // Home Service filter: "yes" = home visits only, "no" = salon visits only (a walk-in sale with no booking counts as a salon visit).
+  const homeServiceSql = this._homeServiceSql(filters.home_service);
+  if (homeServiceSql) where.push(homeServiceSql);
 
   if (filters.status) {
     where.push(`s.status = $${idx++}`);
@@ -1725,6 +1738,7 @@ _UNBILLED_APPOINTMENT_ROWS_CTE(
     // so this filters directly on the raw a.status rather than needing the
     // CASE expression those other two use (there's no sales row to branch on).
     payment_status?: string; payment_statuses?: string[];
+    home_service?: string;
   },
   startIdx: number,
   // Name every staff member on a shared service and let the staff filter find any of them (or any service's own staff).
@@ -1739,6 +1753,9 @@ _UNBILLED_APPOINTMENT_ROWS_CTE(
     "NOT EXISTS (SELECT 1 FROM sales sx WHERE sx.appointment_id = a.id)",
   ];
   let idx = startIdx;
+  // Home Service filter: "yes" = home visits only, "no" = salon visits only (a walk-in sale with no booking counts as a salon visit).
+  const homeServiceSql = this._homeServiceSql(filters.home_service);
+  if (homeServiceSql) where.push(homeServiceSql);
 
   // start_date/end_date are IST calendar dates (what the report's date
   // picker and every other display column mean) — casting a bare date
@@ -2131,6 +2148,12 @@ async getSalesSummaryFiltersAvailable(salonId: string): Promise<SalesSummaryFilt
 _APPOINTMENT_STATUS_JOIN: `
   LEFT JOIN appointments a ON a.id = s.appointment_id
 `,
+
+// "yes" -> only Home Service bookings, "no" -> only the rest; anything else -> no filter. Fixed text, never user input.
+// Needs the appointment alias `a` (a sale with no booking has a NULL `a`, so it counts as a salon visit).
+_homeServiceSql(value: unknown): string | null {
+  return homeServiceSql(value);
+},
 
 // Computed status expression reused by getSalesSummaryReportRows and
 // getDailySheetReport. For appointment-linked sales, trust
@@ -2913,12 +2936,16 @@ _buildDailySheetWhere(
     item_types?: string[];
     time_from?: string;
     time_to?: string;
+    home_service?: string;
   }
 ): { where: string; saleItemsJoin: string; values: any[]; nextIndex: number } {
   const values: any[] = [salonId];
   const where = ["s.salon_id = $1", "s.status <> 'draft'"];
   const saleItemsJoin = ["si.sale_id = s.id"];
   let idx = 2;
+  // Home Service filter: "yes" = home visits only, "no" = salon visits only (a walk-in sale with no booking counts as a salon visit).
+  const homeServiceSql = this._homeServiceSql(filters.home_service);
+  if (homeServiceSql) where.push(homeServiceSql);
 
   // Dates by the appointment's actual scheduled visit (falling back to
   // s.created_at for walk-in sales with no linked appointment), matching
@@ -3031,6 +3058,7 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
     status?: string; statuses?: string[];
     item_type?: string; item_types?: string[];
     time_from?: string; time_to?: string;
+    home_service?: string;
   },
   startIdx: number
 ): { sql: string; values: any[]; nextIndex: number } {
@@ -3042,6 +3070,9 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
     "NOT EXISTS (SELECT 1 FROM sales sx WHERE sx.appointment_id = a.id)",
   ];
   let idx = startIdx;
+  // Home Service filter: "yes" = home visits only, "no" = salon visits only (a walk-in sale with no booking counts as a salon visit).
+  const homeServiceSql = this._homeServiceSql(filters.home_service);
+  if (homeServiceSql) where.push(homeServiceSql);
 
   // IST calendar date, not the DB session's UTC — see the matching comment
   // in _buildDailySheetWhere.
@@ -3144,6 +3175,7 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
       SELECT a.id, a.id AS appointment_id, a.salon_id, a.client_id, a.staff_id, a.status,
              a.created_at, a.scheduled_at, a.deleted_at, a.services,
              a.package_items, a.product_items, a.membership_items,
+             a.is_home_service,
              TO_CHAR(a.scheduled_at AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata'), 'DD-MM-YYYY') AS date,
              TO_CHAR(a.scheduled_at AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata'), 'HH12:MI AM') AS booking_time,
              NULL::text AS ticket_no,
@@ -3248,6 +3280,7 @@ async getDailySheetReport(
     status?: string; statuses?: string[];
     item_type?: string; item_types?: string[];
     time_from?: string; time_to?: string;
+    home_service?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
@@ -9709,7 +9742,7 @@ async getClientSourceReportRows(
 
 _buildPaymentCollectionWhere(
   salonId: string,
-  filters: { search?: string; staff_ids?: string[]; payment_statuses?: string[]; payment_methods?: string[] }
+  filters: { search?: string; staff_ids?: string[]; payment_statuses?: string[]; payment_methods?: string[]; home_service?: string }
 ): { where: string; values: any[]; nextIndex: number } {
   const values: any[] = [salonId];
   const where = [
@@ -9719,6 +9752,8 @@ _buildPaymentCollectionWhere(
     "a.status::text NOT IN ('cancelled', 'deleted', 'no-show')",
   ];
   let idx = 2;
+  const homeServiceCondition = homeServiceSql(filters.home_service);
+  if (homeServiceCondition) where.push(homeServiceCondition);
 
   if (filters.staff_ids && filters.staff_ids.length > 0) {
     where.push(`${bookingStaffIdsSql("a")} && $${idx++}::uuid[]`);
@@ -10324,7 +10359,7 @@ async getPendingPaymentReportStats(
   salonId: string,
   filters: {
     start_date?: string; end_date?: string; search?: string; staff_ids?: string[];
-    payment_methods?: string[];
+    payment_methods?: string[]; home_service?: string;
   }
 ): Promise<PendingPaymentReportStats> {
   const { where, values, nextIndex } = this._buildPaymentCollectionWhere(salonId, filters);
@@ -10366,7 +10401,7 @@ async getPendingPaymentReportRows(
   salonId: string,
   filters: {
     start_date?: string; end_date?: string; search?: string; staff_ids?: string[];
-    payment_methods?: string[]; page?: number; limit?: number; is_export?: boolean;
+    payment_methods?: string[]; home_service?: string; page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
   items: PendingPaymentReportRow[];
@@ -13518,6 +13553,7 @@ async getAppointmentDetailReport(
   filters: {
     from?: string; to?: string; statuses?: string[];
     search?: string; payment_methods?: string[]; staff_ids?: string[];
+    home_service?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
@@ -13527,6 +13563,8 @@ async getAppointmentDetailReport(
   const values: any[] = [salonId];
   const where = ["a.salon_id = $1"];
   let idx = 2;
+  const homeServiceCondition = homeServiceSql(filters.home_service);
+  if (homeServiceCondition) where.push(homeServiceCondition);
 
   // Anchored to +05:30 (IST) day boundaries, not the DB session's UTC —
   // see the identical fix/comment in appointments.repository.ts::listBySalonId.
@@ -13812,6 +13850,7 @@ async getOnlineAppointmentReport(
   filters: {
     from?: string; to?: string; statuses?: string[];
     search?: string; payment_methods?: string[]; staff_ids?: string[];
+    home_service?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
@@ -13825,6 +13864,8 @@ async getOnlineAppointmentReport(
   // needing the later joined/outer stage.
   const where = ["a.salon_id = $1", `(${APPOINTMENT_SOURCE_SQL}) = 'Online'`];
   let idx = 2;
+  const homeServiceCondition = homeServiceSql(filters.home_service);
+  if (homeServiceCondition) where.push(homeServiceCondition);
 
   if (filters.from) {
     where.push(`a.scheduled_at >= ($${idx++}::date::timestamp AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata'))`);
@@ -14076,6 +14117,7 @@ async getUpcomingAppointmentsReport(
     search?: string;
     client_ids?: string[]; staff_ids?: string[]; service_ids?: string[]; package_ids?: string[];
     statuses?: string[]; appointment_types?: string[];
+    home_service?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
@@ -14091,6 +14133,8 @@ async getUpcomingAppointmentsReport(
   // getAppointmentDetailReport's statuses filter above.
   const where = ["a.salon_id = $1", "a.scheduled_at >= NOW()"];
   let idx = 2;
+  const homeServiceCondition = homeServiceSql(filters.home_service);
+  if (homeServiceCondition) where.push(homeServiceCondition);
   if (filters.statuses && filters.statuses.length > 0) {
     where.push(`a.status::text = ANY($${idx++}::text[])`);
     values.push(filters.statuses);

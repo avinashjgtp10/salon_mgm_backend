@@ -5,6 +5,7 @@ import { consumableInventoryRepository } from "./consumable-inventory.repository
 import { inventoryTransactionsRepository } from "./inventory-transactions.repository";
 import { inventoryAlertsService } from "./inventory-alerts.service";
 import { appointmentConsumablesService } from "./inventory.service";
+import { ADJUST_STOCK_REASONS } from "./consumable-inventory.types";
 import {
   AdjustStockBody,
   AssignedServiceRow,
@@ -96,9 +97,20 @@ export const consumableInventoryService = {
   // every reason stock ever changes.
   async adjustStock(params: { productId: string; salonId: string; userId: string; body: AdjustStockBody }): Promise<void> {
     const { productId, salonId, userId, body } = params;
-    if (!Number.isFinite(body.qty) || body.qty <= 0) {
-      throw new AppError(400, "qty must be a positive number", "VALIDATION_ERROR");
+    const invalid = (message: string) => new AppError(400, message, "VALIDATION_ERROR");
+    if (body.direction !== "increase" && body.direction !== "decrease") throw invalid("direction must be 'increase' or 'decrease'");
+    // hasOwn: names every object has, such as "constructor", are not reasons.
+    if (!Object.prototype.hasOwnProperty.call(ADJUST_STOCK_REASONS, body.reason)) {
+      throw invalid(`reason must be one of: ${Object.keys(ADJUST_STOCK_REASONS).join(", ")}`);
     }
+    const reason = ADJUST_STOCK_REASONS[body.reason];
+    if (!reason.directions.includes(body.direction)) {
+      throw invalid(`"${reason.label}" can only be used when stock is ${reason.directions[0] === "increase" ? "added" : "removed"}`);
+    }
+    if (body.note !== undefined && body.note !== null && (typeof body.note !== "string" || body.note.length > 500)) {
+      throw invalid("note must be text of at most 500 characters");
+    }
+    if (!Number.isFinite(body.qty) || body.qty <= 0) throw invalid("qty must be a positive number");
     const product = await productsRepository.findById(productId, salonId);
     if (!product) throw new AppError(404, "Consumable product not found", "NOT_FOUND");
 
@@ -113,6 +125,13 @@ export const consumableInventoryService = {
       branchId,
       referenceType: "manual" as const,
       userId,
+      // The reason picked on screen decides how the Stock Ledger shows it, and is saved with the entry.
+      ledger: {
+        type: body.reason === "manual_correction"
+          ? body.direction === "increase" ? "adjustment_in" as const : "adjustment_out" as const
+          : body.reason,
+        reason: [reason.label, body.note?.trim()].filter(Boolean).join(": "),
+      },
       // Damage/expired/manual-correction decreases can legitimately exceed
       // what's on hand if the count was already wrong — but a Purchase
       // (increase) never needs the hard-block, and a "decrease" should still
@@ -198,6 +217,7 @@ export const consumableInventoryService = {
           branchId,
           referenceType: "revert",
           referenceId: usageId,
+          ledger: { type: "return", reason: reason?.trim() || null },
           userId,
         },
         client

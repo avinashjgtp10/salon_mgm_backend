@@ -117,6 +117,9 @@ export const validateReceiveOrder = (
         if (b.received_by_staff_id !== undefined && b.received_by_staff_id !== null && !isUUID(b.received_by_staff_id)) {
             throw new AppError(400, "received_by_staff_id must be a UUID", "VALIDATION_ERROR");
         }
+        if (b.receipt_id !== undefined && !isUUID(b.receipt_id)) {
+            throw new AppError(400, "receipt_id must be a UUID", "VALIDATION_ERROR");
+        }
         if (!Array.isArray(b.items) || b.items.length === 0) {
             throw new AppError(400, "items must be a non-empty array", "VALIDATION_ERROR");
         }
