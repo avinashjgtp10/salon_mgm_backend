@@ -29,6 +29,15 @@ export interface LedgerWrite {
 /** The ledger keeps three decimals, like bottle sizes and usage quantities. This only removes floating-point noise. */
 export const stockQty = (n: number): number => Math.round((n + Number.EPSILON * Math.sign(n)) * 1000) / 1000;
 
+/** Why stock moved, when the caller has nothing more specific to say. Every ledger entry carries a reason. */
+const DEFAULT_REASONS: Record<StockLedgerTransactionType, string> = {
+    opening_stock: "Opening stock", purchase: "Purchase", usage: "Used for a service", sale: "Sale", return: "Stock returned",
+    damage: "Damage", expired: "Expired", adjustment_in: "Stock added by adjustment", adjustment_out: "Stock removed by adjustment",
+    transfer_in: "Transfer received", transfer_out: "Transfer sent", sample: "Sample", lost: "Lost / missing", internal_use: "Internal use",
+    audit_adjustment_in: "Stock count correction", audit_adjustment_out: "Stock count correction",
+};
+export const ledgerReason = (type: StockLedgerTransactionType, reason?: string | null): string => reason?.trim() || DEFAULT_REASONS[type] || type;
+
 export async function writeStockLedger(db: Db, entry: LedgerWrite): Promise<void> {
     const quantity = stockQty(entry.quantity);
     if (quantity === 0) return; // nothing moved

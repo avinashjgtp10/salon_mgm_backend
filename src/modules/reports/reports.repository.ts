@@ -1418,6 +1418,15 @@ const splitLineJoin = (item: string, fallbackStaff: string) =>
     CROSS JOIN LATERAL unnest(team.ids) WITH ORDINALITY AS member(staff_id, position)`;
 const LINE_SHARERS = "cardinality(team.ids)";
 
+// What one sale line really earned, after the bill-level discounts. A line's own total_price already has its row discount taken
+// off, but the bill-level ones (manual Svc Discount, coupon, referral, membership discount) sit on the SALE (sales.discount_amount)
+// and were never spread over the lines - so the Staff Sales report showed the price before them. Spread them in proportion to each
+// line's share of the bill's subtotal, the same way the Sales Summary reaches its (discounted) total_amount. GST stays as stored on
+// the line. Needs the sales alias `s` and a sale_items alias `sli`.
+const SALE_DISCOUNT_FACTOR = "(CASE WHEN COALESCE(s.subtotal, 0) > 0 THEN GREATEST(1 - COALESCE(s.discount_amount, 0) / s.subtotal, 0) ELSE 1 END)";
+const staffSalesLinePriceSql = (includeGst: boolean): string =>
+  `((sli.total_price * ${SALE_DISCOUNT_FACTOR})${includeGst ? " + COALESCE(sli.tax_amount, 0)" : ""}) / ${LINE_SHARERS}`;
+
 // An unpaid booking's amounts divided the same way. Each extra person on a shared service takes their part of it; the
 // booking's main staff member keeps the rest, which for a booking with nothing shared is all of it, as before.
 const splitUnbilledByStaffSql = (unbilledSql: string) => `
@@ -2979,8 +2988,11 @@ _buildDailySheetWhere(
   // the old per-filter EXISTS checks — just combined into one now).
   const lineItemConditions2: string[] = [];
   if (filters.service_ids && filters.service_ids.length > 0) {
-    saleItemsJoin.push(`si.item_id = ANY($${idx}::uuid[])`);
-    lineItemConditions2.push(`si2.item_id = ANY($${idx}::uuid[])`);
+    // Item ids are text: the line's item_id, or 'name:<name>' for lines saved
+    // without one (e.g. memberships added on an appointment) — see
+    // getDailySheetFiltersAvailable.
+    saleItemsJoin.push(`COALESCE(si.item_id::text, 'name:' || si.name) = ANY($${idx}::text[])`);
+    lineItemConditions2.push(`COALESCE(si2.item_id::text, 'name:' || si2.name) = ANY($${idx}::text[])`);
     values.push(filters.service_ids);
     idx++;
   } else if (filters.service_id) {
@@ -3089,7 +3101,7 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
     values.push(filters.time_to);
   }
   if (filters.service_ids && filters.service_ids.length > 0) {
-    where.push(`src.item_id = ANY($${idx++}::text[])`);
+    where.push(`COALESCE(src.item_id, 'name:' || src.name) = ANY($${idx++}::text[])`);
     values.push(filters.service_ids);
   } else if (filters.service_id) {
     where.push(`src.item_id = $${idx++}`);
@@ -3507,10 +3519,10 @@ async getDailySheetReport(
 // Zero separate /services or /staff API calls needed on the frontend.
 async getDailySheetFiltersAvailable(salonId: string): Promise<DailySheetFiltersAvailable> {
   const { rows: serviceRows } = await safeQuery(() => pool.query(
-    `SELECT DISTINCT si.item_id AS id, si.name AS label
+    `SELECT DISTINCT COALESCE(si.item_id::text, 'name:' || si.name) AS id, si.name AS label
      FROM sale_items si
      JOIN sales s ON s.id = si.sale_id
-     WHERE s.salon_id = $1 AND s.status <> 'draft' AND si.item_id IS NOT NULL
+     WHERE s.salon_id = $1 AND s.status <> 'draft' AND si.name IS NOT NULL
      ORDER BY si.name ASC`,
     [salonId]
   ));
@@ -10822,7 +10834,7 @@ async getStaffSalesReportStats(
   const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex, true);
   let idx = unbilled.nextIndex;
   const includeGst = filters.include_gst !== false;
-  const itemPrice = `${includeGst ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price"} / ${LINE_SHARERS}`;
+  const itemPrice = staffSalesLinePriceSql(includeGst);
 
   // Staff Sales report only (mirrors getStaffSalesReport): _buildSalesSummaryWhere's
   // EXISTS only gates which SALES qualify — it doesn't stop line items
@@ -10967,7 +10979,7 @@ async getStaffSalesReport(
   const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex, true);
   let idx = unbilled.nextIndex;
   const includeGst = filters.include_gst !== false;
-  const itemPrice = `${includeGst ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price"} / ${LINE_SHARERS}`;
+  const itemPrice = staffSalesLinePriceSql(includeGst);
 
   // Staff Sales report only: _buildSalesSummaryWhere's EXISTS only gates
   // which SALES qualify (does this invoice have >=1 matching line item) —
@@ -11194,7 +11206,7 @@ async getStaffSalesChartTrend(
     : granularity === "week"
     ? `TO_CHAR(date_trunc('week', ${istInstant}), 'YYYY-MM-DD')`
     : `TO_CHAR(${istInstant}, 'YYYY-MM-DD')`;
-  const itemPrice = `${filters.include_gst !== false ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price"} / ${LINE_SHARERS}`;
+  const itemPrice = staffSalesLinePriceSql(filters.include_gst !== false);
 
   const query = `
     SELECT
@@ -11231,7 +11243,7 @@ async getStaffSalesChartByItemType(
 ): Promise<{ item_type: string; revenue: number }[]> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
   const { sliWhere, sliValues } = this._buildStaffSalesSliWhere(filters, nextIndex);
-  const itemPrice = `${filters.include_gst !== false ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price"} / ${LINE_SHARERS}`;
+  const itemPrice = staffSalesLinePriceSql(filters.include_gst !== false);
 
   const query = `
     SELECT sli.item_type, COALESCE(SUM(${itemPrice}), 0) AS revenue
@@ -11259,7 +11271,7 @@ async getStaffSalesChartTopStaff(
 ): Promise<{ staff_id: string | null; staff_name: string; revenue: number }[]> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
   const { sliWhere, sliValues, nextIndex: idxAfterSli } = this._buildStaffSalesSliWhere(filters, nextIndex);
-  const itemPrice = `${filters.include_gst !== false ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price"} / ${LINE_SHARERS}`;
+  const itemPrice = staffSalesLinePriceSql(filters.include_gst !== false);
 
   const query = `
     SELECT

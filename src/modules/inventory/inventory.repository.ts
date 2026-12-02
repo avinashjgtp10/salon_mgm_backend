@@ -356,7 +356,7 @@ export const stockReconciliationRepository = {
      * Fetch all products for the salon joined with their saved reconciliation
      * data and aggregated consumable usage totals.
      */
-    async list(branchId: string, salonId: string, search?: string, categoryId?: string): Promise<StockReconciliationRow[]> {
+    async list(branchId: string, salonId: string, search?: string, categoryId?: string, dateFrom?: string, dateTo?: string): Promise<StockReconciliationRow[]> {
         const conditions: string[] = [
             `p.salon_id = $1`,
         ];
@@ -373,6 +373,25 @@ export const stockReconciliationRepository = {
         }
 
         const where = conditions.join(" AND ");
+
+        // Optional usage period. Goes in the JOIN's ON clause (not WHERE) so
+        // products with no usage in the range still come back with 0.
+        const usageDateConds: string[] = [];
+        if (dateFrom) {
+            usageDateConds.push(`cu.created_at >= $${idx++}::date`);
+            values.push(dateFrom);
+        }
+        if (dateTo) {
+            usageDateConds.push(`cu.created_at < ($${idx++}::date + interval '1 day')`);
+            values.push(dateTo);
+        }
+        const usageDateSql = usageDateConds.length ? ` AND ${usageDateConds.join(" AND ")}` : "";
+        // The saved adjustment (sr.adjust_consumable) is an all-time figure, so
+        // it is ignored when a period is selected: Adjusted = usage in range.
+        const hasRange = usageDateConds.length > 0;
+        const sumExpr = `SUM(CASE WHEN cu.direction = 'return' THEN -cu.qty ELSE cu.qty END)`;
+        const adjustedSql = hasRange ? `COALESCE(${sumExpr}, 0)` : `COALESCE(sr.adjust_consumable, ${sumExpr}, 0)`;
+        const diffSql = hasRange ? `0` : `COALESCE(sr.adjust_consumable, 0) - COALESCE(${sumExpr}, 0)`;
 
         const { rows } = await pool.query(
             `SELECT
@@ -401,16 +420,16 @@ export const stockReconciliationRepository = {
                          ELSE COALESCE(p.amount, 0) END)                     AS stock_difference,
                ROUND(COALESCE(p.amount, 0) * COALESCE(p.retail_price::numeric, 0), 2) AS stock_value,
                COALESCE(SUM(CASE WHEN cu.direction = 'return' THEN -cu.qty ELSE cu.qty END), 0)                AS actual_consumable,
-               COALESCE(sr.adjust_consumable, SUM(CASE WHEN cu.direction = 'return' THEN -cu.qty ELSE cu.qty END), 0) AS adjust_consumable,
+               ${adjustedSql} AS adjust_consumable,
                COALESCE(p.measure_unit, '—')                                 AS unit,
-               COALESCE(sr.adjust_consumable, 0) - COALESCE(SUM(CASE WHEN cu.direction = 'return' THEN -cu.qty ELSE cu.qty END), 0) AS consumable_difference,
+               ${diffSql} AS consumable_difference,
                COALESCE(sr.remark, '')                                        AS remark
              FROM products p
              LEFT JOIN service_categories c   ON c.id = p.category_id
              LEFT JOIN stock_reconciliation sr
                     ON sr.product_id = p.id AND sr.branch_id = $2
              LEFT JOIN consumable_usage cu
-                    ON cu.product_id = p.id AND cu.branch_id = $2
+                    ON cu.product_id = p.id AND cu.branch_id = $2${usageDateSql}
              WHERE ${where}
              GROUP BY p.id, c.name, p.amount, p.bottle_size, p.retail_price, p.measure_unit,
                       sr.adjust_stock, sr.adjust_consumable, sr.remark
