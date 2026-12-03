@@ -11,6 +11,8 @@ import { getIO } from '../../../../config/socket'
 import { templatesService } from '../templates/templates.service'
 import { BookingFormConfig, DEFAULT_BOOKING_CONFIG, MAX_SERVICES as DROPDOWN_CAP, normalizeBookingConfig, timeOptions } from './booking-form.config'
 import { salonTranslator } from '../../../../config/i18n'
+import { bookingsRepository } from '../../../bookings/bookings.repository'
+import { homeAddressLine } from '../../../enquiries/enquiryAddressPrivacy'
 
 // Flow JSON schema version. Meta freezes old versions (5.0 can no longer be
 // published as of Sept 2025) and currently recommends 7.3. If Meta rejects this
@@ -33,7 +35,7 @@ function normalizePhone(phone: string): string {
 // enabled questions are emitted, and the submit payload must reference exactly
 // those: a payload pointing at a field the form does not have is a Meta
 // validation error.
-function buildBookingFlowJson(services: Array<{ id: string; name: string }>, cfg: BookingFormConfig) {
+function buildBookingFlowJson(services: Array<{ id: string; name: string }>, cfg: BookingFormConfig, offersHome = false) {
   const f = cfg.fields
   const children: any[] = [
     { type: 'TextInput', name: 'name', label: f.name.label, 'input-type': 'text', required: f.name.required },
@@ -46,6 +48,15 @@ function buildBookingFlowJson(services: Array<{ id: string; name: string }>, cfg
   }
   if (f.other.enabled) {
     children.push({ type: 'TextInput', name: 'other_service', label: f.other.label, 'input-type': 'text', required: f.other.required })
+  }
+  if (offersHome) {
+    // Fixed wording, within Meta's 20-character label limit. The address stays optional because the form
+    // can't require it for home visits only.
+    children.push({
+      type: 'Dropdown', name: 'location', label: 'Where?', required: true,
+      'data-source': [{ id: 'salon', title: 'At the salon' }, { id: 'home', title: 'Home Service' }],
+    })
+    children.push({ type: 'TextArea', name: 'home_address', label: 'Home visit address', required: false })
   }
   if (f.date.enabled) children.push({ type: 'DatePicker', name: 'date', label: f.date.label, required: f.date.required })
   if (f.time.enabled) {
@@ -275,13 +286,19 @@ export const flowsService = {
       }
     }
 
+    // Settings > Extras on, and some active service offered at home.
+    const homeConfig = await bookingsRepository.findHomeServiceConfig(salonId)
+    const offersHome = homeConfig.enabled && (await pool.query(
+      `SELECT 1 FROM services WHERE salon_id = $1 AND is_active = true AND home_service_enabled = true LIMIT 1`, [salonId]
+    )).rows.length > 0
+
     let result: any
     try {
       result = await whatsappMetaApi.createFlow({
         wabaId:      config.waba_id,
         accessToken: config.access_token,
         name:        `salonox_booking_${Date.now()}`,
-        flowJson:    buildBookingFlowJson(services, formConfig),
+        flowJson:    buildBookingFlowJson(services, formConfig, offersHome),
         publish:     true,
       })
     } catch (err: any) {
@@ -387,6 +404,9 @@ export const flowsService = {
     const otherService = String(resp.other_service || '').trim()
     const svcId = UUID_RE.test(String(resp.service || '')) ? String(resp.service) : null
 
+    const isHome = resp.location === 'home'
+    const homeAddress = isHome ? String(resp.home_address || '').trim() : ''
+
     let serviceName: string | null = null
     if (svcId) {
       const { rows } = await pool.query(`SELECT name FROM services WHERE id = $1 AND salon_id = $2`, [svcId, salonId])
@@ -395,7 +415,8 @@ export const flowsService = {
 
     const when = [date, time].filter(Boolean).join(' ')
     const serviceLabel = [serviceName, otherService && `other: ${otherService}`].filter(Boolean).join(' + ') || 'service not specified'
-    const summary = `📋 Booking request - ${serviceLabel}${when ? `, ${when}` : ''}${notes ? ` · ${notes}` : ''}`
+    // The address is left out of this line: it is also the staff notification's text.
+    const summary = `📋 Booking request - ${isHome ? 'Home Service - ' : ''}${serviceLabel}${when ? `, ${when}` : ''}${notes ? ` · ${notes}` : ''}`
 
     // Thread line (the customer's submission) + unread bump
     await inboxService.handleInboundMessage({ salonId, phone: fromPhone, name: profileName ?? name, body: summary, wamid })
@@ -410,7 +431,8 @@ export const flowsService = {
         service_id:   svcId,
         status:       'New',
         source:       'WhatsApp Flow',
-        notes:        `Preferred: ${when || 'not given'}${otherService ? `\nOther service: ${otherService}` : ''}${notes ? `\n${notes}` : ''}`,
+        // The address line has its own format so it can be hidden from staff who may not see it.
+        notes:        `${isHome ? `HOME SERVICE\n${homeAddress ? homeAddressLine(homeAddress) : 'No address given - ask the client'}\n` : ''}Preferred: ${when || 'not given'}${otherService ? `\nOther service: ${otherService}` : ''}${notes ? `\n${notes}` : ''}`,
         follow_up_at: date && time ? `${date} ${time}` : null,
       }, salonId)
     } catch (err: any) {
@@ -428,7 +450,7 @@ export const flowsService = {
     try {
       await inboxService.sendReply(
         salonId, fromPhone,
-        `Thanks ${name}! We've received your request${serviceName ? ` for ${serviceName}` : ''}${when ? ` on ${when}` : ''}. Our team will confirm your appointment shortly.`
+        `Thanks ${name}! We've received your ${isHome ? 'home service ' : ''}request${serviceName ? ` for ${serviceName}` : ''}${when ? ` on ${when}` : ''}. Our team will confirm your appointment shortly.`
       )
     } catch (err: any) {
       logger.warn('Booking flow: confirmation reply failed', { salonId, message: err?.message })

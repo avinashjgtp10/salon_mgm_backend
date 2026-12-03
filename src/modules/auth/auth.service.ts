@@ -36,7 +36,7 @@ function assertEnv() {
   }
 }
 
-function signAccessToken(payload: { userId: string; role: string; salonId?: string | null; sid?: string }) {
+function signAccessToken(payload: { userId: string; role: string; salonId?: string | null; sid?: string; impersonatedBy?: string }) {
   return jwt.sign(payload, ACCESS_SECRET, accessOptions);
 }
 
@@ -415,7 +415,11 @@ export const authService = {
     // of SESSION_IDLE_DAYS with no refresh ends it.
     await authRepository.extendRefreshToken(String(saved.id), refreshExpiryDate());
 
-    const newAccessToken = signAccessToken({ userId: user.id, role: user.role, salonId, sid: String(saved.id) });
+    // A Super Admin's "login as" session stays marked as one after refreshing (the Activity Log leaves it out).
+    const newAccessToken = signAccessToken({
+      userId: user.id, role: user.role, salonId, sid: String(saved.id),
+      ...(decoded.impersonatedBy === "super_admin" ? { impersonatedBy: "super_admin" } : {}),
+    });
     logger.debug("[authService.refresh] New access token issued", { userId, salonId });
     return { accessToken: newAccessToken };
   },

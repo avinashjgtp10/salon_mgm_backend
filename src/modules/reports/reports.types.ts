@@ -579,6 +579,8 @@ export interface SalesSummaryReportFilters {
     // not the raw sales.status the `status` field above filters on.
     payment_status?: string;
     payment_statuses?: string[];
+    /** "yes" = Home Service bookings only, "no" = salon visits only, absent = both. */
+    home_service?: string;
     // Grand Total ("price"/total_sale) is GST-inclusive by default; false
     // switches it to net-of-GST. The GST column itself is unaffected either way.
     include_gst?: boolean;
@@ -820,6 +822,8 @@ export interface DailySheetReportFilters {
     item_types?: string[];
     time_from?: string;
     time_to?: string;
+    /** "yes" = Home Service bookings only, "no" = salon visits only, absent = both. */
+    home_service?: string;
     page?: number;
     limit?: number;
     is_export?: boolean; // bypasses the page-size cap for CSV export
@@ -2678,6 +2682,8 @@ export interface PendingPaymentReportFilters {
     search?: string;
     staff_ids?: string[];
     payment_methods?: string[];
+    /** "yes" = Home Service only, "no" = salon visits only, absent = both. */
+    home_service?: string;
     page?: number;
     limit?: number;
     is_export?: boolean;
@@ -2816,6 +2822,8 @@ export interface StaffSalesReportFilters {
     staff_id?: string;
     staff_ids?: string[];
     search?: string;
+    /** "yes" = Home Service only, "no" = salon visits only, absent = both. */
+    home_service?: string;
     page?: number;
     limit?: number;
     is_export?: boolean;
@@ -3521,6 +3529,8 @@ export interface AppointmentDetailReportFilters {
     search?: string;
     payment_methods?: string[];
     staff_ids?: string[];
+    /** "yes" = Home Service only, "no" = salon visits only, absent = both. */
+    home_service?: string;
     page?: number;
     limit?: number;
     is_export?: boolean;
@@ -3572,6 +3582,8 @@ export interface OnlineAppointmentReportFilters {
     search?: string;
     payment_methods?: string[];
     staff_ids?: string[];
+    /** "yes" = Home Service only, "no" = salon visits only, absent = both. */
+    home_service?: string;
     page?: number;
     limit?: number;
     is_export?: boolean;
@@ -3613,6 +3625,8 @@ export interface UpcomingAppointmentsReportFilters {
     package_ids?: string[];
     statuses?: string[];
     appointment_types?: string[];
+    /** "yes" = Home Service only, "no" = salon visits only, absent = both. */
+    home_service?: string;
     page?: number;
     limit?: number;
     is_export?: boolean;

@@ -70,7 +70,10 @@ function saleItemsSource(columns: Column[]): string {
         JOIN public.refund_items ri ON ri.refund_id = r.id
        WHERE r.sale_id = t.sale_id
          AND ri.line_key = CONCAT(t.item_type, '|', t.item_id::text, '|', t.name, '|', t.unit_price::numeric(14,2)::text, '|',
-               COALESCE(t.staff_id, (SELECT h.staff_id FROM public.sales h WHERE h.id = t.sale_id))::text)
+               COALESCE(t.staff_id, (SELECT h.staff_id FROM public.sales h WHERE h.id = t.sale_id))::text,
+               CASE WHEN jsonb_array_length(COALESCE(to_jsonb(t) -> 'co_staff_ids', '[]'::jsonb)) > 0 THEN '|' || (
+                 SELECT string_agg(c.id, ',' ORDER BY c.n)
+                   FROM jsonb_array_elements_text(to_jsonb(t) -> 'co_staff_ids') WITH ORDINALITY AS c(id, n)) END)
     ) done ON TRUE
     LEFT JOIN LATERAL (
       SELECT 1 - LEAST(1, done.quantity / (
@@ -78,6 +81,7 @@ function saleItemsSource(columns: Column[]): string {
          WHERE same.sale_id = t.sale_id AND same.item_type = t.item_type
            AND same.item_id IS NOT DISTINCT FROM t.item_id AND same.name = t.name
            AND same.unit_price = t.unit_price AND same.staff_id IS NOT DISTINCT FROM t.staff_id
+           AND (to_jsonb(same) -> 'co_staff_ids') IS NOT DISTINCT FROM (to_jsonb(t) -> 'co_staff_ids')
       )) AS keep
        WHERE done.quantity IS NOT NULL
     ) part ON TRUE`;

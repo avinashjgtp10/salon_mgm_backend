@@ -219,7 +219,8 @@ export const appointmentsRepository = {
         if (filters.assigned_staff_id) {
             conditions.push(`(a.staff_id::text = $${idx} OR EXISTS (
                 SELECT 1 FROM jsonb_array_elements(COALESCE(a.services::jsonb, '[]'::jsonb)) service
-                WHERE service->>'staff_id' = $${idx}))`);
+                WHERE service->>'staff_id' = $${idx}
+                   OR COALESCE(service->'co_staff_ids', '[]'::jsonb) ? $${idx}))`);
             values.push(filters.assigned_staff_id); idx++;
         }
         if (filters.status) {
@@ -358,7 +359,8 @@ export const appointmentsRepository = {
                 colour, created_by, source,
                 services, package_items, product_items, membership_items,
                 discount_value, discount_type, discount_applies_to, ex_charges, tip_amount, tip_added_to_salon, tip_breakdown, gst_percent,
-                apply_membership_wallet, include_gst, booking_number
+                apply_membership_wallet, include_gst, booking_number,
+                is_home_service, home_service_address, home_service_travel_minutes
             )
             VALUES (
                 $1, $2, $3, $4, $5,
@@ -368,7 +370,8 @@ export const appointmentsRepository = {
                 $12, $13, $28,
                 $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb,
                 $18, $19, $20::jsonb, $21, $22, $23, $24::jsonb, $25,
-                $26, $27, (SELECT last_number FROM n)
+                $26, $27, (SELECT last_number FROM n),
+                $29, $30, $31
             )
             RETURNING *`,
             [
@@ -404,6 +407,11 @@ export const appointmentsRepository = {
                 data.apply_membership_wallet ?? false,
                 data.include_gst        ?? true,
                 data.source             ?? "calendar",
+                data.is_home_service    ?? false,
+                data.is_home_service ? data.home_service_address?.trim() || null : null,
+                // An explicit null is a Home Service billed on the spot: no departure.
+                !data.is_home_service ? null
+                    : data.home_service_travel_minutes === undefined ? 30 : data.home_service_travel_minutes,
             ]
         );
         return rows[0];

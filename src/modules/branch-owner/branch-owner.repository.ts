@@ -560,11 +560,20 @@ export const branchOwnerRepository = {
       LEFT JOIN clients c ON c.id = a.client_id
       LEFT JOIN staff st ON st.id = a.staff_id
       LEFT JOIN LATERAL (
-        SELECT STRING_AGG(
-          DISTINCT NULLIF(TRIM(COALESCE(svc.value->>'staff_name', '')), ''),
-          ', ' ORDER BY NULLIF(TRIM(COALESCE(svc.value->>'staff_name', '')), '')
-        ) AS service_staff_names
-        FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
+        SELECT STRING_AGG(DISTINCT listed.name, ', ' ORDER BY listed.name) AS service_staff_names
+        FROM (
+          SELECT NULLIF(TRIM(COALESCE(svc.value->>'staff_name', '')), '') AS name
+          FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
+          UNION ALL
+          -- extra staff sharing a service are saved as ids only
+          SELECT NULLIF(TRIM(CONCAT_WS(' ', person.first_name, person.last_name)), '')
+          FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
+          CROSS JOIN LATERAL jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(svc.value->'co_staff_ids') = 'array'
+              THEN svc.value->'co_staff_ids' ELSE '[]'::jsonb END
+          ) AS extra(id)
+          JOIN staff person ON person.id::text = extra.id
+        ) listed
       ) staff_rollup ON TRUE
       WHERE EXISTS (
         SELECT 1 FROM branch_owner_salons bos

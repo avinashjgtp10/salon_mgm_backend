@@ -14,6 +14,7 @@
 
 import { Request, Response, NextFunction } from "express";
 import { AppError } from "../../middleware/error.middleware";
+import { MIN_ADDRESS_LENGTH, MAX_ADDRESS_LENGTH } from "./homeServiceBooking";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Deliberately permissive: rejects obvious non-addresses, doesn't adjudicate
@@ -137,6 +138,15 @@ export const validateCreateBooking = (req: Request, _res: Response, next: NextFu
       if (b.notes.length > MAX_NOTES_LENGTH) {
         fail(`notes must be ${MAX_NOTES_LENGTH} characters or fewer`);
       }
+    }
+
+    if (b.home_service !== undefined && typeof b.home_service !== "boolean") {
+      fail("home_service must be true or false");
+    }
+    if (b.home_service === true) {
+      const address = typeof b.home_service_address === "string" ? b.home_service_address.trim() : "";
+      if (address.length < MIN_ADDRESS_LENGTH) fail("Please enter your full address for a home service");
+      if (address.length > MAX_ADDRESS_LENGTH) fail(`The address must be ${MAX_ADDRESS_LENGTH} characters or fewer`);
     }
 
     if (b.client_gender !== undefined && b.client_gender !== null && b.client_gender !== "") {

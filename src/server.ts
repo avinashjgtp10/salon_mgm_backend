@@ -20,6 +20,7 @@ import { startBotQuestionsCleanupScheduler, stopBotQuestionsCleanupScheduler } f
 import { startExpiryWriteOffScheduler, stopExpiryWriteOffScheduler } from './modules/inventory/expiry-write-off.scheduler'
 import { startInventoryAlertsScheduler, stopInventoryAlertsScheduler } from './modules/inventory/inventory-alerts.scheduler'
 import { startPosPaymentsScheduler, stopPosPaymentsScheduler } from './modules/pos-payments/pos-payments.scheduler'
+import { startTabbyScheduler, stopTabbyScheduler } from './modules/tabby/tabby.scheduler'
 import { startSalonDeactivationReminderScheduler, stopSalonDeactivationReminderScheduler } from './modules/super-admin/salon-deactivation-reminder.scheduler'
 import { startSubscriptionExpiryReminderScheduler, stopSubscriptionExpiryReminderScheduler } from './modules/subscriptions/subscription-expiry-reminder.service'
 
@@ -84,6 +85,10 @@ httpServer.listen(PORT, () => {
   // confirmation path for providers with no webhook (Paytm today).
   startPosPaymentsScheduler()
 
+  // Tabby safety net: re-run unfinished webhook events, capture AUTHORIZED
+  // payments nobody captured, and cancel unfinished in-store QR sessions.
+  startTabbyScheduler()
+
   // Daily 8am IST reminder email for every currently-deactivated salon
   startSalonDeactivationReminderScheduler()
 
@@ -119,6 +124,7 @@ process.on('SIGTERM', () => {
   stopExpiryWriteOffScheduler()
   stopInventoryAlertsScheduler()
   stopPosPaymentsScheduler()
+  stopTabbyScheduler()
   stopSalonDeactivationReminderScheduler()
   stopSubscriptionExpiryReminderScheduler()
   httpServer.close(() => {

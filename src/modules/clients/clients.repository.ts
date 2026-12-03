@@ -621,6 +621,23 @@ export const clientsRepository = {
         return rows[0];
     },
 
+    // Adds the address typed on a Home Service booking to the client's profile,
+    // unless it's already there. Never touches the client's other addresses.
+    // The comparison joins the parts the same way the booking window fills them in.
+    async addHomeAddressIfNew(clientId: string, address: string): Promise<void> {
+        await pool.query(
+            `INSERT INTO client_addresses (client_id, type, address_line1)
+             SELECT $1::uuid, 'home', $2::text
+             WHERE NOT EXISTS (
+               SELECT 1 FROM client_addresses
+               WHERE client_id = $1::uuid
+                 AND LOWER(TRIM(CONCAT_WS(', ', NULLIF(address_line1, ''), NULLIF(address_line2, ''), NULLIF(apt_suite, ''),
+                       NULLIF(district, ''), NULLIF(city, ''), NULLIF(region, ''), NULLIF(postcode, '')))) = LOWER($2::text)
+             )`,
+            [clientId, address]
+        );
+    },
+
     // ---------------- RELATIONS UPSERT ----------------
     // skipDelete is set on the create path — a brand-new client has nothing
     // to delete yet, so that first DELETE was pure wasted work every time a

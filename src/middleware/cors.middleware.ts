@@ -2,6 +2,9 @@ import cors, { CorsOptionsDelegate } from "cors";
 import { Request } from "express";
 import logger from "../config/logger";
 
+// How long a browser may reuse a preflight answer. Without this Chrome repeats the OPTIONS request every few seconds.
+const PREFLIGHT_MAX_AGE_SECONDS = 600;
+
 const corsOptions: CorsOptionsDelegate<Request> = (req, callback) => {
   const originHeader = req.header("Origin");
 
@@ -38,6 +41,7 @@ const corsOptions: CorsOptionsDelegate<Request> = (req, callback) => {
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "Authorization", "x-api-key", "x-timezone", "x-currency", "x-platform-context"],
       exposedHeaders: ["Content-Disposition"],
+      maxAge: PREFLIGHT_MAX_AGE_SECONDS,
     });
   }
 
@@ -50,6 +54,7 @@ const corsOptions: CorsOptionsDelegate<Request> = (req, callback) => {
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "Authorization", "x-api-key", "x-timezone", "x-currency", "x-salon-id", "x-platform-context"],
       exposedHeaders: ["Content-Disposition"],
+      maxAge: PREFLIGHT_MAX_AGE_SECONDS,
     });
 
   } else {

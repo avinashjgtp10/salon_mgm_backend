@@ -67,6 +67,8 @@ export type SaleItem = {
     item_type: SaleItemType;
     item_id: string | null;
     staff_id: string | null;
+    // Extra staff sharing a service line (see commission/sharedService.ts).
+    co_staff_ids?: string[] | null;
     name: string;
     quantity: number;
     unit_price: string;
@@ -111,6 +113,7 @@ export type CreateSaleBody = {
         item_type: SaleItemType;
         item_id?: string;
         staff_id?: string;
+        co_staff_ids?: string[];
         name: string;
         quantity: number;
         unit_price: string;

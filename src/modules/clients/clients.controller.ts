@@ -9,6 +9,7 @@ import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import { clientsService } from "./clients.service";
+import { lookupClientsByPhones } from "./clients.phone-lookup";
 import { clientsRepository } from "./clients.repository";
 import { ClientsListQuery, CreateClientBody, UpdateClientBody, CampaignFilterParams, PackageMembershipFilter, BlockedStatusFilter, DatesSavedFilter } from "./clients.types";
 import pool from "../../config/database";
@@ -435,6 +436,14 @@ export const clientsController = {
         } catch (e) { return next(e); }
     },
 
+    // POST /api/v1/clients/lookup-phones  { phones: string[] }
+    async lookupPhones(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const matches = await lookupClientsByPhones(getSalonId(req), req.body?.phones);
+            return sendSuccess(res, 200, matches, "Phone lookup results");
+        } catch (e) { return next(e); }
+    },
+
     // GET /api/v1/clients/filter — Smart Filter for campaigns
     async filterForCampaign(req: AuthRequest, res: Response, next: NextFunction) {
         try {
@@ -533,12 +542,18 @@ export const clientsController = {
                         MAX(a.scheduled_at) FILTER (WHERE a.status = 'paid') AS last_visit_at,
                         ARRAY_AGG(DISTINCT s_item->>'service_id')
                             FILTER (WHERE s_item->>'service_id' IS NOT NULL) AS service_ids,
-                        ARRAY_AGG(DISTINCT s_item->>'staff_id')
-                            FILTER (WHERE s_item->>'staff_id'   IS NOT NULL) AS staff_ids
+                        ARRAY_AGG(DISTINCT member.staff_id)
+                            FILTER (WHERE member.staff_id       IS NOT NULL) AS staff_ids
                     FROM appointments a
                     LEFT JOIN LATERAL jsonb_array_elements(
                         COALESCE(a.services, '[]'::jsonb)
                     ) s_item ON true
+                    -- the service's main staff member and anyone sharing it
+                    LEFT JOIN LATERAL jsonb_array_elements_text(
+                        jsonb_build_array(s_item->>'staff_id')
+                        || CASE WHEN jsonb_typeof(s_item->'co_staff_ids') = 'array'
+                                THEN s_item->'co_staff_ids' ELSE '[]'::jsonb END
+                    ) AS member(staff_id) ON true
                     WHERE a.salon_id = $1
                     GROUP BY a.client_id
                 )`;
@@ -625,6 +640,10 @@ export const clientsController = {
                         a.package_items,
                         a.membership_items,
                         a.staff_id,
+                        -- For the departure time on a reprinted bill. The address is
+                        -- deliberately not selected (see homeServiceAddress.ts).
+                        a.is_home_service,
+                        a.home_service_travel_minutes,
                         -- Actual cash/tender collected so far (NOT net_amount, which is
                         -- the recomputed bill total and is nonzero even when unpaid).
                         COALESCE(
@@ -743,7 +762,9 @@ export const clientsController = {
                                 -- different staff member per line) falling back
                                 -- to the sale's own staff — same COALESCE
                                 -- convention already used by sales.repository.ts.
-                                'staff_id',    COALESCE(si.staff_id, s.staff_id)
+                                'staff_id',    COALESCE(si.staff_id, s.staff_id),
+                                -- to_jsonb: also works before the co_staff_ids migration
+                                'co_staff_ids', to_jsonb(si) -> 'co_staff_ids'
                             ) ORDER BY si.created_at ASC
                         ) FILTER (WHERE si.id IS NOT NULL) AS items
                      FROM sales s

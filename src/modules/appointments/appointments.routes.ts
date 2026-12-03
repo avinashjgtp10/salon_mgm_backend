@@ -8,8 +8,11 @@ import {
     validateCreateAppointment, validateUpdateAppointment, validateCheckoutAppointment,
     validateUpdateItemStatus, validateHandoffItem,
 } from "./appointments.validator";
+import { hideHomeServiceAddress, protectHomeServiceAddress, protectHomeServiceStaff, protectHomeServiceHandoff } from "./homeServiceAddress";
 
 const router = Router();
+// Applies to every response below; it reads req.user when the response is sent.
+router.use(hideHomeServiceAddress);
 const ownerAdminStaff = roleMiddleware("salon_owner", "admin", "staff");
 
 // create_sales is OR'd in for the same reason as :id/checkout below — Quick
@@ -32,7 +35,7 @@ router.get("/:id", authMiddleware, ownerAdminStaff, requirePermission("view_appo
 // before checkout) goes through this same route.
 // requirePaidBillEditPermission adds the separate edit_paid_bill check when the
 // appointment is already paid (staff only) — see appointments.guards.ts.
-router.patch("/:id", authMiddleware, ownerAdminStaff, requireAnyPermission(["edit_appointment", "create_sales"]), requirePaidBillEditPermission, validateUpdateAppointment, appointmentsController.update);
+router.patch("/:id", authMiddleware, ownerAdminStaff, requireAnyPermission(["edit_appointment", "create_sales"]), requirePaidBillEditPermission, validateUpdateAppointment, protectHomeServiceStaff, protectHomeServiceAddress, appointmentsController.update);
 router.post("/:id/cancel", authMiddleware, roleMiddleware("salon_owner", "admin", "staff", "client"), requirePermission("cancel_appointment"), appointmentsController.cancel);
 router.delete("/:id", authMiddleware, ownerAdminStaff, requirePermission("delete_appointment"), appointmentsController.delete);
 // Gated by edit_appointment ("Edit & Payment Appointment"), not
@@ -68,7 +71,7 @@ router.patch(
 router.post(
     "/:id/items/:itemId/handoff",
     authMiddleware, ownerAdminStaff, requirePermission("edit_appointment"),
-    requireParticipatingStaff, validateHandoffItem,
+    requireParticipatingStaff, validateHandoffItem, protectHomeServiceHandoff,
     appointmentsController.handoffItem,
 );
 

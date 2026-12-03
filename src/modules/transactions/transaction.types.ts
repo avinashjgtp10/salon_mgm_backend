@@ -10,6 +10,8 @@ export interface TransactionItemInput {
   item_type: SaleItemType;
   item_id?: string;
   staff_id?: string;
+  /** Extra staff sharing a service line. */
+  co_staff_ids?: string[];
   name: string;
   quantity: number;
   unit_price: number;

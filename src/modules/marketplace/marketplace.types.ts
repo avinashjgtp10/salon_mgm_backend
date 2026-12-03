@@ -65,6 +65,11 @@ export type MarketplaceProfile = {
   meta_pixel_id?: string | null;
   meta_pixel_enabled?: boolean;
   meta_pixel_require_consent?: boolean;
+  // Google Analytics for the public booking page — optional until
+  // Migration/add_google_analytics.sql has run.
+  ga_measurement_id?: string | null;
+  ga_enabled?: boolean;
+  ga_require_consent?: boolean;
   // Status
   is_published: boolean;
   created_at: string;
@@ -89,6 +94,14 @@ export type UpsertMetaPixelBody = {
   meta_pixel_enabled: boolean;
   /** Ask the visitor before loading anything from Meta. */
   meta_pixel_require_consent: boolean;
+};
+
+export type UpsertGoogleAnalyticsBody = {
+  /** "G-XXXXXXXXXX"; null = none saved. */
+  ga_measurement_id: string | null;
+  ga_enabled: boolean;
+  /** Ask the visitor before loading anything from Google. */
+  ga_require_consent: boolean;
 };
 
 export type UpsertThemeBody = {

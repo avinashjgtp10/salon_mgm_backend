@@ -53,6 +53,7 @@ export const bookingsController = {
                 durationMinutes: durationMinutes ? Number(durationMinutes) : undefined,
                 serviceIds: parsedServiceIds,
                 serviceStaff: parsedServiceStaff,
+                homeService: req.query.homeService === "1",
             });
             return sendSuccess(res, 200, result, "Availability fetched successfully");
         } catch (err) {
