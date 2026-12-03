@@ -46,7 +46,7 @@ const REFUSED_TTL_MS = 60 * 60 * 1000;
 const refused = new Map<string, number>();
 export function markCurrencyRefused(currency: string) { refused.set(currency, Date.now()); }
 export function clearRefusedCurrencies() { refused.clear(); }
-function isRefused(currency: string) {
+export function isCurrencyRefused(currency: string) {
     const at = refused.get(currency);
     if (at === undefined) return false;
     if (Date.now() - at > REFUSED_TTL_MS) { refused.delete(currency); return false; }
@@ -75,7 +75,7 @@ export function enabledChargeCurrencies(env: NodeJS.ProcessEnv = process.env, _m
 
 /** Can this currency be charged right now? INR always; others only when enabled (or in auto mode) and not just refused by Razorpay. */
 export const isChargeable = (enabled: Set<string>, currency: string) =>
-    currency === PLATFORM_BILLING_CURRENCY || ((enabled.has("*") || enabled.has(currency)) && !isRefused(currency));
+    currency === PLATFORM_BILLING_CURRENCY || ((enabled.has("*") || enabled.has(currency)) && !isCurrencyRefused(currency));
 
 const lockDays = () => Math.max(0, Number(process.env.PRICING_FX_LOCK_DAYS ?? 30) || 0);
 
