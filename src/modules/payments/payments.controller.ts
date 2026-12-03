@@ -63,9 +63,11 @@ export const paymentsController = {
 
   async getByAppointmentId(req: AuthRequest, res: Response, next: NextFunction) {
     try {
+      const salonId = req.user?.salonId;
+      if (!salonId) throw new AppError(403, 'Salon context required', 'NO_SALON_CONTEXT');
       const id = String(req.params.appointmentId || '').trim();
-      if (!id) throw new AppError(400, 'appointmentId is required', 'VALIDATION_ERROR');
-      const payment = await paymentsService.getByAppointmentId(id);
+      if (!/^[0-9a-f-]{36}$/i.test(id)) throw new AppError(400, 'appointmentId must be a UUID', 'VALIDATION_ERROR');
+      const payment = await paymentsService.getByAppointmentId(id, salonId);
       return sendSuccess(res, 200, payment, 'Payment fetched successfully');
     } catch (err) { return next(err); }
   },

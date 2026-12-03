@@ -8,6 +8,12 @@ import type {
   BlockedTimeFilters,
 } from "./blocked_times.types";
 
+// A block on another salon's staff member would close their calendar to bookings
+async function requireSalonStaff(staffId: string, salonId: string): Promise<void> {
+  if (!(await blockedTimesRepository.isSalonStaff(staffId, salonId)))
+    throw new AppError(404, "Staff not found", "NOT_FOUND");
+}
+
 export const blockedTimesService = {
 
   async create(params: {
@@ -15,6 +21,7 @@ export const blockedTimesService = {
     body: CreateBlockedTimeBody;
   }): Promise<BlockedTime> {
     const { requesterUserId, body } = params;
+    await requireSalonStaff(body.staff_id, body.salon_id);
 
     // Prevent creating a duplicate overlapping block for the same staff/date
     const overlap = await blockedTimesRepository.hasOverlap({
@@ -43,21 +50,24 @@ export const blockedTimesService = {
     return blockedTimesRepository.list(filters);
   },
 
-  async getById(id: string): Promise<BlockedTime> {
-    const record = await blockedTimesRepository.findById(id);
+  async getById(id: string, salonId: string): Promise<BlockedTime> {
+    const record = await blockedTimesRepository.findById(id, salonId);
     if (!record) throw new AppError(404, "Blocked time not found", "NOT_FOUND");
     return record;
   },
 
   async update(params: {
     id: string;
+    salonId: string;
     requesterUserId: string;
     patch: UpdateBlockedTimeBody;
   }): Promise<BlockedTime> {
-    const { id, patch } = params;
+    const { id, salonId, patch } = params;
 
-    const existing = await blockedTimesRepository.findById(id);
+    // 404 rather than 403, so another salon can't learn that the record exists
+    const existing = await blockedTimesRepository.findById(id, salonId);
     if (!existing) throw new AppError(404, "Blocked time not found", "NOT_FOUND");
+    if (patch.staff_id) await requireSalonStaff(patch.staff_id, salonId);
 
     // Validate no overlap with other blocks (excluding self)
     const newStart = patch.start_time ?? existing.start_time;
@@ -82,17 +92,15 @@ export const blockedTimesService = {
       }
     }
 
-    const record = await blockedTimesRepository.update(id, patch);
+    const record = await blockedTimesRepository.update(id, salonId, patch);
+    if (!record) throw new AppError(404, "Blocked time not found", "NOT_FOUND");
     logger.info("blockedTimesService.update success", { id });
     return record;
   },
 
-  async delete(id: string): Promise<BlockedTime> {
-    const existing = await blockedTimesRepository.findById(id);
-    if (!existing) throw new AppError(404, "Blocked time not found", "NOT_FOUND");
-
-    const deleted = await blockedTimesRepository.deleteById(id);
-    if (!deleted) throw new AppError(500, "Failed to delete blocked time", "INTERNAL_ERROR");
+  async delete(id: string, salonId: string): Promise<BlockedTime> {
+    const deleted = await blockedTimesRepository.deleteById(id, salonId);
+    if (!deleted) throw new AppError(404, "Blocked time not found", "NOT_FOUND");
 
     logger.info("blockedTimesService.delete success", { id });
     return deleted;
