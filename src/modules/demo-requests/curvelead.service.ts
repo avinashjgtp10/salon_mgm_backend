@@ -29,7 +29,7 @@ export const curveleadService = {
                 {
                     name: demo.name,
                     phone: demo.phone ?? "",
-                    email: demo.email,
+                    ...(demo.email && { email: demo.email }), // optional on the form
                     source: "salonox_website",
                     source_detail: detail,
                 },
