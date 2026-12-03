@@ -18,7 +18,7 @@ export const curveleadService = {
 
         const detail = [
             "Demo request",
-            demo.salon_name && `Salon: ${demo.salon_name}`,
+            demo.salon_name && `Business: ${demo.salon_name}`,
             demo.city && `City: ${demo.city}`,
             demo.locations_count && `Locations: ${demo.locations_count}`,
         ].filter(Boolean).join(" | ");

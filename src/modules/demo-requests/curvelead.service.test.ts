@@ -29,7 +29,7 @@ describe("curveleadService.sendDemoLead", () => {
         expect(url).toBe("https://curvelead.com/api/integrations/ingest");
         expect(body).toEqual({
             name: "Rahul Sharma", phone: "+919876543210", email: "rahul@example.com",
-            source: "salonox_website", source_detail: "Demo request | Salon: Glow | City: Pune | Locations: 2",
+            source: "salonox_website", source_detail: "Demo request | Business: Glow | City: Pune | Locations: 2",
         });
         expect(config.headers["x-api-key"]).toBe("test-key");
     });
