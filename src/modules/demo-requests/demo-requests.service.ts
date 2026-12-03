@@ -1,6 +1,7 @@
 import { AppError } from "../../middleware/error.middleware";
 import redis from "../../config/redis";
 import { demoRequestsRepository } from "./demo-requests.repository";
+import { curveleadService } from "./curvelead.service";
 import { CreateDemoRequestBody, DemoRequestStatus } from "./demo-requests.types";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -22,7 +23,7 @@ export const demoRequestsService = {
             );
         }
 
-        return demoRequestsRepository.create({
+        const demo = await demoRequestsRepository.create({
             name,
             email,
             phone: body.phone?.trim(),
@@ -30,6 +31,9 @@ export const demoRequestsService = {
             city: body.city?.trim(),
             locationsCount: body.locationsCount?.trim(),
         });
+        // Not awaited: the visitor shouldn't wait on the CRM (and it never throws)
+        void curveleadService.sendDemoLead(demo);
+        return demo;
     },
 
     async list(search?: string) {
