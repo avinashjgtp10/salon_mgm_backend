@@ -1,3 +1,4 @@
+import { listTopups } from "../ewallet/ewallet.collections";
 import { safeQuery } from "../../config/database";
 // Reports read bill amounts with refunds already taken off — see refunds.netPool.ts.
 import pool from "../refunds/refunds.netPool";
@@ -10045,6 +10046,21 @@ async getPaymentCollectionReportStats(
     method: m.payment_method,
     amount: Math.round(Number(m.amount ?? 0)),
   }));
+  // E-wallet top-ups are money collected but belong to no bill, so they are listed under their own labels and only
+  // when no bill-level filter (search, staff, status, home service) is narrowing the report.
+  const billFiltered = !!(filters.search?.trim() || filters.staff_ids?.length || filters.payment_statuses?.length || (filters as { home_service?: string }).home_service);
+  if (!billFiltered) {
+    const topups = await listTopups(salonId, {
+      start_date: filters.start_date, end_date: filters.end_date,
+      methods: filters.payment_methods?.map((m) => m.toLowerCase()),
+    });
+    const byMethod = new Map<string, number>();
+    for (const t of topups) byMethod.set(t.payment_method, (byMethod.get(t.payment_method) ?? 0) + t.amount);
+    const builtIn: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI" };
+    for (const [method, amount] of byMethod) {
+      collectedByMethod.push({ method: `E-Wallet Top-up (${builtIn[method] ?? method})`, amount: Math.round(amount) });
+    }
+  }
   return {
     total_pending_amount: totalPending,
     total_pending_transactions: pendingTxns,

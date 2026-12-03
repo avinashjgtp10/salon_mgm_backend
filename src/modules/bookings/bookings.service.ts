@@ -927,7 +927,7 @@ export const bookingsService = {
                 scheduledAt: body.scheduled_at,
                 durationMinutes,
                 notes: body.notes || null,
-                homeService: home ? { address: homeAddress, travelMinutes: home.travelMinutes } : null,
+                homeService: home ? { address: homeAddress, travelMinutes: home.travelMinutes, location: body.home_location } : null,
                 services: services.map((s, i) => ({
                     service_id: body.service_ids[i],
                     name: s!.name,

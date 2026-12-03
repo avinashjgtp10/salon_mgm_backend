@@ -142,6 +142,18 @@ export const marketplaceProfileRepo = {
       data.slot_interval_minutes     ?? null,
     ];
 
+    // Written on its own, so a database without this column still saves every other setting.
+    if (data.show_staff_on_booking_page !== undefined) {
+      try {
+        await pool.query(
+          `UPDATE marketplace_profiles SET show_staff_on_booking_page = $1, updated_at = NOW() WHERE salon_id = $2`,
+          [data.show_staff_on_booking_page, salonId]
+        );
+      } catch (err: any) {
+        if (err?.code !== UNDEFINED_COLUMN) throw err;
+      }
+    }
+
     try {
       const { rows } = await pool.query(
         `UPDATE marketplace_profiles SET ${BASE_SET},

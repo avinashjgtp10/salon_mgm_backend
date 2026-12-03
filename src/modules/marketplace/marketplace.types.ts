@@ -132,6 +132,7 @@ export type UpsertBookingPolicyBody = {
   slot_interval_minutes?: number;
   allow_same_day_booking?: boolean;
   allow_multiple_services?: boolean;
+  show_staff_on_booking_page?: boolean;
 };
 
 // ─── Business Location ────────────────────────────────────────────────────────

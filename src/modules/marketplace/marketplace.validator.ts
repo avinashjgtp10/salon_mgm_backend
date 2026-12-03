@@ -121,6 +121,8 @@ export const validateUpsertBookingPolicy = (req: Request, _res: Response, next: 
       throw new AppError(400, "slot_interval_minutes must be a non-negative integer", "VALIDATION_ERROR");
     if (b.allow_same_day_booking !== undefined && typeof b.allow_same_day_booking !== "boolean")
       throw new AppError(400, "allow_same_day_booking must be a boolean", "VALIDATION_ERROR");
+    if (b.show_staff_on_booking_page !== undefined && typeof b.show_staff_on_booking_page !== "boolean")
+      throw new AppError(400, "show_staff_on_booking_page must be a boolean", "VALIDATION_ERROR");
     if (b.allow_multiple_services !== undefined && typeof b.allow_multiple_services !== "boolean")
       throw new AppError(400, "allow_multiple_services must be a boolean", "VALIDATION_ERROR");
 

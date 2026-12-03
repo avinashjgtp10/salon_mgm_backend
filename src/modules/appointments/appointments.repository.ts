@@ -458,6 +458,15 @@ export const appointmentsRepository = {
             setParts.push(`ends_at = (${schedPart} + (${durPart} * INTERVAL '1 minute'))`);
         }
 
+        // A different address no longer matches the client's confirmed pin, so the pin is dropped.
+        // (SET expressions read the row as it was before this update.)
+        const addressIdx = keys.indexOf("home_service_address") + 1;
+        if (addressIdx > 0) {
+            for (const column of ["home_service_latitude", "home_service_longitude", "home_service_location", "home_service_location_confirmed_at"]) {
+                setParts.push(`${column} = CASE WHEN home_service_address IS DISTINCT FROM $${addressIdx}::text THEN NULL ELSE ${column} END`);
+            }
+        }
+
         setParts.push(`updated_at = NOW()`);
         values.push(id);
 

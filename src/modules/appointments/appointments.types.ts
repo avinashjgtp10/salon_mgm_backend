@@ -258,6 +258,11 @@ export type Appointment = {
     home_service_address?: string | null;
     // Staff leave this many minutes before scheduled_at.
     home_service_travel_minutes?: number | null;
+    // The map pin the client confirmed online; all null otherwise. NUMERIC arrives as a string.
+    home_service_latitude?: string | null;
+    home_service_longitude?: string | null;
+    home_service_location?: Record<string, string> | null;
+    home_service_location_confirmed_at?: string | null;
 };
 
 // ─── Request body types ──────────────────────────────────────────────────────

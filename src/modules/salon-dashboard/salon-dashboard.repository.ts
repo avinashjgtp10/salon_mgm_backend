@@ -1,3 +1,4 @@
+import { topupCollectionRows } from "../ewallet/ewallet.collections";
 // Money read for display has refunds already taken off — see refunds.netPool.ts.
 import pool from "../refunds/refunds.netPool";
 import { getSalonTimezone, salonWallClockNow } from "../../config/salonTimezone";
@@ -673,12 +674,15 @@ export const salonDashboardRepository = {
          SELECT payment_method, paid_amount FROM appt_leg_rows
          UNION ALL
          SELECT payment_method, paid_amount FROM walkin_leg_rows
+         UNION ALL
+         -- Money paid into client e-wallets, under the method it was paid by.
+         ${topupCollectionRows(values.length + unbilled.values.length + 1)}
        )
        SELECT payment_method, COALESCE(SUM(paid_amount), 0) AS amount
        FROM collected
        WHERE payment_method IS NOT NULL
        GROUP BY payment_method`,
-      [...values, ...unbilled.values]
+      [...values, ...unbilled.values, dateFilters.start_date, dateFilters.end_date]
     );
 
     const total = rows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
