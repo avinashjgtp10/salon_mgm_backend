@@ -106,6 +106,8 @@ import deploymentAnnouncementsRoutes from "./modules/deployment-announcements/de
 import appVersionRoutes from "./modules/app-version/app-version.routes";
 import enquiriesRoutes from "./modules/enquiries/enquiries.routes";
 import mediaRoutes from "./modules/media/media.routes";
+import activityLogsRoutes from "./modules/activity-logs/activity-logs.routes";
+import { activityLogger } from "./modules/activity-logs/activity-logs.middleware";
 import swaggerUi from "swagger-ui-express";
 import path from "path";
 
@@ -206,6 +208,9 @@ app.use(requestLogger);
 if (config.env === "development") {
   app.use(morgan("dev"));
 }
+
+// Salon Activity Log: records successful add/edit/update/delete requests. Must come before the routes.
+app.use(activityLogger);
 
 // Health check
 app.get("/health", (_req, res) => {
@@ -333,6 +338,7 @@ app.use("/api/v1/deployment-announcements", deploymentAnnouncementsRoutes);
 app.use("/api/v1/app", appVersionRoutes);
 app.use("/api/v1/enquiries", enquiriesRoutes);
 app.use("/api/v1/media", mediaRoutes);
+app.use("/api/v1/activity-logs", activityLogsRoutes);
 
 const swaggerDocument = require(path.join(__dirname, "../docs/api/swagger-gen.json"));
 app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocument));
