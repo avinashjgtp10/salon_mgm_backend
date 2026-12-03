@@ -14,7 +14,7 @@ export type PosPaymentStatus =
 // conditional UPDATE in pos-payments.repository.ts's transitionStatus().
 export const NON_TERMINAL_STATUSES: PosPaymentStatus[] = ['PENDING', 'PROCESSING'];
 
-export type PosProviderId = 'manual' | 'paytm';
+export type PosProviderId = 'manual' | 'paytm' | 'tabby';
 
 // What the machine is asked to accept: Card → 'CARD', UPI → 'QR'.
 export type PosPaymentMode = 'CARD' | 'QR';

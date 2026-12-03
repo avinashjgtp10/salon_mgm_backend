@@ -64,7 +64,11 @@ const serviceStaffIds = (services: unknown): string[] => {
   }
   if (!Array.isArray(list)) return [];
   return list
-    .map((service) => (service && typeof service === "object" ? (service as { staff_id?: unknown }).staff_id : null))
+    .flatMap((service) => {
+      if (!service || typeof service !== "object") return [];
+      const { staff_id, co_staff_ids } = service as { staff_id?: unknown; co_staff_ids?: unknown };
+      return [staff_id, ...(Array.isArray(co_staff_ids) ? co_staff_ids : [])];
+    })
     .filter((id): id is string | number => id !== null && id !== undefined)
     .map(String);
 };

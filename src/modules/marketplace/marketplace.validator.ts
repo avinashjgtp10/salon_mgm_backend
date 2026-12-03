@@ -234,6 +234,29 @@ export const validateUpsertMetaPixel = (req: Request, _res: Response, next: Next
   } catch (err) { return next(err); }
 };
 
+// ─── Google Analytics ─────────────────────────────────────────────────────────
+
+export const GA_MEASUREMENT_ID_RE = /^G-[A-Z0-9]{4,16}$/;
+
+export const validateUpsertGoogleAnalytics = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const b = req.body ?? {};
+    if (b.ga_measurement_id !== undefined && b.ga_measurement_id !== null && typeof b.ga_measurement_id !== "string")
+      throw new AppError(400, "ga_measurement_id must be text", "VALIDATION_ERROR");
+    const id: string | null = (b.ga_measurement_id ?? "").trim().toUpperCase() || null;
+    if (id && !GA_MEASUREMENT_ID_RE.test(id))
+      throw new AppError(400, "Enter only the Measurement ID, which looks like G-XXXXXXXXXX", "VALIDATION_ERROR");
+    if (typeof b.ga_enabled !== "boolean")
+      throw new AppError(400, "ga_enabled must be a boolean", "VALIDATION_ERROR");
+    if (typeof b.ga_require_consent !== "boolean")
+      throw new AppError(400, "ga_require_consent must be a boolean", "VALIDATION_ERROR");
+    if (b.ga_enabled && !id)
+      throw new AppError(400, "Add a Measurement ID before turning tracking on", "VALIDATION_ERROR");
+    req.body = { ga_measurement_id: id, ga_enabled: b.ga_enabled, ga_require_consent: b.ga_require_consent };
+    return next();
+  } catch (err) { return next(err); }
+};
+
 // ─── Location ─────────────────────────────────────────────────────────────────
 
 export const validateUpsertLocation = (req: Request, _res: Response, next: NextFunction) => {

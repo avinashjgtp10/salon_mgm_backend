@@ -3,6 +3,7 @@ import { reportsService } from "./reports.service";
 import { sendSuccess } from "../utils/response.util";
 import { getSalonId } from "../utils/salon.util";
 import { AppError } from "../../middleware/error.middleware";
+import { getHomeServiceReport } from "./homeService.report";
 
 type AuthRequest = Request & {
     user?: {
@@ -22,6 +23,11 @@ const asString = (value: unknown): string | undefined => {
 // filter set (both read the same table/date range), the chart endpoint just
 // omits page/limit/is_export since it groups everything by day instead of
 // paginating individual rows.
+// Only "yes" / "no" mean anything; every other value is ignored (no filter).
+function asHomeService(v: unknown): string | undefined {
+    return v === "yes" || v === "no" ? v : undefined;
+}
+
 function parseSalesSummaryFilters(body: any) {
     return {
         start_date: asString(body.start_date),
@@ -53,6 +59,7 @@ function parseSalesSummaryFilters(body: any) {
             ? body.payment_statuses.filter((s: unknown) => typeof s === "string" && s.trim() !== "")
             : undefined,
         include_gst: body.include_gst !== false,
+        home_service: asHomeService(body.home_service),
     };
 }
 
@@ -1032,6 +1039,7 @@ async getDailySheetReport(
                 : undefined,
             time_from: asString(body.time_from),
             time_to: asString(body.time_to),
+            home_service: asHomeService(body.home_service),
             page: body.page !== undefined ? Number(body.page) : undefined,
             limit: body.limit !== undefined ? Number(body.limit) : undefined,
             is_export: body.is_export === true,
@@ -2692,6 +2700,7 @@ async getPendingPaymentReport(
             start_date: asString(body.start_date),
             end_date: asString(body.end_date),
             search: asString(body.search),
+            home_service: asHomeService(body.home_service),
             staff_ids: asStringArray(body.staff_ids),
             payment_methods: asStringArray(body.payment_methods),
             page: body.page !== undefined ? Number(body.page) : undefined,
@@ -2816,6 +2825,7 @@ async getStaffSalesReport(
                 ? body.staff_ids.map((v: unknown) => String(v)).filter(Boolean)
                 : undefined,
             search: asString(body.search),
+            home_service: asHomeService(body.home_service),
             page: body.page != null ? Number(body.page) : undefined,
             limit: body.limit != null ? Number(body.limit) : undefined,
             payment_mode: asString(body.payment_mode),
@@ -2874,6 +2884,7 @@ async getStaffSalesReportChart(
             item_types: asStringArray(body.item_types),
             payment_status: asString(body.payment_status),
             payment_statuses: asStringArray(body.payment_statuses),
+            home_service: asHomeService(body.home_service),
             include_gst: body.include_gst !== false,
         };
         const granularity: "day" | "week" | "month" =
@@ -3350,6 +3361,7 @@ async getAppointmentDetailReport(
                 ? body.statuses.filter((s: unknown) => typeof s === "string" && s.trim() !== "")
                 : undefined,
             search: asString(body.search),
+            home_service: asHomeService(body.home_service),
             payment_methods: Array.isArray(body.payment_methods)
                 ? body.payment_methods.filter((s: unknown) => typeof s === "string" && s.trim() !== "")
                 : undefined,
@@ -3375,6 +3387,38 @@ async getAppointmentDetailReport(
 },
 
 // ======================================================
+// HOME SERVICE REPORT (independent report API)
+// POST /api/report/home-service
+// ======================================================
+
+async getHomeServiceReport(
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction
+): Promise<void> {
+    try {
+        const salonId = await getSalonId(req);
+        const body = req.body ?? {};
+        const day = /^\d{4}-\d{2}-\d{2}$/;
+        if (typeof body.from !== "string" || !day.test(body.from) || typeof body.to !== "string" || !day.test(body.to)) {
+            throw new AppError(400, "from and to are required (YYYY-MM-DD)", "VALIDATION_ERROR");
+        }
+        if (body.to < body.from) throw new AppError(400, "to must not be before from", "VALIDATION_ERROR");
+        const list = (value: unknown): string[] | undefined =>
+            Array.isArray(value) ? value.map((v) => String(v)).filter((v) => v.trim() !== "") : undefined;
+
+        const data = await getHomeServiceReport(
+            salonId,
+            { from: body.from, to: body.to, statuses: list(body.statuses), staff_ids: list(body.staff_ids), search: asString(body.search) },
+            req.user as any,
+        );
+        sendSuccess(res, 200, data, "Home service report fetched successfully");
+    } catch (error) {
+        next(error);
+    }
+},
+
+// ======================================================
 // ONLINE APPOINTMENT REPORT (independent report API)
 // POST /api/report/online-appointment
 // ======================================================
@@ -3394,6 +3438,7 @@ async getOnlineAppointmentReport(
                 ? body.statuses.filter((s: unknown) => typeof s === "string" && s.trim() !== "")
                 : undefined,
             search: asString(body.search),
+            home_service: asHomeService(body.home_service),
             payment_methods: Array.isArray(body.payment_methods)
                 ? body.payment_methods.filter((s: unknown) => typeof s === "string" && s.trim() !== "")
                 : undefined,
@@ -3436,6 +3481,7 @@ async getUpcomingAppointmentsReport(
             from: asString(body.from),
             to: asString(body.to),
             search: asString(body.search),
+            home_service: asHomeService(body.home_service),
             client_ids: Array.isArray(body.client_ids)
                 ? body.client_ids.map((v: unknown) => String(v)).filter(Boolean)
                 : undefined,

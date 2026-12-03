@@ -16,6 +16,7 @@ import { salesRepository } from "../sales/sales.repository";
 import { billHasRefund } from "./refunds.lock";
 import { computeState } from "./refunds.state";
 import { round2 } from "./refunds.calc";
+import { lineStaff, splitEvenly } from "../commission/sharedService";
 
 const CATEGORY: Record<string, string> = { service: "services", product: "products" };
 
@@ -45,13 +46,19 @@ export async function syncRefundCommission(db: PoolClient, appointment: any, sal
     const groups = new Map<string, { staffId: string; category: string; value: number; refunded: number }>();
     for (const line of lines) {
         const category = CATEGORY[line.item_type];
-        const staffId = line.staff_id || sale.staff_id || appointment.staff_id;
-        if (!category || !staffId || (line.item_id && packageIds.has(line.item_id))) continue;
-        const key = `${staffId}::${category}`;
-        const group = groups.get(key) ?? { staffId, category, value: 0, refunded: 0 };
-        group.value += line.value;
-        group.refunded += line.refunded_amount;
-        groups.set(key, group);
+        if (!category || (line.item_id && packageIds.has(line.item_id))) continue;
+        // A shared service is split the same way its commission was.
+        const allStaff = lineStaff(line, sale.staff_id || appointment.staff_id);
+        const staffIds = category === "services" ? allStaff : allStaff.slice(0, 1);
+        const values = splitEvenly(line.value, staffIds.length);
+        const refunds = splitEvenly(line.refunded_amount, staffIds.length);
+        staffIds.forEach((staffId, i) => {
+            const key = `${staffId}::${category}`;
+            const group = groups.get(key) ?? { staffId, category, value: 0, refunded: 0 };
+            group.value += values[i];
+            group.refunded += refunds[i];
+            groups.set(key, group);
+        });
     }
 
     for (const group of groups.values()) {

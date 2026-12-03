@@ -23,7 +23,7 @@ export const salonModulesRepository = {
                 OR u.first_name ILIKE $1
                 OR u.last_name  ILIKE $1
             )
-            ORDER BY s.business_name ASC
+            ORDER BY s.created_at DESC NULLS LAST, s.id
             LIMIT 100
             `,
             [param]

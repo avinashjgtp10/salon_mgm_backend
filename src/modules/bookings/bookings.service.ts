@@ -3,6 +3,10 @@ import crypto from "crypto";
 import { AppError } from "../../middleware/error.middleware";
 import { isModuleLocked } from "../../middleware/moduleLock.middleware";
 import { bookingsRepository } from "./bookings.repository";
+import { bookingHoldsRepository } from "./booking-holds.repository";
+import { tabbyRepository } from "../tabby/tabby.repository";
+import { computeAppointmentTotals } from "../appointments/appointment-totals";
+import { getActiveTaxes } from "../settings/tax.util";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { clientsRepository } from "../clients/clients.repository";
 import { generateUniqueReferralCode } from "../clients/clients.service";
@@ -13,9 +17,12 @@ import { appointmentsService } from "../appointments/appointments.service";
 import { appointmentsRepository } from "../appointments/appointments.repository";
 import { blockedTimesRepository } from "../blocked_times/blocked_times.repository";
 import { PublicBookingRequest } from "./bookings.types";
+import {
+    DEFAULT_TRAVEL_MINUTES, homeLeadMinutes, isAtOrAfter, isHomeBookable, travelWindow, type HomeServiceConfig,
+} from "./homeServiceBooking";
 import { loadStaffPresence } from "../attendance/attendance.presence";
 import logger from "../../config/logger";
-import { formatMoney, getSalonDateLocale } from "../../config/currency";
+import { formatMoney, getSalonDateLocale, getBillRoundingUnit } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
 
 // Attaches booking policy, brand kit, the marketplace gallery, and (only when
@@ -31,7 +38,7 @@ import { salonTranslator } from "../../config/i18n";
 // stay removed.
 async function attachPublicExtras(salon: any) {
     const aboutEnabled = salon?.about_enabled !== false;
-    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel] = await Promise.all([
+    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics] = await Promise.all([
         bookingsRepository.findBookingPolicy(salon.id),
         bookingsRepository.findBrandKit(salon.id),
         bookingsRepository.findThemeColor(salon.id),
@@ -43,10 +50,13 @@ async function attachPublicExtras(salon: any) {
             ? bookingsRepository.findFeatures(salon.marketplace_profile_id)
             : Promise.resolve({ amenities: [] as string[], highlights: [] as string[], values: [] as string[] }),
         bookingsRepository.findMetaPixel(salon.id),
+        bookingsRepository.findGoogleAnalytics(salon.id),
     ]);
+    const homeService = await bookingsRepository.findHomeServiceConfig(salon.id);
     return {
         ...salon,
         ...bookingPolicy,
+        home_service_enabled: homeService.enabled,
         // null for every salon today (the brand-kit editor was removed), in
         // which case the booking page uses its own neutral palette.
         brand_kit: brandKit,
@@ -58,6 +68,7 @@ async function attachPublicExtras(salon: any) {
         booking_subheadline: headline.booking_subheadline,
         // This salon's own Meta Pixel, or null when it has none switched on.
         meta_pixel: metaPixel,
+        google_analytics: googleAnalytics,
         gallery,
         amenities: features.amenities,
         highlights: features.highlights,
@@ -198,6 +209,7 @@ type ServiceStaffLine = { serviceId: string; durationMinutes: number; staffId?: 
 type ChangeableAppointment = {
     id: string; salon_id: string; status: string; staff_id?: string | null; scheduled_at: string | Date;
     duration_minutes?: number | null; services?: any; package_items?: any; source?: string | null;
+    is_home_service?: boolean; home_service_travel_minutes?: number | null;
 };
 
 // The stylists who must be free at the new time. Throws when the appointment can't safely be moved by changing its
@@ -211,7 +223,9 @@ export function staffToMove(appointment: ChangeableAppointment): string[] {
     if (lines.some((l) => l?.time || l?.start_time)) throw refuse();
     // Several services start together only in an online booking; on the salon's calendar they may follow one another.
     if (lines.length > 1 && appointment.source !== "online_booking") throw refuse();
-    const staff = Array.from(new Set([appointment.staff_id, ...lines.map((l) => l?.staff_id)].filter(Boolean).map(String)));
+    const staff = Array.from(new Set(
+        [appointment.staff_id, ...lines.flatMap((l) => [l?.staff_id, ...(l?.co_staff_ids ?? [])])].filter(Boolean).map(String),
+    ));
     if (staff.length === 0) throw refuse();
     return staff;
 }
@@ -230,6 +244,14 @@ export function assertWithinNotice(appointment: ChangeableAppointment, noticeHou
 }
 
 const durationOf = (appointment: ChangeableAppointment) => Math.max(15, Number(appointment.duration_minutes) || 30);
+
+/** The home visit rules for moving an appointment; null for a salon one, or one billed on the spot. */
+async function homeVisitOf(appointment: ChangeableAppointment): Promise<HomeVisit | null> {
+    const travel = Number(appointment.home_service_travel_minutes) || 0;
+    if (!appointment.is_home_service || !travel) return null;
+    const config = await bookingsRepository.findHomeServiceConfig(appointment.salon_id);
+    return homeVisit(appointment.salon_id, config, travel, durationOf(appointment));
+}
 
 // Shared by computeAvailableSlots (what the UI is offered) and createBooking's
 // server-side re-check (what a submitted time is validated against) — both
@@ -355,7 +377,12 @@ async function loadDayAvailabilityContext(salonId: string, dateStr: string, staf
         if (excludeAppointmentId && appt.id === excludeAppointmentId) continue;
         const start = Number(appt.start_minute);
         if (!Number.isFinite(start)) continue;
-        addBusy(appt.staff_id, start, start + (Number(appt.duration_minutes) || 30));
+        // A Home Service also keeps them busy for the trip there and the same time back.
+        const travel = Number(appt.travel_minutes) || 0;
+        const end = start + (Number(appt.duration_minutes) || 30) + travel;
+        // The main staff member, plus anyone sharing one of its services.
+        new Set<string>([appt.staff_id, ...(appt.co_staff_ids ?? [])])
+            .forEach((id) => addBusy(id, start - travel, end));
     }
     for (const b of blockedTimes) {
         addBusy(b.staff_id, toMinutes(String(b.start_time).slice(0, 5)), toMinutes(String(b.end_time).slice(0, 5)));
@@ -368,7 +395,10 @@ async function loadDayAvailabilityContext(salonId: string, dateStr: string, staf
         return !(busyByStaff.get(id) ?? []).some((r) => start < r.end && end > r.start);
     };
 
-    return { window, windowByStaff, stepMin, isStaffFreeAt };
+    const isStaffClear = (id: string, start: number, end: number): boolean =>
+        !(busyByStaff.get(id) ?? []).some((r) => start < r.end && end > r.start);
+
+    return { window, windowByStaff, stepMin, isStaffFreeAt, isStaffClear };
 }
 
 async function computeAvailableSlots(params: {
@@ -380,8 +410,9 @@ async function computeAvailableSlots(params: {
     // services count towards "is anyone free" (BUG-OB-014).
     serviceIds?: string[] | null;
     excludeAppointmentId?: string;
+    home?: HomeVisit | null;
 }): Promise<string[]> {
-    const { salonId, dateStr, staffId, durationMinutes } = params;
+    const { salonId, dateStr, staffId, durationMinutes, home } = params;
 
     const staffList = staffId
         ? [{ id: staffId }]
@@ -389,7 +420,7 @@ async function computeAvailableSlots(params: {
     if (staffList.length === 0) return [];
     const staffIds = staffList.map((s) => s.id);
 
-    const { window, windowByStaff, stepMin, isStaffFreeAt } =
+    const { window, windowByStaff, stepMin, isStaffFreeAt, isStaffClear } =
         await loadDayAvailabilityContext(salonId, dateStr, staffIds, params.excludeAppointmentId);
     // Outside the salon's booking window (past, same-day off, or beyond the
     // maximum advance) — offer nothing rather than a list nobody can submit.
@@ -404,7 +435,9 @@ async function computeAvailableSlots(params: {
     for (let start = overallOpen; start + durationMinutes <= overallClose; start += stepMin) {
         if (start < earliestMinute) continue;
         const end = start + durationMinutes;
-        const anyStaffFree = staffIds.some((id) => isStaffFreeAt(id, start, end));
+        if (home && !isAtOrAfter({ dateStr, minutes: start }, home.earliest)) continue;
+        const trip = home ? travelWindow(start, home.visitMinutes, home.travelMinutes) : null;
+        const anyStaffFree = staffIds.some((id) => isStaffFreeAt(id, start, end) && (!trip || isStaffClear(id, trip.start, trip.end)));
         if (anyStaffFree) slots.push(fmt12h(start));
     }
     return slots;
@@ -424,8 +457,9 @@ async function computeAvailableSlotsMultiStaff(params: {
     salonId: string;
     dateStr: string;
     lines: ServiceStaffLine[];
+    home?: HomeVisit | null;
 }): Promise<string[]> {
-    const { salonId, dateStr, lines } = params;
+    const { salonId, dateStr, lines, home } = params;
     if (lines.length === 0) return [];
 
     // Eligible staff per "any" line — who can perform that specific service —
@@ -443,8 +477,14 @@ async function computeAvailableSlotsMultiStaff(params: {
     const allStaffIds = Array.from(new Set(([] as string[]).concat(...eligibleByLine, lines.map((l) => l.staffId).filter(Boolean) as string[])));
     if (allStaffIds.length === 0) return [];
 
-    const { window, windowByStaff, stepMin, isStaffFreeAt } =
+    const { window, windowByStaff, stepMin, isStaffFreeAt, isStaffClear } =
         await loadDayAvailabilityContext(salonId, dateStr, allStaffIds);
+    const isFree = (id: string, start: number, end: number): boolean => {
+        if (!isStaffFreeAt(id, start, end)) return false;
+        if (!home) return true;
+        const trip = travelWindow(start, home.visitMinutes, home.travelMinutes);
+        return isStaffClear(id, trip.start, trip.end);
+    };
     if (!window.bookable) return [];
     if (windowByStaff.size === 0) return [];
     const earliestMinute = window.earliestMinute;
@@ -466,13 +506,13 @@ async function computeAvailableSlotsMultiStaff(params: {
 
         for (const { l } of fixed) {
             const end = start + l.durationMinutes;
-            if (!isStaffFreeAt(l.staffId!, start, end)) return false;
+            if (!isFree(l.staffId!, start, end)) return false;
             if (claimed.has(l.staffId!)) return false; // two lines pinned to the same person, same slot
             claimed.add(l.staffId!);
         }
         for (const { l, i } of flexible) {
             const end = start + l.durationMinutes;
-            const candidate = eligibleByLine[i].find((id) => !claimed.has(id) && isStaffFreeAt(id, start, end));
+            const candidate = eligibleByLine[i].find((id) => !claimed.has(id) && isFree(id, start, end));
             if (!candidate) return false;
             claimed.add(candidate);
         }
@@ -482,9 +522,28 @@ async function computeAvailableSlotsMultiStaff(params: {
     const slots: string[] = [];
     for (let start = overallOpen; start + maxLineDuration <= overallClose; start += stepMin) {
         if (start < earliestMinute) continue;
+        if (home && !isAtOrAfter({ dateStr, minutes: start }, home.earliest)) continue;
         if (canSatisfyAllAt(start)) slots.push(fmt12h(start));
     }
     return slots;
+}
+
+// ── Home Service ──────────────────────────────────────────────────────────────
+
+/** What a Home Service adds to the usual checks. */
+interface HomeVisit {
+    travelMinutes: number;
+    /** The whole visit's length, as it is saved and later blocked. */
+    visitMinutes: number;
+    /** Salon-local: nothing before this may be booked. */
+    earliest: { dateStr: string; minutes: number };
+}
+
+async function homeVisit(salonId: string, config: HomeServiceConfig, travelMinutes: number, visitMinutes: number): Promise<HomeVisit> {
+    const lead = homeLeadMinutes(config, travelMinutes);
+    // Rounded up to the next whole minute, so a slot is never offered after its leave-by time.
+    const earliestInstant = new Date(Math.ceil((Date.now() + lead * 60000) / 60000) * 60000);
+    return { travelMinutes, visitMinutes, earliest: salonLocalParts(earliestInstant, await getSalonTimezone(salonId)) };
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -514,11 +573,17 @@ const publicBaseUrl = () =>
 const MANAGE_TOKEN_SECRET =
     process.env.BOOKING_MANAGE_SECRET || process.env.JWT_ACCESS_SECRET || "dev-booking-manage-secret";
 
-function generateManageToken(appointmentId: string): string {
+export function generateManageToken(appointmentId: string): string {
     return crypto.createHmac("sha256", MANAGE_TOKEN_SECRET).update(appointmentId).digest("hex");
 }
 
-function assertManageToken(appointmentId: string, token: string | undefined | null) {
+/** The signed token the Tabby return page uses to read one held booking: tied to the hold, not usable on an appointment. */
+export const holdToken = (holdId: string): string => generateManageToken(`hold:${holdId}`);
+export function assertHoldToken(holdId: string, token: string | undefined | null): void {
+    assertManageToken(`hold:${holdId}`, token);
+}
+
+export function assertManageToken(appointmentId: string, token: string | undefined | null) {
     const expected = generateManageToken(appointmentId);
     const provided = Buffer.from(String(token || ""));
     const expectedBuf = Buffer.from(expected);
@@ -593,10 +658,13 @@ export const bookingsService = {
         // Durations aren't trusted from the client: looked up fresh here, the
         // same way createBooking looks them up before ever using a duration.
         serviceStaff?: { service_id: string; staff_id?: string }[] | null;
+        homeService?: boolean;
     }) {
         const salon = await bookingsRepository.findSalonById(params.salon_id);
         if (!salon) throw new AppError(404, "Salon not found", "NOT_FOUND");
         await assertSalonBookable(params.salon_id);
+        // A Home Service is only ever listed through the per-service form below, which knows the services.
+        if (params.homeService && !params.serviceStaff?.length) return { slots: [] };
 
         if (params.serviceStaff && params.serviceStaff.length > 0) {
             const services = await Promise.all(
@@ -610,10 +678,22 @@ export const bookingsService = {
                 durationMinutes: Math.max(15, Number(services[i]!.duration) || 30),
                 staffId: row.staff_id || null,
             }));
+            let home: HomeVisit | null = null;
+            if (params.homeService) {
+                const config = await bookingsRepository.findHomeServiceConfig(params.salon_id);
+                if (!config.enabled || !services.every((s) => isHomeBookable(s!))) return { slots: [] };
+                // The first service's travel time, as in the Calendar.
+                home = await homeVisit(
+                    params.salon_id, config,
+                    Number(services[0]!.home_service_travel_minutes) || DEFAULT_TRAVEL_MINUTES,
+                    services.reduce((sum, s) => sum + (Number(s!.duration) || 30), 0),
+                );
+            }
             const slots = await computeAvailableSlotsMultiStaff({
                 salonId: params.salon_id,
                 dateStr: params.date,
                 lines,
+                home,
             });
             return { slots };
         }
@@ -629,10 +709,48 @@ export const bookingsService = {
     },
 
     /**
+     * What this booking will cost, worked out on the server only: the services' real prices (the Home Service
+     * price when it is one) through the same bill calculator the appointment bill uses, so the amount charged
+     * on Tabby is exactly the bill total, GST included. Nothing the browser sends is trusted for money.
+     */
+    async quoteBooking(body: { salon_id: string; service_ids: string[]; home_service?: boolean }) {
+        const salon = await bookingsRepository.findSalonById(body.salon_id);
+        if (!salon) throw new AppError(404, "This salon is not accepting online bookings", "NOT_FOUND");
+        await assertSalonBookable(body.salon_id);
+        const found = await Promise.all(body.service_ids.map((id) => bookingsRepository.findServiceById(id, body.salon_id)));
+        if (found.length === 0 || found.some((s) => !s)) throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
+        const homeConfig = body.home_service ? await bookingsRepository.findHomeServiceConfig(body.salon_id) : null;
+        if (homeConfig && (!homeConfig.enabled || !found.every((s) => isHomeBookable(s!)))) {
+            throw new AppError(409, "Home service isn't available for the selected services.", "HOME_SERVICE_UNAVAILABLE");
+        }
+        const priced = found.map((s) => ({ ...s!, price: homeConfig ? s!.home_service_price : s!.price }));
+        const totals = computeAppointmentTotals(
+            { services: priced.map((s) => ({ price: Number(s.price) || 0, quantity: 1 })), include_gst: true },
+            await getActiveTaxes(body.salon_id),
+            await getBillRoundingUnit(body.salon_id),
+        );
+        return {
+            amount: Math.round(Number(totals.grandTotal) * 100) / 100,
+            subtotal: Math.round(priced.reduce((sum, s) => sum + (Number(s.price) || 0), 0) * 100) / 100,
+            currency: String((salon as any).currency || "AED"),
+            salon: salon as any,
+            items: priced.map((s) => ({ title: String(s.name), unit_price: Number(s.price) || 0 })),
+        };
+    },
+
+    /**
      * `options` is for callers inside the app only; it is never read from the public request. `clientDialCode` ("+91")
      * is saved on a client created here, when the caller knows it for certain, as from a WhatsApp sender number.
      */
-    async createBooking(body: PublicBookingRequest, options: { clientDialCode?: string } = {}) {
+    async createBooking(body: PublicBookingRequest, options: {
+        clientDialCode?: string;
+        /** Hold the slot for a client paying on Tabby instead of creating the appointment; returns the hold. */
+        holdMode?: { amount: number; holdMinutes: number };
+        /** Create the appointment for a hold that has been paid: its own hold must not block it. */
+        fromHoldId?: string;
+        /** Money already collected (Tabby), shown in the confirmation message instead of "nothing paid". */
+        paidAmount?: number;
+    } = {}): Promise<any> {
         // findSalonById already excludes inactive/unpublished salons — reject
         // up front instead of letting an unpublished salon still take bookings
         // via a direct link (the marketplace Unpublish toggle must actually work).
@@ -670,12 +788,18 @@ export const bookingsService = {
             );
         }
 
-        const services = await Promise.all(
+        const found = await Promise.all(
             body.service_ids.map((id) => bookingsRepository.findServiceById(id, body.salon_id))
         );
-        if (services.some((s) => !s)) {
+        if (found.some((s) => !s)) {
             throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
         }
+        const homeConfig = body.home_service ? await bookingsRepository.findHomeServiceConfig(body.salon_id) : null;
+        if (homeConfig && (!homeConfig.enabled || !found.every((s) => isHomeBookable(s!)))) {
+            throw new AppError(409, "Home service isn't available for the selected services.", "HOME_SERVICE_UNAVAILABLE");
+        }
+        // From here a Home Service is priced at its home price: saved, totalled and quoted.
+        const services = homeConfig ? found.map((s) => ({ ...s!, price: s!.home_service_price })) : found;
         const serviceById = new Map(body.service_ids.map((id, i) => [id, services[i]!]));
 
         const durationMinutes = services.reduce((sum, s) => sum + (Number(s!.duration) || 30), 0);
@@ -684,6 +808,15 @@ export const bookingsService = {
         // staff schedules are stored as local TIME values, so the requested
         // instant has to be expressed in the same frame to be comparable.
         const { dateStr, minutes: startMin } = requested;
+
+        const home = homeConfig
+            ? await homeVisit(body.salon_id, homeConfig, Number(services[0]!.home_service_travel_minutes) || DEFAULT_TRAVEL_MINUTES, durationMinutes)
+            : null;
+        const homeAddress = home ? String(body.home_service_address ?? "").trim() : "";
+        if (home && !homeAddress) throw new AppError(400, "Please enter your full address for a home service", "VALIDATION_ERROR");
+        if (home && !isAtOrAfter(requested, home.earliest)) {
+            throw new AppError(409, "That time is too soon for a home service. Please choose a later time.", "TOO_SOON");
+        }
 
         // Per-service staff assignment: each service_id may carry its own
         // staff_id (or none, for "any available" on that line only). Falls
@@ -794,6 +927,7 @@ export const bookingsService = {
                 scheduledAt: body.scheduled_at,
                 durationMinutes,
                 notes: body.notes || null,
+                homeService: home ? { address: homeAddress, travelMinutes: home.travelMinutes } : null,
                 services: services.map((s, i) => ({
                     service_id: body.service_ids[i],
                     name: s!.name,
@@ -823,15 +957,23 @@ export const bookingsService = {
                     if (overlapsBreak(win.breaks, startMin, lineEnd)) {
                         return { message: "This stylist is on a break at the selected time.", code: "STAFF_ON_BREAK" };
                     }
+                    // A Home Service also needs the trip each way clear.
+                    const need = home ? travelWindow(startMin, home.visitMinutes, home.travelMinutes) : { start: startMin, end: lineEnd };
                     const blocked = await blockedTimesRepository.hasOverlap({
-                        staffId, date: dateStr, startTime: fmtHHMM(startMin), endTime: fmtHHMM(lineEnd),
+                        staffId, date: dateStr, startTime: fmtHHMM(need.start), endTime: fmtHHMM(need.end),
                     });
                     if (blocked) return { message: "This time is no longer available for the selected stylist.", code: "BLOCKED_TIME" };
                     const taken = await bookingsRepository.hasAppointmentOverlap(
-                        { salonId: body.salon_id, staffId, dateStr, startMinute: startMin, endMinute: lineEnd },
+                        { salonId: body.salon_id, staffId, dateStr, startMinute: need.start, endMinute: need.end },
                         dbClient
                     );
                     if (taken) return { message: "This time has just been booked. Please pick another slot.", code: "SLOT_TAKEN" };
+                    // Someone else may be paying for this slot right now (their own hold never blocks them).
+                    const held = await bookingHoldsRepository.hasOverlap(
+                        { salonId: body.salon_id, staffId, dateStr, startMinute: need.start, endMinute: need.end, excludeId: options.fromHoldId ?? null },
+                        dbClient
+                    );
+                    if (held) return { message: "This time has just been booked. Please pick another slot.", code: "SLOT_TAKEN" };
                     return null;
                 };
 
@@ -864,6 +1006,20 @@ export const bookingsService = {
                 }
 
                 // Saved before the lock is released: the next booking for this day must see this one.
+                // A client paying on Tabby gets a hold on the same slots instead of an appointment.
+                if (options.holdMode) {
+                    const hold = await bookingHoldsRepository.create(dbClient, {
+                        salonId: body.salon_id,
+                        request: body,
+                        scheduledAt: body.scheduled_at,
+                        lines: lines.map((l, i) => ({ staff_id: assignedByLine[i] as string, duration_minutes: l.durationMinutes })),
+                        travelMinutes: home?.travelMinutes ?? 0,
+                        amount: options.holdMode.amount,
+                        currency: (salon as any).currency || "AED",
+                        holdMinutes: options.holdMode.holdMinutes,
+                    });
+                    return { saved: { hold } as any, lastReason: null as { message: string; code: string } | null };
+                }
                 return { saved: await saveBooking(assignedByLine as string[], dbClient), lastReason: null as { message: string; code: string } | null };
             }
         );
@@ -876,7 +1032,15 @@ export const bookingsService = {
             throw new AppError(409, reason.message, reason.code);
         }
 
-        const { appointment, isAnyStaff } = assignment.saved;
+        if (options.holdMode) return (assignment.saved as any).hold;
+
+        const { appointment, isAnyStaff } = assignment.saved as Awaited<ReturnType<typeof saveBooking>>;
+
+        // After the booking is committed; a failure here must never fail it.
+        if (home && appointment.client_id) {
+            await clientsRepository.addHomeAddressIfNew(appointment.client_id, homeAddress).catch((err: any) =>
+                logger.warn("Saving home service address to the client profile failed", { clientId: appointment.client_id, message: err?.message }));
+        }
 
         // Live calendar update — the dashboard calendar refreshes on this same
         // socket event used for staff-created appointments (appointments.service.ts).
@@ -931,7 +1095,7 @@ export const bookingsService = {
                 // front and the whole amount is still due at the salon. Written
                 // out rather than assumed, so it stays correct if a deposit
                 // step is ever added here.
-                const paidAmount = 0;
+                const paidAmount = Number(options.paidAmount) || 0;
                 const address = (salon as any).address ?? "";
                 const cancellationHours = Number(policy.cancellation_notice_hours) || 0;
                 // A failed lookup must not stop the confirmation; it falls back to the SalonOx link.
@@ -985,7 +1149,13 @@ export const bookingsService = {
                         "1": full.client_name                 ?? "Valued Customer",
                         "2": (full as any).salon_name         ?? "our salon",
                         "3": formatDate(full.scheduled_at, salonTz, salonLocale),
-                        "4": formatTime(full.scheduled_at, salonTz, salonLocale),
+                        // A Home Service adds when staff leave, inside the same template slot.
+                        "4": home
+                            ? nt("notify.homeServiceClientTime", {
+                                time: formatTime(full.scheduled_at, salonTz, salonLocale),
+                                leaveBy: formatTime(new Date(new Date(full.scheduled_at).getTime() - home.travelMinutes * 60000).toISOString(), salonTz, salonLocale),
+                            })
+                            : formatTime(full.scheduled_at, salonTz, salonLocale),
                         "5": full.services?.[0]?.name ?? full.title ?? "your service",
                         "6": staffNameForMessages,
                     },
@@ -1053,6 +1223,17 @@ export const bookingsService = {
         const appointment = await appointmentsRepository.findById(appointmentId);
         if (!appointment) throw new AppError(404, "Booking not found", "NOT_FOUND");
 
+        // A booking paid online with Tabby already has a settled bill, and the app deliberately won't cancel a
+        // paid bill on its own (the salon refunds it from the refund screen). Say so plainly instead of failing.
+        const prepaid = await tabbyRepository.findCapturedOnlineForBill(appointment.salon_id, appointment.id).catch(() => null);
+        if (prepaid) {
+            throw new AppError(
+                409,
+                "This booking was paid online with Tabby. Please contact the salon to cancel it and refund your payment.",
+                "PREPAID_CONTACT_SALON"
+            );
+        }
+
         return this.cancelWithNotice(appointment, reason, "public-client");
     },
 
@@ -1072,9 +1253,10 @@ export const bookingsService = {
 
     /** Free start times ("2:30 PM") for moving an appointment to `dateStr`, keeping its stylist(s). */
     async getRescheduleSlots(appointment: ChangeableAppointment, dateStr: string): Promise<string[]> {
+        const home = await homeVisitOf(appointment);
         const lists = await Promise.all(
             staffToMove(appointment).map((staffId) =>
-                computeAvailableSlots({ salonId: appointment.salon_id, dateStr, staffId, durationMinutes: durationOf(appointment), excludeAppointmentId: appointment.id })
+                computeAvailableSlots({ salonId: appointment.salon_id, dateStr, staffId, durationMinutes: durationOf(appointment), excludeAppointmentId: appointment.id, home })
             )
         );
         return lists.reduce((common, list) => common.filter((slot) => list.includes(slot)));
@@ -1097,6 +1279,11 @@ export const bookingsService = {
         if (!window.bookable) throw new AppError(409, "The salon isn't taking bookings for that date. Please choose another date.", "DATE_NOT_BOOKABLE");
         if (start < window.earliestMinute) throw new AppError(409, "That time is too soon or has already passed. Please choose a later time.", "TOO_SOON");
         const end = start + durationOf(appointment);
+        const home = await homeVisitOf(appointment);
+        if (home && !isAtOrAfter({ dateStr, minutes: start }, home.earliest)) {
+            throw new AppError(409, "That time is too soon for a home service. Please choose a later time.", "TOO_SOON");
+        }
+        const need = home ? travelWindow(start, home.visitMinutes, home.travelMinutes) : { start, end };
 
         // The same per-day lock new bookings take, held until the move is saved.
         return bookingsRepository.withBookingLock(appointment.salon_id, dateStr, async (dbClient) => {
@@ -1105,11 +1292,11 @@ export const bookingsService = {
                 const win = windowByStaff.get(staffId);
                 if (!win || start < win.open || end > win.close) throw new AppError(409, "This stylist isn't working at the selected time.", "OUTSIDE_WORKING_HOURS");
                 if (overlapsBreak(win.breaks, start, end)) throw new AppError(409, "This stylist is on a break at the selected time.", "STAFF_ON_BREAK");
-                if (await blockedTimesRepository.hasOverlap({ staffId, date: dateStr, startTime: fmtHHMM(start), endTime: fmtHHMM(end) })) {
+                if (await blockedTimesRepository.hasOverlap({ staffId, date: dateStr, startTime: fmtHHMM(need.start), endTime: fmtHHMM(need.end) })) {
                     throw new AppError(409, "This time is no longer available for the selected stylist.", "BLOCKED_TIME");
                 }
                 const taken = await bookingsRepository.hasAppointmentOverlap(
-                    { salonId: appointment.salon_id, staffId, dateStr, startMinute: start, endMinute: end, excludeId: appointment.id },
+                    { salonId: appointment.salon_id, staffId, dateStr, startMinute: need.start, endMinute: need.end, excludeId: appointment.id },
                     dbClient
                 );
                 if (taken) throw new AppError(409, "This time has just been booked. Please pick another slot.", "SLOT_TAKEN");

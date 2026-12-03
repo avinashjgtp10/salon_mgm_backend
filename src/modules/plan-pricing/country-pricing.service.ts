@@ -7,6 +7,7 @@ import { CYCLES, TIERS, enabledChargeCurrenciesNow, exponentOf, round2, type Bas
 import { resolveRazorpayPlan } from "../subscription-pricing/razorpay-plans";
 import { getActiveRazorpayAccount } from "../subscription-pricing/razorpay-account";
 import { billingSchemaReady } from "../subscription-pricing/billing-schema";
+import { whyNotChargeable } from "../subscription-durations/duration-country-price";
 
 // Super Admin's country-wise subscription prices: for one country, an independent Basic / Advance / Growth price per billing cycle, in that
 // country's currency, plus the Razorpay plan each one is mapped to. Saving stores the prices first, then creates (or reuses) the Razorpay
@@ -143,6 +144,84 @@ async function syncCells(country: string, currency: string, wanted: { tier: Tier
     }
     return results;
 }
+
+/** The India terms (3 / 6 / 12 months or custom) a country price can be set on. */
+async function loadTerms(planId?: string) {
+    try {
+        const { rows } = await pool.query(
+            `SELECT id, tier, duration_label, duration_value, duration_unit, price, final_price, is_active
+             FROM subscription_plans WHERE duration_value IS NOT NULL AND is_archived = FALSE ${planId ? "AND id::text = $1" : ""}`,
+            planId ? [planId] : []
+        );
+        return rows;
+    } catch (err: any) {
+        if (err?.code === "42703") throw new AppError(503, "Subscription durations are not set up on this database yet (migration add_subscription_durations_to_existing_tables.sql).", "DURATIONS_NOT_MIGRATED");
+        throw err;
+    }
+}
+
+async function termView(country: string, currency: string) {
+    const [terms, note, saved] = await Promise.all([
+        loadTerms(),
+        whyNotChargeable(currency),
+        pool.query(`SELECT plan_id, price FROM country_plan_prices WHERE country_code = $1 AND is_active = TRUE`, [country]),
+    ]);
+    const byPlan = new Map(saved.rows.map((r) => [r.plan_id as string, Number(r.price)]));
+    return {
+        country, currency, decimals: exponentOf(currency) === 0 ? 0 : 2,
+        /** Why salons of this country can't be charged in their currency (they then pay the India price), or null. */
+        note,
+        options: terms.map((t) => ({
+            plan_id: t.id as string, tier: t.tier as Tier, label: t.duration_label as string,
+            duration_value: Number(t.duration_value), duration_unit: t.duration_unit as string,
+            india_price: Number(t.price), india_total: Number(t.final_price), is_active: Boolean(t.is_active),
+            price: byPlan.get(t.id as string) ?? null,
+        })),
+    };
+}
+
+// A country's own price for each 3 / 6 / 12 month (or custom) term, paid upfront. The price is the whole amount in the country's currency.
+export const countryDurationPricingService = {
+    /** Every country with at least one term price: country, currency and how many terms are priced. */
+    async list() {
+        if (!(await countryPricingReady())) return [];
+        await loadTerms();
+        const { rows } = await pool.query(
+            `SELECT c.country_code AS country, c.currency, COUNT(*)::int AS count
+             FROM country_plan_prices c JOIN subscription_plans p ON p.id = c.plan_id
+             WHERE c.is_active = TRUE AND p.duration_value IS NOT NULL AND p.is_archived = FALSE
+             GROUP BY c.country_code, c.currency ORDER BY c.country_code`
+        );
+        return rows as { country: string; currency: string; count: number }[];
+    },
+
+    async get(countryInput: unknown) {
+        const { country, currency } = await resolveCountry(countryInput);
+        return termView(country, currency);
+    },
+
+    /** Saves one term's price for one country; null switches it off, so that country pays the India price again. */
+    async set(countryInput: unknown, planId: string, priceInput: unknown) {
+        const { country, currency } = await resolveCountry(countryInput);
+        const [term] = await loadTerms(planId);
+        if (!term) throw new AppError(404, "That term no longer exists. Reload the page.", "NOT_FOUND");
+        if (priceInput === null) {
+            await pool.query(`UPDATE country_plan_prices SET is_active = FALSE, updated_at = NOW() WHERE plan_id = $1 AND country_code = $2`, [planId, country]);
+            return termView(country, currency);
+        }
+        const n = Number(priceInput);
+        const price = exponentOf(currency) === 0 ? Math.round(n) : round2(n);
+        if (!Number.isFinite(n) || price <= 0 || price > MAX_AMOUNT) throw new AppError(400, "Price must be a number greater than 0", "VALIDATION_ERROR");
+        await pool.query(
+            `INSERT INTO country_plan_prices (plan_id, country_code, currency, price, is_active)
+             VALUES ($1, $2, $3, $4, TRUE)
+             ON CONFLICT (plan_id, country_code)
+             DO UPDATE SET currency = EXCLUDED.currency, price = EXCLUDED.price, is_active = TRUE, updated_at = NOW()`,
+            [planId, country, currency, price]
+        );
+        return termView(country, currency);
+    },
+};
 
 export const countryPricingService = {
     /** Every country that has saved prices, with each price and how many are mapped to a Razorpay plan on the active account. */

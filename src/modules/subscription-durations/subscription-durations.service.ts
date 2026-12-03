@@ -17,6 +17,10 @@ import {
     addDuration, cleanOption, decidePurchase, remainingDays, toPaise, DURATION_TIERS,
     type CurrentTerm, type DurationTier, type DurationUnit, type PurchaseKind,
 } from "./duration-pricing";
+import { chargeableCountryPrices } from "./duration-country-price";
+import { countryPricingReady } from "../subscription-pricing/country-price-store";
+import { markCurrencyRefused } from "../subscription-pricing/pricing.service";
+import { billingSchemaReady } from "../subscription-pricing/billing-schema";
 
 // Dynamic subscription durations. The salon never sends an amount: it names an option, the server reads that option's price from
 // the database, snapshots it on a pending order, creates the Razorpay order for exactly that amount, and ONLY activates the term
@@ -25,6 +29,7 @@ import {
 // or the webhook racing the browser can never grant two terms. Existing subscriptions are never edited (see decidePurchase).
 
 type Db = Pick<PoolClient, "query">;
+type PublicOption = ReturnType<typeof optionView> & { local: { currency: string; price: number; monthly_equivalent: number } | null };
 
 async function inTransaction<T>(fn: (db: PoolClient) => Promise<T>): Promise<T> {
     const client = await pool.connect();
@@ -66,6 +71,10 @@ const ORDER_SELECT = `SELECT p.*, CASE p.payment_status WHEN 'paid' THEN 'comple
      FROM subscription_payments p LEFT JOIN subscription_plans pl ON pl.id = p.plan_id`;
 const TERM_ROWS = `duration_value IS NOT NULL AND is_archived = FALSE`;
 
+/** Days count as 1/30 of a month. */
+const perMonth = (amount: number, value: number, unit: string) =>
+    Math.round((amount / (unit === "days" ? value / 30 : unit === "years" ? value * 12 : value)) * 100) / 100;
+
 const optionView = (r: any) => ({
     id: r.id as string,
     tier: r.tier as DurationTier,
@@ -79,8 +88,8 @@ const optionView = (r: any) => ({
     is_active: Boolean(r.is_active),
     is_recommended: Boolean(r.is_recommended),
     sort_order: Number(r.sort_order),
-    /** What one month costs on this option (final price / months), so the best value can be seen. Days count as 1/30 of a month. */
-    monthly_equivalent: Math.round((Number(r.final_price) / (r.duration_unit === "days" ? Number(r.duration_value) / 30 : r.duration_unit === "years" ? Number(r.duration_value) * 12 : Number(r.duration_value))) * 100) / 100,
+    /** What one month costs on this option (final price / months), so the best value can be seen. */
+    monthly_equivalent: perMonth(Number(r.final_price), Number(r.duration_value), r.duration_unit),
 });
 
 const OPTION_ORDER = `ORDER BY CASE tier WHEN 'basic' THEN 1 WHEN 'advance' THEN 2 ELSE 3 END,
@@ -217,6 +226,11 @@ async function completeOrder(db: PoolClient, orderId: string, pay: { paymentId: 
     );
     const subscriptionId = ins.rows[0].id as string;
 
+    // A term bought at a country's own price: keep what was really charged, so it is never read as the India (INR) price.
+    if (o.currency && o.currency !== PLATFORM_BILLING_CURRENCY && (await billingSchemaReady())) {
+        await db.query(`UPDATE subscriptions SET pricing_currency = $2, charged_currency = $2, charged_amount = $3, display_amount = $3 WHERE id = $1`, [subscriptionId, o.currency, o.total]);
+    }
+
     // The purchase record itself becomes the paid payment, linked to the new subscription (transaction_id = Razorpay payment id, as everywhere else).
     await db.query(
         `UPDATE subscription_payments
@@ -271,6 +285,7 @@ const orderView = (o: any) => ({
     tier: o.tier as DurationTier,
     label: o.label as string,
     base_price: Number(o.base_price), gst_percent: Number(o.gst_percent), gst_amount: Number(o.gst_amount), total: Number(o.total),
+    currency: (o.currency ?? PLATFORM_BILLING_CURRENCY) as string,
     period_start: o.period_start ? dbDate(o.period_start)?.toISOString() ?? null : null,
     period_end: o.period_end ? dbDate(o.period_end)?.toISOString() ?? null : null,
     created_at: dbDate(o.created_at)?.toISOString() ?? null,
@@ -330,6 +345,9 @@ export const subscriptionDurationsService = {
         const termChanged = v.durationValue !== Number(c.duration_value) || v.durationUnit !== c.duration_unit || v.basePrice !== Number(c.price)
             || v.gstPercent !== Number(c.gst_percent) || v.label !== c.duration_label;
 
+        const lengthChanged = v.durationValue !== Number(c.duration_value) || v.durationUnit !== c.duration_unit;
+        const hasCountryPrices = await countryPricingReady();
+
         return inTransaction(async (db) => {
             try {
                 let rowId = id;
@@ -344,7 +362,15 @@ export const subscriptionDurationsService = {
                          v.label, v.durationValue, v.durationUnit, v.gstPercent, v.gstAmount, v.finalPrice, sortOrder]
                     );
                     rowId = ins.rows[0].id as string;
+                    // Country prices belong to the length they were set for: they follow the fresh row only while the length is the same.
+                    if (hasCountryPrices && !lengthChanged) {
+                        await db.query(
+                            `INSERT INTO country_plan_prices (plan_id, country_code, currency, price, is_active)
+                             SELECT $2, country_code, currency, price, is_active FROM country_plan_prices WHERE plan_id = $1`, [id, rowId]
+                        );
+                    }
                 } else {
+                    if (hasCountryPrices && lengthChanged) await db.query(`UPDATE country_plan_prices SET is_active = FALSE, updated_at = NOW() WHERE plan_id = $1`, [id]);
                     await db.query(
                         `UPDATE subscription_plans
                          SET slug = $2, description = $3, price = $4, billing_cycle = $5, is_active = $6, duration_label = $7, duration_value = $8, duration_unit = $9,
@@ -377,25 +403,33 @@ export const subscriptionDurationsService = {
 
     // ── Salon owner: what can be bought ───────────────────────────────────────────────────────────────────────────────────
     /** Active options grouped by plan. Empty (never an error) when nothing is configured or the migration has not run, so the page just hides the section. */
-    async listPublic() {
+    async listPublic(country?: unknown) {
         try { await requireTables(); } catch (err) {
-            if (err instanceof AppError && err.code === "DURATIONS_NOT_MIGRATED") return DURATION_TIERS.map((tier) => ({ tier, options: [] as ReturnType<typeof optionView>[] }));
+            if (err instanceof AppError && err.code === "DURATIONS_NOT_MIGRATED") return DURATION_TIERS.map((tier) => ({ tier, options: [] as PublicOption[] }));
             throw err;
         }
         const { rows } = await pool.query(`SELECT * FROM subscription_plans WHERE is_active = TRUE AND ${TERM_ROWS} ${OPTION_ORDER}`);
-        const all = rows.map(optionView);
+        const prices = await chargeableCountryPrices(country);
+        const all: PublicOption[] = rows.map((r) => {
+            const o = optionView(r);
+            const own = prices.get(o.id);
+            return { ...o, local: own ? { currency: own.currency, price: own.price, monthly_equivalent: perMonth(own.price, o.duration_value, o.duration_unit) } : null };
+        });
         return DURATION_TIERS.map((tier) => {
             const options = all.filter((o) => o.tier === tier);
-            // Best value = the cheapest per-month price, shown only when there is something to compare it with.
-            const cheapest = options.length > 1 ? options.reduce((a, b) => (b.monthly_equivalent < a.monthly_equivalent ? b : a)) : null;
+            // Best value = the cheapest per-month price, shown only when there is something to compare it with (never across currencies).
+            const monthly = (o: PublicOption) => o.local?.monthly_equivalent ?? o.monthly_equivalent;
+            const comparable = options.length > 1 && new Set(options.map((o) => o.local?.currency ?? PLATFORM_BILLING_CURRENCY)).size === 1;
+            const cheapest = comparable ? options.reduce((a, b) => (monthly(b) < monthly(a) ? b : a)) : null;
             return { tier, options: options.map((o) => ({ ...o, best_value: cheapest?.id === o.id })) };
         });
     },
 
     // ── Salon owner: buy ──────────────────────────────────────────────────────────────────────────────────────────────────
     // `plan` is optional; when the client names the plan too, it must be the plan this duration option belongs to.
-    // No price is ever read from the request.
-    async createOrder(salonId: string, userId: string, optionId: unknown, plan?: unknown) {
+    // `pricing.country` is the country whose prices the screen showed, and `pricing.currency` the currency it showed; without them the
+    // order is in INR. No amount is ever read from the request.
+    async createOrder(salonId: string, userId: string, optionId: unknown, plan?: unknown, pricing: { country?: unknown; currency?: unknown } = {}) {
         await requireTables();
         if (typeof optionId !== "string" || !optionId) throw new AppError(400, "option_id is required", "VALIDATION_ERROR");
         const { rows: opt } = await pool.query(`SELECT * FROM subscription_plans WHERE id = $1 AND is_active = TRUE AND ${TERM_ROWS}`, [optionId]);
@@ -409,6 +443,15 @@ export const subscriptionDurationsService = {
         if ("refused" in decision) throw new AppError(409, decision.refused, "PLAN_DOWNGRADE_NOT_ALLOWED");
         const end = addDuration(decision.start, Number(o.duration_value), o.duration_unit);
 
+        // A country's own price is the whole amount (no Indian GST); otherwise the India price plus GST, in INR.
+        const own = (await chargeableCountryPrices(pricing.country)).get(o.id as string);
+        const charge = own
+            ? { currency: own.currency, base: own.price, gstPercent: 0, gstAmount: 0, total: own.price }
+            : { currency: PLATFORM_BILLING_CURRENCY, base: Number(o.price), gstPercent: Number(o.gst_percent), gstAmount: Number(o.gst_amount), total: Number(o.final_price) };
+        if (typeof pricing.currency === "string" && pricing.currency !== charge.currency) {
+            throw new AppError(409, "The price for your country has changed. Reload the page to see the current price.", "PRICE_CHANGED");
+        }
+
         // An older unpaid attempt is replaced by this one.
         await pool.query(`UPDATE subscription_payments SET payment_status = 'cancelled', failure_reason = 'Replaced by a newer purchase attempt' WHERE salon_id = $1 AND payment_status = 'pending' AND duration_value IS NOT NULL`, [salonId]);
 
@@ -417,29 +460,34 @@ export const subscriptionDurationsService = {
             `INSERT INTO subscription_payments
                 (salon_id, user_id, plan_id, purchase_kind, duration_label, duration_value, duration_unit, base_price, gst_percent, gst_amount, amount, currency, payment_status)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending') RETURNING id`,
-            [salonId, userId, o.id, decision.kind, o.duration_label, o.duration_value, o.duration_unit, o.price, o.gst_percent, o.gst_amount, o.final_price, PLATFORM_BILLING_CURRENCY]
+            [salonId, userId, o.id, decision.kind, o.duration_label, o.duration_value, o.duration_unit, charge.base, charge.gstPercent, charge.gstAmount, charge.total, charge.currency]
         );
         const orderId = rows[0].id as string;
 
         try {
             const order = await ((await getRazorpay()).orders as any).create({
-                amount: toPaise(Number(o.final_price)), currency: PLATFORM_BILLING_CURRENCY, receipt: `dur_${orderId.slice(0, 30)}`, payment_capture: 1,
-                notes: { duration_order_id: orderId, salon_id: salonId, tier: o.tier, duration: o.label },
+                amount: toPaise(charge.total), currency: charge.currency, receipt: `dur_${orderId.slice(0, 30)}`, payment_capture: 1,
+                notes: { duration_order_id: orderId, salon_id: salonId, tier: o.tier, duration: o.duration_label },
             });
             await pool.query(`UPDATE subscription_payments SET razorpay_order_id = $2 WHERE id = $1`, [orderId, order.id]);
             return {
                 order_id: orderId,
                 kind: decision.kind as PurchaseKind,
                 summary: {
-                    tier: o.tier as DurationTier, label: o.duration_label as string, base_price: Number(o.price), gst_percent: Number(o.gst_percent),
-                    gst_amount: Number(o.gst_amount), total: Number(o.final_price),
+                    tier: o.tier as DurationTier, label: o.duration_label as string, base_price: charge.base, gst_percent: charge.gstPercent,
+                    gst_amount: charge.gstAmount, total: charge.total, currency: charge.currency,
                     starts_at: decision.start.toISOString(), ends_at: end.toISOString(),
                 },
-                payment: { key_id: (await getRazorpayCredentials()).keyId ?? "", order_id: order.id as string, amount: toPaise(Number(o.final_price)), currency: PLATFORM_BILLING_CURRENCY },
+                payment: { key_id: (await getRazorpayCredentials()).keyId ?? "", order_id: order.id as string, amount: toPaise(charge.total), currency: charge.currency },
             };
         } catch (err: any) {
             await pool.query(`UPDATE subscription_payments SET payment_status = 'failed', failure_reason = 'Could not create the payment order' WHERE id = $1 AND payment_status = 'pending'`, [orderId]);
             if (err instanceof AppError) throw err;
+            // Razorpay refused the foreign currency: stop offering it for a while, so a reload shows the INR price that can be paid.
+            if (charge.currency !== PLATFORM_BILLING_CURRENCY && /currency/i.test(String(err?.error?.description ?? ""))) {
+                markCurrencyRefused(charge.currency);
+                throw new AppError(424, `Payments in ${charge.currency} aren't available right now. Reload the page to see the price in INR.`, "CURRENCY_NOT_ENABLED");
+            }
             throw new AppError(424, `Razorpay could not start the payment: ${err?.error?.description ?? err?.message ?? "unknown error"}`, "RAZORPAY_ERROR");
         }
     },

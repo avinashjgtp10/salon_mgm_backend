@@ -6,6 +6,7 @@ import { commissionRulesRepository } from "../commissionRules/commissionRules.re
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { clientMembershipsRepository } from "../client-memberships/client-memberships.repository";
 import { SaleItem } from "../sales/sales.types";
+import { lineStaff, splitEvenly } from "./sharedService";
 import { reapplyRefundCommission } from "../refunds/refunds.commission";
 import { normalizeDiscountAppliesTo, type DiscountScope } from "../pricing/pricing.engine";
 
@@ -452,6 +453,7 @@ async function tryNewEngineRule(params: {
     fullyCovered: boolean;
     inserts: Promise<any>[];
     // Share of the bill received so far; scales a flat per-sale amount so a half-paid bill earns half of it.
+    // A shared service reduces it further, so the people sharing split that amount.
     paidRatio: number;
 }): Promise<boolean> {
     const { salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio } = params;
@@ -958,19 +960,24 @@ export const commissionCalculationService = {
                 category: CommissionCategory;
                 revenue: number;
                 originalRevenue: number;
+                // Portion of a flat per-sale amount this person gets: all of it, unless
+                // every line of theirs in this group is shared with others.
+                flatShare: number;
             }>();
 
             for (let idx = 0; idx < items.length; idx++) {
                 const item = items[idx];
-                const staffId = item.staff_id || fallbackStaffId;
-                if (!staffId) continue; // no staff assigned — skip
-
                 const category = lines[idx].category;
                 if (!category) continue; // unknown item type — skip
 
-                const key            = `${staffId}::${category}`;
-                const originalRevenue = lines[idx].original;
-                const revenue         = netRevenue[idx];
+                // Only a service can be shared; everything else stays with its one staff member.
+                const allStaff = lineStaff(item, fallbackStaffId);
+                const staffIds = category === "services" ? allStaff : allStaff.slice(0, 1);
+                if (!staffIds.length) continue; // no staff assigned — skip
+
+                const originalShares = splitEvenly(lines[idx].original, staffIds.length);
+                const revenueShares  = splitEvenly(netRevenue[idx], staffIds.length);
+                const revenue        = netRevenue[idx];
 
                 // A service with its own rate is settled here and deliberately
                 // kept OUT of the category grouping below — otherwise its revenue
@@ -989,20 +996,27 @@ export const commissionCalculationService = {
                         : override.kind === "percentage"
                             ? parseFloat((revenue * override.rate / 100).toFixed(2))
                             : parseFloat((override.rate * (item.quantity ?? 1) * ratio).toFixed(2));
-                    overrideEarnings.push({
-                        staff_id: staffId, revenue, rate: override.rate,
-                        kind: override.kind, commission,
-                    });
+                    // The service's own commission is for the whole line, so sharers split it.
+                    const commissionShares = splitEvenly(commission, staffIds.length);
+                    staffIds.forEach((staffId, i) => overrideEarnings.push({
+                        staff_id: staffId, revenue: revenueShares[i], rate: override.rate,
+                        kind: override.kind, commission: commissionShares[i],
+                    }));
                     continue;
                 }
 
-                if (groups.has(key)) {
-                    const g = groups.get(key)!;
-                    g.revenue += revenue;
-                    g.originalRevenue += originalRevenue;
-                } else {
-                    groups.set(key, { staff_id: staffId, category, revenue, originalRevenue });
-                }
+                staffIds.forEach((staffId, i) => {
+                    const key = `${staffId}::${category}`;
+                    const flatShare = 1 / staffIds.length;
+                    const g = groups.get(key);
+                    if (g) {
+                        g.revenue += revenueShares[i];
+                        g.originalRevenue += originalShares[i];
+                        g.flatShare = Math.max(g.flatShare, flatShare);
+                    } else {
+                        groups.set(key, { staff_id: staffId, category, revenue: revenueShares[i], originalRevenue: originalShares[i], flatShare });
+                    }
+                });
             }
 
             if (groups.size === 0 && overrideEarnings.length === 0) return;
@@ -1038,7 +1052,7 @@ export const commissionCalculationService = {
 
             // Step 2: For each group, look up commission rule and calculate
 
-            for (const { staff_id, category, revenue, originalRevenue } of groups.values()) {
+            for (const { staff_id, category, revenue, originalRevenue, flatShare } of groups.values()) {
                 try {
                     // This category had commissionable value on the sale, but
                     // membership-wallet or package coverage brought it to ₹0 —
@@ -1051,7 +1065,7 @@ export const commissionCalculationService = {
                     // fall through to the legacy path below. ──────────────────────────────────
                     if (category !== "gift_cards" && category !== "cancellation") {
                         const handled = await tryNewEngineRule({
-                            salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio: ratio,
+                            salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio: ratio * flatShare,
                         });
                         if (handled) continue;
                     }
@@ -1158,7 +1172,7 @@ export const commissionCalculationService = {
                                 slabCommission = parseFloat((Math.floor(revenue / target) * value).toFixed(2));
                             } else {
                                 // Flat amount — always apply (scaled by the share of the bill received)
-                                slabCommission = parseFloat((value * ratio).toFixed(2));
+                                slabCommission = parseFloat((value * ratio * flatShare).toFixed(2));
                             }
                             totalCommission += slabCommission;
                         }
@@ -1207,7 +1221,7 @@ export const commissionCalculationService = {
                         } else if (revenueTarget > 0) {
                             commissionAmount = parseFloat((Math.floor(revenue / revenueTarget) * rate).toFixed(2));
                         } else {
-                            commissionAmount = parseFloat((rate * ratio).toFixed(2));
+                            commissionAmount = parseFloat((rate * ratio * flatShare).toFixed(2));
                         }
 
                         if (commissionAmount <= 0) continue;

@@ -19,6 +19,8 @@
       "quick": "Bán nhanh"
     },
     "method": {
+      "online": "Thanh toán trực tuyến",
+      "split": "Chia thanh toán",
       "cash": "Tiền mặt",
       "card": "Thẻ",
       "upi": "UPI",
@@ -72,6 +74,7 @@
     "yourReferralCode": "Mã giới thiệu của bạn",
     "referralEarnings": "Thu nhập từ giới thiệu",
     "apptDetails": "Chi tiết lịch hẹn",
+    "staffLeaveBy": "Nhân viên khởi hành lúc",
     "staff": "Nhân viên",
     "staffName": "Nhân viên: {{name}}",
     "paymentMethod": "Phương thức thanh toán",
@@ -270,6 +273,10 @@
       "title": "Lịch hẹn đã hủy"
     },
     "appointmentLine": "{{client}} — {{date}} lúc {{time}}",
+    "homeServiceLeaveBy": "Dịch vụ tại nhà: khởi hành trước {{leaveBy}} (lịch hẹn {{time}}, {{date}})",
+    "homeServiceClientTime": "{{time}} (Dịch vụ tại nhà, nhân viên khởi hành lúc {{leaveBy}})",
+    "homeServiceRemovedTitle": "Đã gỡ khỏi dịch vụ tại nhà",
+    "homeServiceRemovedBody": "{{staff}} không còn được phân công: {{client}}, {{date}} lúc {{time}}. Không cần đi.",
     "paymentComplete": {
       "title": "Thanh toán hoàn tất"
     },

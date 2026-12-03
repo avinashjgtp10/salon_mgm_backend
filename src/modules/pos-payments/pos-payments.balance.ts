@@ -56,6 +56,9 @@ const MACHINE_METHOD_MODES: Record<string, PosPaymentMode | null> = {
   Card: 'CARD',
   UPI: 'QR',
   'Payment Machine': null,
+  // Tabby shows a QR the customer scans with the Tabby app. The create() check in
+  // pos-payments.service.ts ties this label to the 'tabby' provider and nothing else.
+  Tabby: 'QR',
 };
 const PAYLOAD_TOLERANCE = 0.01; // both sides come from the same frontend numbers
 

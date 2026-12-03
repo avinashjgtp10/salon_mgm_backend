@@ -293,8 +293,9 @@ export const servicesRepository = {
           salon_id, name, category_id, treatment_type, description,
           price_type, price, duration_minutes,
           online_booking, commission_enabled, resource_required, is_active,
-          commission_rate, commission_kind, reminder_after_days, gender_preference
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+          commission_rate, commission_kind, reminder_after_days, gender_preference,
+          home_service_enabled, home_service_price, home_service_travel_minutes
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
         RETURNING *, duration_minutes AS duration`,
         [
           salonId,
@@ -315,6 +316,9 @@ export const servicesRepository = {
           data.commission_kind ?? null,
           data.reminder_after_days ?? null,
           data.gender_preference ?? "unisex",
+          data.home_service_enabled ?? false,
+          data.home_service_price ?? null,
+          data.home_service_travel_minutes ?? null,
         ]
       );
       await client.query("COMMIT");
@@ -342,6 +346,8 @@ export const servicesRepository = {
       // Explicit null clears a configured reminder the same way.
       "reminder_after_days",
       "gender_preference",
+      // Explicit nulls clear the price and travel time when Home Service is turned off.
+      "home_service_enabled", "home_service_price", "home_service_travel_minutes",
     ]);
 
     const raw = patch as Record<string, unknown>;

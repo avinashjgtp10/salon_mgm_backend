@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { clientMembershipsService } from './client-memberships.service';
+import { bulkAssignMemberships } from './client-memberships.bulk';
 import { redemptionOtpService } from '../redemption-otp/redemption-otp.service';
 import { sendSuccess } from '../utils/response.util';
 import { AppError } from '../../middleware/error.middleware';
@@ -44,6 +45,14 @@ export const clientMembershipsController = {
       const salonId = getSalonId(req);
       const data = await clientMembershipsService.purchase(salonId, req.body);
       return sendSuccess(res, 201, data, 'Membership purchased');
+    } catch (e) { return next(e); }
+  },
+
+  async bulkAssign(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const salonId = getSalonId(req);
+      const data = await bulkAssignMemberships(salonId, req.body?.items);
+      return sendSuccess(res, 200, data, 'Memberships assigned');
     } catch (e) { return next(e); }
   },
 

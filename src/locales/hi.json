@@ -19,6 +19,8 @@
       "quick": "त्वरित बिक्री"
     },
     "method": {
+      "online": "ऑनलाइन भुगतान",
+      "split": "स्प्लिट",
       "cash": "नकद",
       "card": "कार्ड",
       "upi": "UPI",
@@ -72,6 +74,7 @@
     "yourReferralCode": "आपका रेफ़रल कोड",
     "referralEarnings": "रेफ़रल से कमाई",
     "apptDetails": "अपॉइंटमेंट विवरण",
+    "staffLeaveBy": "स्टाफ़ निकलने का समय",
     "staff": "स्टाफ़",
     "staffName": "स्टाफ़: {{name}}",
     "paymentMethod": "भुगतान का तरीका",
@@ -380,6 +383,10 @@
       "title": "अपॉइंटमेंट रद्द हुई"
     },
     "appointmentLine": "{{client}} — {{date}}, {{time}} बजे",
+    "homeServiceLeaveBy": "होम सर्विस: {{leaveBy}} तक निकलें (अपॉइंटमेंट {{time}}, {{date}})",
+    "homeServiceClientTime": "{{time}} (होम सर्विस, हमारा स्टाफ़ {{leaveBy}} बजे निकलेगा)",
+    "homeServiceRemovedTitle": "होम सर्विस से हटाया गया",
+    "homeServiceRemovedBody": "{{staff}} अब इस पर नियुक्त नहीं हैं: {{client}}, {{date}}, {{time}} बजे। जाने की ज़रूरत नहीं है।",
     "paymentComplete": {
       "title": "भुगतान पूरा हुआ"
     },

@@ -1,7 +1,11 @@
+import { AppError } from "../../middleware/error.middleware";
 import pool, { safeQuery } from "../../config/database";
+import logger from "../../config/logger";
+import { coStaffOf } from "../commission/sharedService";
 import { Sale, SaleItem, CreateSaleBody, UpdateSaleBody } from "./sales.types";
 import { getTaxModuleConfig } from "../settings/tax.util";
 import { reverseBillLoyalty } from "../payments/bill-loyalty-reversal";
+import { holdsStock, notifySaleStock, saleProductUnits, SaleStockResult, StockShortfall, syncSaleStock } from "../inventory/sale-stock";
 
 // Accepts either a plain calendar date ("2026-08-14", no time component —
 // treated as midnight UTC) or a full timestamp. Timestamps can arrive in two
@@ -28,6 +32,31 @@ function parseCreatedAt(input: string | undefined | null): Date {
         return new Date(iso);
     }
     return new Date(input + 'T00:00:00.000Z');
+}
+
+// Remembered only once seen, so running the migration takes effect without a restart.
+let coStaffColumnExists = false;
+
+// Extra staff on a service line are written separately, and only when there are
+// any, so a bill still saves on a database without add_sale_item_co_staff.sql.
+async function saveCoStaff(
+    client: import("pg").PoolClient,
+    saleItemId: string,
+    item: { item_type: string; staff_id?: string | null; co_staff_ids?: string[] | null },
+): Promise<void> {
+    const ids = item.item_type === "service" ? coStaffOf(item) : [];
+    if (!ids.length) return;
+    if (!coStaffColumnExists) {
+        const { rows } = await client.query(
+            `SELECT 1 FROM information_schema.columns WHERE table_name = 'sale_items' AND column_name = 'co_staff_ids'`,
+        );
+        coStaffColumnExists = rows.length > 0;
+        if (!coStaffColumnExists) {
+            logger.warn("sale_items.co_staff_ids is missing, extra staff not saved on the bill (run Migration/add_sale_item_co_staff.sql)", { saleItemId });
+            return;
+        }
+    }
+    await client.query(`UPDATE sale_items SET co_staff_ids = $2::uuid[] WHERE id = $1`, [saleItemId, ids]);
 }
 
 export const salesRepository = {
@@ -60,7 +89,9 @@ export const salesRepository = {
             `SELECT si.id, si.sale_id, si.item_type, si.item_id,
                     COALESCE(si.staff_id, s.staff_id) AS staff_id,
                     si.name, si.quantity, si.unit_price, si.discount_amount, si.total_price,
-                    si.tax_amount, si.taxable_amount, si.created_at
+                    si.tax_amount, si.taxable_amount, si.created_at,
+                    -- read through to_jsonb so it works before the column exists
+                    to_jsonb(si) -> 'co_staff_ids' AS co_staff_ids
              FROM sale_items si
              JOIN sales s ON si.sale_id = s.id
              WHERE si.sale_id = $1`,
@@ -229,10 +260,13 @@ export const salesRepository = {
     // this sale must go too, or they'd survive as orphans (still counted in
     // revenue/commission totals, still showing on the Package Sale Report
     // with no invoice behind them).
-    async deleteById(id: string): Promise<Sale | null> {
+    async deleteById(id: string, deletedBy: string | null = null): Promise<Sale | null> {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
+
+            // First, while the sale and its lines still exist: give back the product stock it took.
+            const stock = await syncSaleStock(client, id, { release: true, createdBy: deletedBy, reason: "Sale deleted" });
 
             const { rows: pkgRows } = await client.query(
                 `SELECT id FROM client_packages WHERE sale_id = $1`,
@@ -270,6 +304,7 @@ export const salesRepository = {
             await client.query(`DELETE FROM sale_items WHERE sale_id = $1`, [id]);
             const { rows } = await client.query(`DELETE FROM sales WHERE id = $1 RETURNING *`, [id]);
             await client.query('COMMIT');
+            notifySaleStock(stock);
             return rows[0] || null;
         } catch (e) {
             await client.query('ROLLBACK');
@@ -279,7 +314,7 @@ export const salesRepository = {
         }
     },
 
-    async create(data: CreateSaleBody, createdBy: string | null): Promise<Sale> {
+    async create(data: CreateSaleBody, createdBy: string | null, shortfall: StockShortfall = "reject"): Promise<Sale> {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
@@ -395,17 +430,22 @@ export const salesRepository = {
             for (const item of data.items) {
                 const discAmt       = item.discount_amount ? parseFloat(item.discount_amount) : 0;
                 const itemTotal     = item.quantity * parseFloat(item.unit_price) - discAmt;
-                await client.query(
+                const inserted = await client.query(
                     `INSERT INTO sale_items (
                         sale_id, item_type, item_id, staff_id, name, quantity, unit_price, discount_amount, total_price, tax_amount, taxable_amount
-                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
                     [sale.id, item.item_type, item.item_id || null, item.staff_id || null,
                      item.name, item.quantity, item.unit_price, item.discount_amount || '0', itemTotal.toString(),
                      item.tax_amount || '0', item.taxable_amount || '0']
                 );
+                await saveCoStaff(client, inserted.rows[0]?.id, item);
             }
 
+            // The stock is taken in the same transaction: without enough of it the sale isn't saved at all.
+            const stock = await syncSaleStock(client, sale.id, { createdBy, shortfall });
+
             await client.query('COMMIT');
+            notifySaleStock(stock);
             return sale;
         } catch (e) {
             await client.query('ROLLBACK');
@@ -415,12 +455,34 @@ export const salesRepository = {
         }
     },
 
-    async update(id: string, patch: UpdateSaleBody): Promise<Sale> {
+    async update(id: string, patch: UpdateSaleBody, updatedBy: string | null = null, shortfall: StockShortfall = "reject"): Promise<Sale> {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
+            // Taken first, so a checkout's stock step never reads this bill half-changed.
+            const { rows: lockedRows } = await client.query(`SELECT status FROM sales WHERE id = $1 FOR UPDATE`, [id]);
 
             const { items, ...salePatch } = patch;
+            // What the bill held before this save, to compare with once its lines are replaced.
+            const statusBefore = lockedRows[0]?.status;
+            const unitsBefore = items && items.length > 0 ? await saleProductUnits(client, id) : undefined;
+
+            // A bill edit applies only what changed: added products are taken, removed ones given back. Cancelling or
+            // refunding gives everything back; changing back to completed takes it again (only for sales with a stock record).
+            const syncStock = async (): Promise<SaleStockResult | null> => {
+                const status = (salePatch as any).status;
+                if (!(items && items.length > 0) && status === undefined) return null;
+                const isBillEdit = !!unitsBefore && holdsStock(statusBefore) && holdsStock(status ?? statusBefore);
+                return syncSaleStock(client, id, {
+                    ...(isBillEdit ? { unitsBefore } : { onlyIfTracked: true }), createdBy: updatedBy, shortfall,
+                    reason: status === "cancelled" ? "Sale cancelled" : status === "refunded" ? "Sale refunded" : "Bill changed",
+                });
+            };
+            const commit = async () => {
+                const stock = await syncStock();
+                await client.query('COMMIT');
+                if (stock) notifySaleStock(stock);
+            };
 
             // If items are provided: replace all items and recalculate totals
             if (items && items.length > 0) {
@@ -431,14 +493,15 @@ export const salesRepository = {
                     const discAmt   = item.discount_amount ? parseFloat(item.discount_amount) : 0;
                     const itemTotal = item.quantity * parseFloat(item.unit_price) - discAmt;
                     subtotal += itemTotal;
-                    await client.query(
+                    const inserted = await client.query(
                         `INSERT INTO sale_items (
                             sale_id, item_type, item_id, staff_id, name, quantity, unit_price, discount_amount, total_price, tax_amount, taxable_amount
-                        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+                        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
                         [id, item.item_type, item.item_id || null, item.staff_id || null,
                          item.name, item.quantity, item.unit_price, item.discount_amount || '0', itemTotal.toString(),
                          item.tax_amount || '0', item.taxable_amount || '0']
                     );
+                    await saveCoStaff(client, inserted.rows[0]?.id, item);
                 }
 
                 const discountAmt  = salePatch.discount_amount ? parseFloat(salePatch.discount_amount) : 0;
@@ -481,7 +544,7 @@ export const salesRepository = {
                     `UPDATE sales SET ${setParts.join(', ')} WHERE id = $${idx} RETURNING *`,
                     values
                 );
-                await client.query('COMMIT');
+                await commit();
                 return rows[0];
             }
 
@@ -516,7 +579,7 @@ export const salesRepository = {
                 `UPDATE sales SET ${setParts.join(', ')} WHERE id = $${values.length} RETURNING *`,
                 values
             );
-            await client.query('COMMIT');
+            await commit();
             return rows[0];
         } catch (e) {
             await client.query('ROLLBACK');
@@ -526,12 +589,27 @@ export const salesRepository = {
         }
     },
 
-    async checkout(id: string, params: { payment_method: string; payment_reference?: string; status?: "completed" }): Promise<Sale> {
-        const { rows } = await safeQuery(() => pool.query(
-            `UPDATE sales SET payment_method = $2, payment_reference = $3, status = $4, updated_at = NOW() WHERE id = $1 RETURNING *`,
-            [id, params.payment_method?.toLowerCase() ?? null, params.payment_reference || null, params.status || 'completed']
-        ));
-        return rows[0];
+    // Draft → completed, and its stock, in one transaction: without enough stock it stays a draft.
+    async checkout(id: string, params: { payment_method: string; payment_reference?: string; status?: "completed" }, checkedOutBy: string | null = null): Promise<Sale> {
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+            // Only a draft: of two checkouts at once, one finds it already completed.
+            const { rows } = await client.query(
+                `UPDATE sales SET payment_method = $2, payment_reference = $3, status = $4, updated_at = NOW() WHERE id = $1 AND status = 'draft' RETURNING *`,
+                [id, params.payment_method?.toLowerCase() ?? null, params.payment_reference || null, params.status || 'completed']
+            );
+            if (!rows[0]) throw new AppError(400, "Only draft sales can be checked out", "BAD_REQUEST");
+            const stock = await syncSaleStock(client, id, { createdBy: checkedOutBy });
+            await client.query('COMMIT');
+            notifySaleStock(stock);
+            return rows[0];
+        } catch (e) {
+            await client.query('ROLLBACK');
+            throw e;
+        } finally {
+            client.release();
+        }
     },
 
     // Moves revenue/commission credit to a new staff member for whichever
@@ -543,11 +621,15 @@ export const salesRepository = {
     // (not just the sale-level one), matching the "new staff owns the whole
     // sale" rule — a no-op if the appointment has no linked sale yet
     // (unpaid/booked appointments have nothing to reassign).
-    async reassignStaffForAppointment(appointmentId: string, newStaffId: string): Promise<void> {
+    // `keepLineStaff`: the same edit already rewrote the lines with each line's
+    // own staff, so only the sale itself moves; overwriting every line would
+    // hand other people's services to the new main staff member.
+    async reassignStaffForAppointment(appointmentId: string, newStaffId: string, keepLineStaff = false): Promise<void> {
         await safeQuery(() => pool.query(
             `UPDATE sales SET staff_id = $2, updated_at = NOW() WHERE appointment_id = $1`,
             [appointmentId, newStaffId]
         ));
+        if (keepLineStaff) return;
         await safeQuery(() => pool.query(
             `UPDATE sale_items si SET staff_id = $2
              FROM sales s

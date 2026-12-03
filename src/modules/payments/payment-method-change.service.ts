@@ -12,7 +12,7 @@ import { paymentMethodsService } from '../payment-methods/payment-methods.servic
 
 const BUILT_IN: Record<string, string> = { cash: 'Cash', card: 'Card', upi: 'UPI' };
 // Legs that are not a money method the customer chose — never renamed, never a target.
-const NOT_CHANGEABLE = new Set(['ewallet', 'e-wallet', 'wallet', 'package', 'membership', 'payment machine', 'pos machine', 'pos_machine', 'gift card', 'gift_card', 'giftcard', 'split']);
+const NOT_CHANGEABLE = new Set(['ewallet', 'e-wallet', 'wallet', 'package', 'membership', 'payment machine', 'pos machine', 'pos_machine', 'gift card', 'gift_card', 'giftcard', 'split', 'tabby']);
 const EPS = 0.005;
 
 type Legs = Record<string, number>;

@@ -214,7 +214,8 @@ export const superAdminService = {
   // carries it so the session can be ended like any other (see
   // auth/session.util.ts). Adding this row never deletes the real user's own.
   async _issueImpersonationRefreshToken(userId: string): Promise<{ refreshToken: string; sid: string }> {
-    const refreshToken = jwt.sign({ userId }, REFRESH_SECRET, { expiresIn: "8h" } as any);
+    // impersonatedBy lives in the refresh token too, so authService.refresh() can keep it on every new access token.
+    const refreshToken = jwt.sign({ userId, impersonatedBy: "super_admin" }, REFRESH_SECRET, { expiresIn: "8h" } as any);
     const expiresAt = new Date(Date.now() + 8 * 60 * 60 * 1000);
     const row = await authRepository.saveRefreshToken({ user_id: userId, token: refreshToken, expires_at: expiresAt });
     return { refreshToken, sid: String(row.id) };

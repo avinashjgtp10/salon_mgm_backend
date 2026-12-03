@@ -4,10 +4,13 @@ import { requireModule } from "../../middleware/moduleLock.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
 import { requirePermission } from "../../middleware/permission.middleware";
 import { enquiriesController } from "./enquiries.controller";
+import { hideEnquiryAddress, protectEnquiryAddress } from "./enquiryAddressPrivacy";
 
 const router = Router();
 
 router.use(authMiddleware, requireModule("enquiries"));
+// Applies to every response below.
+router.use(hideEnquiryAddress);
 
 const ownerAdminStaff = roleMiddleware("salon_owner", "admin", "staff");
 // Split from one shared view_enquiries key, which previously gated all 5
@@ -26,7 +29,7 @@ const deleteEnquiries = [authMiddleware, ownerAdminStaff, requirePermission("del
 router.get("/", ...viewEnquiries, enquiriesController.list);
 router.get("/:id", ...viewEnquiries, enquiriesController.getById);
 router.post("/", ...addEnquiries, enquiriesController.create);
-router.patch("/:id", ...editEnquiries, enquiriesController.update);
+router.patch("/:id", ...editEnquiries, protectEnquiryAddress, enquiriesController.update);
 router.delete("/:id", ...deleteEnquiries, enquiriesController.remove);
 
 export default router;

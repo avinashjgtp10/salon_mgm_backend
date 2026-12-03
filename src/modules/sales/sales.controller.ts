@@ -88,7 +88,7 @@ export const salesController = {
             const id = req.params.id as string;
             if (!userId) throw new AppError(401, "Unauthorized", "UNAUTHORIZED");
             if (!id) throw new AppError(400, "id is required", "VALIDATION_ERROR");
-            const sale = await salesService.delete(id);
+            const sale = await salesService.delete(id, userId);
             return sendSuccess(res, 200, sale, "Sale deleted successfully");
         } catch (err) { return next(err); }
     },
