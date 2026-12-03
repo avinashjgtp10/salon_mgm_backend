@@ -232,6 +232,12 @@ router.post(
     reportsController.getEwalletReport
 );
 
+router.post(
+    "/ewallet/topups",
+    ...baseGuard, viewReport("view_report_ewallet"),
+    reportsController.getEwalletTopups
+);
+
 // ======================================================
 // CLIENT REVENUE REPORT (independent report API)
 // Reads sales/clients directly — never calls the Appointment API/service.

@@ -43,6 +43,7 @@ export const paymentsController = {
         from: req.body?.from,
         to: req.body?.to,
         amount: req.body?.amount,
+        legs: req.body?.legs,
         userId,
       });
       return sendSuccess(res, 200, result, 'Payment method updated');
