@@ -38,7 +38,7 @@ import { salonTranslator } from "../../config/i18n";
 // stay removed.
 async function attachPublicExtras(salon: any) {
     const aboutEnabled = salon?.about_enabled !== false;
-    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel] = await Promise.all([
+    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics] = await Promise.all([
         bookingsRepository.findBookingPolicy(salon.id),
         bookingsRepository.findBrandKit(salon.id),
         bookingsRepository.findThemeColor(salon.id),
@@ -50,6 +50,7 @@ async function attachPublicExtras(salon: any) {
             ? bookingsRepository.findFeatures(salon.marketplace_profile_id)
             : Promise.resolve({ amenities: [] as string[], highlights: [] as string[], values: [] as string[] }),
         bookingsRepository.findMetaPixel(salon.id),
+        bookingsRepository.findGoogleAnalytics(salon.id),
     ]);
     const homeService = await bookingsRepository.findHomeServiceConfig(salon.id);
     return {
@@ -67,6 +68,7 @@ async function attachPublicExtras(salon: any) {
         booking_subheadline: headline.booking_subheadline,
         // This salon's own Meta Pixel, or null when it has none switched on.
         meta_pixel: metaPixel,
+        google_analytics: googleAnalytics,
         gallery,
         amenities: features.amenities,
         highlights: features.highlights,

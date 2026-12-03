@@ -93,6 +93,7 @@ import { ensureCashManagementTables } from "./modules/cash-management/cash-manag
 import digitalMenuRoutes from "./modules/digital-menu/digital-menu.routes";
 import { ensureTable as ensureDigitalMenuTables } from "./modules/digital-menu/digital-menu.repository";
 import superAdminRoutes from "./modules/super-admin/super-admin.routes";
+import { platformAnalyticsPublicRoutes } from "./modules/platform-analytics/platform-analytics.routes";
 import branchOwnerRoutes from "./modules/branch-owner/branch-owner.routes";
 import { ensureBranchOwnerTables } from "./modules/branch-owner/branch-owner.repository";
 import demoRequestsRoutes from "./modules/demo-requests/demo-requests.routes";
@@ -313,6 +314,7 @@ app.use("/api/v1/ewallet", ewalletRoutes);
 app.use("/api/v1/reward-points", rewardPointsRoutes);
 app.use("/api/v1/referral", referralRoutes);
 app.use("/api/v1/super-admin", superAdminRoutes);
+app.use("/api/v1/platform-analytics", platformAnalyticsPublicRoutes);
 app.use("/api/v1/branch-owner", branchOwnerRoutes);
 app.use("/api/v1/demo-requests", demoRequestsRoutes);
 app.use("/api/v1/support", supportRoutes);

@@ -282,6 +282,25 @@ export const bookingsRepository = {
         }
     },
 
+    // The salon's Google Analytics for its public booking page; null when off, invalid, or not migrated
+    // (Migration/add_google_analytics.sql).
+    async findGoogleAnalytics(salonId: string): Promise<{ id: string; require_consent: boolean } | null> {
+        try {
+            const { rows } = await pool.query(
+                `SELECT ga_measurement_id, ga_enabled, ga_require_consent
+                 FROM marketplace_profiles WHERE salon_id = $1`,
+                [salonId]
+            );
+            const row = rows[0];
+            const id = String(row?.ga_measurement_id ?? "");
+            if (!row?.ga_enabled || !/^G-[A-Z0-9]{4,16}$/.test(id)) return null;
+            return { id, require_consent: row.ga_require_consent !== false };
+        } catch (err: any) {
+            if (err?.code === UNDEFINED_TABLE || err?.code === UNDEFINED_COLUMN) return null;
+            throw err;
+        }
+    },
+
     // Custom title/subtitle for the public booking page's first step (Online
     // Booking > Page Heading); nulls mean "use the built-in wording". Tolerates
     // the columns not existing yet (Migration/add_marketplace_booking_headline.sql).
