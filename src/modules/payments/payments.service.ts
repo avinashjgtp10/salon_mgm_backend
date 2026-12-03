@@ -1784,8 +1784,12 @@ export const paymentsService = {
     return Object.keys(extras).length ? { ...payment, ...extras } : payment;
   },
 
-  async getByAppointmentId(appointmentId: string): Promise<Payment | null> {
-    return paymentsRepository.findByAppointmentId(appointmentId);
+  /** Latest payment on this salon's appointment; null if the bill has none yet. */
+  async getByAppointmentId(appointmentId: string, salonId: string): Promise<Payment | null> {
+    // 404 rather than 403, so another salon can't learn that the record exists
+    if (!(await paymentsRepository.isSalonAppointment(appointmentId, salonId)))
+      throw new AppError(404, 'Appointment not found', 'NOT_FOUND');
+    return paymentsRepository.findByAppointmentIdForSalon(appointmentId, salonId);
   },
 
   async listBySalon(salonId: string): Promise<Payment[]> {
