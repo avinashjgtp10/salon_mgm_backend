@@ -129,7 +129,6 @@ export const membershipsController = {
       const colWidths = [pageWidth - fixed.reduce((a, b) => a + b, 0), ...fixed];
       const colX = colWidths.map((_, i) => MARGIN + colWidths.slice(0, i).reduce((a, b) => a + b, 0));
       const colHead = [...MEMBERSHIP_EXPORT_HEADERS] as string[];
-      const colAlign: ("left" | "right")[] = ["left", "left", "left", "left", "right", "left", "left"];
       const textWidth = (i: number) => colWidths[i] - PAD_X * 2;
 
       // Title block (first page only)
@@ -146,12 +145,12 @@ export const membershipsController = {
         cells.forEach((c, i) => {
           doc.rect(colX[i], top, colWidths[i], height).stroke();
           doc.font(opts.header ? "Helvetica-Bold" : "Helvetica").fontSize(opts.header ? 9 : 9).fillColor(opts.header ? "#0F172A" : "#1E293B")
-            .text(c, colX[i] + PAD_X, top + PAD_Y, { width: textWidth(i), align: colAlign[i] });
+            .text(c, colX[i] + PAD_X, top + PAD_Y, { width: textWidth(i), align: "left" });
         });
       };
       const rowHeight = (cells: string[], header: boolean) => {
         doc.font(header ? "Helvetica-Bold" : "Helvetica").fontSize(9);
-        const tallest = Math.max(...cells.map((c, i) => doc.heightOfString(c, { width: textWidth(i), align: colAlign[i] })));
+        const tallest = Math.max(...cells.map((c, i) => doc.heightOfString(c, { width: textWidth(i), align: "left" })));
         return tallest + PAD_Y * 2;
       };
 

@@ -9,6 +9,7 @@ import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import { clientsService } from "./clients.service";
+import { lookupClientsByPhones } from "./clients.phone-lookup";
 import { clientsRepository } from "./clients.repository";
 import { ClientsListQuery, CreateClientBody, UpdateClientBody, CampaignFilterParams, PackageMembershipFilter, BlockedStatusFilter, DatesSavedFilter } from "./clients.types";
 import pool from "../../config/database";
@@ -432,6 +433,14 @@ export const clientsController = {
                 avatar_url: c.avatar_url ?? null,
             }));
             return sendSuccess(res, 200, results, "Search results");
+        } catch (e) { return next(e); }
+    },
+
+    // POST /api/v1/clients/lookup-phones  { phones: string[] }
+    async lookupPhones(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const matches = await lookupClientsByPhones(getSalonId(req), req.body?.phones);
+            return sendSuccess(res, 200, matches, "Phone lookup results");
         } catch (e) { return next(e); }
     },
 
