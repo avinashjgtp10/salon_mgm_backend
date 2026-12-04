@@ -1,21 +1,21 @@
 import crypto from "crypto";
-import { ENCRYPTION_KEY_VAR, encryptionKeyProblem } from "../../config/secrets";
+import { encryptionSecret } from "../../config/secrets";
 
 // AES-256-GCM for secrets saved in the database (AI tokens, payment gateway, Tabby, Google and email credentials).
-// The key comes only from AI_CREDENTIALS_KEY: dedicated to this, never a JWT signing secret and never a default.
-// The server refuses to start without a strong one. Changing it makes saved secrets unreadable until they are
-// re-encrypted with scripts/reencrypt-credentials.ts.
+// The key is AI_CREDENTIALS_KEY when set, otherwise the server's JWT_SECRET; never a default written in code.
+// Changing whichever is in use makes saved secrets unreadable until they are re-encrypted with
+// scripts/reencrypt-credentials.ts.
 // Stored format: v1:<iv>:<auth tag>:<ciphertext>, all base64. A wrong key or tampered value fails closed.
 const deriveKey = (secret: string): Buffer =>
     crypto.createHash("sha256").update(`salonox-ai-credentials:v1:${secret}`).digest();
 
 const configuredSecret = (): string => {
-    const problem = encryptionKeyProblem();
-    if (problem) throw new Error(problem);
-    return process.env[ENCRYPTION_KEY_VAR]!.trim();
+    const result = encryptionSecret();
+    if ("problem" in result) throw new Error(result.problem);
+    return result.secret;
 };
 
-export const secretBoxConfigured = (): boolean => encryptionKeyProblem() === null;
+export const secretBoxConfigured = (): boolean => "secret" in encryptionSecret();
 
 export function encryptWith(secret: string, plain: string): string {
     const iv = crypto.randomBytes(12);

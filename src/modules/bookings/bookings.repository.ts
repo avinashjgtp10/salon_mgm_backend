@@ -164,6 +164,17 @@ export const bookingsRepository = {
     // the salon's own ordering — the same order the Marketplace Profile
     // editor shows. Tolerant of a missing table so an un-migrated environment
     // renders the page without a hero photo rather than 500ing the booking flow.
+    async findOpeningHours(marketplaceProfileId: string) {
+        const { rows } = await pool.query<{ day_of_week: number; is_open: boolean; open_time: string | null; close_time: string | null }>(
+            `SELECT day_of_week, is_open, open_time, close_time
+             FROM marketplace_working_hours
+             WHERE profile_id = $1
+             ORDER BY day_of_week, slot_index`,
+            [marketplaceProfileId]
+        );
+        return rows;
+    },
+
     async findGalleryImages(marketplaceProfileId: string) {
         try {
             const { rows } = await pool.query(

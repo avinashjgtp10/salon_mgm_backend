@@ -1,4 +1,4 @@
-// Saved credentials are encrypted only with the dedicated AI_CREDENTIALS_KEY, and the server won't start without it.
+// Saved credentials are encrypted with AI_CREDENTIALS_KEY, or JWT_SECRET without it. With neither the server starts with a warning.
 
 import { assertRequiredSecrets, encryptionKeyProblem } from "../../config/secrets";
 import { decryptSecret, decryptWith, encryptSecret, encryptWith, secretBoxConfigured } from "./secret-box";
@@ -9,8 +9,14 @@ const env = (over: Record<string, string | undefined> = {}) =>
     ({ JWT_ACCESS_SECRET: "access", JWT_REFRESH_SECRET: "refresh", AI_CREDENTIALS_KEY: KEY, ...over });
 
 describe("startup secrets", () => {
-    it("accepts a strong dedicated key", () => {
-        expect(() => assertRequiredSecrets(env())).not.toThrow();
+    const warningFor = (over: Record<string, string | undefined>) => {
+        const warn = jest.fn();
+        assertRequiredSecrets(env(over), warn);
+        return warn;
+    };
+
+    it("accepts a strong dedicated key without a warning", () => {
+        expect(warningFor({})).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -19,11 +25,11 @@ describe("startup secrets", () => {
         ["too short", "abc123XYZ"],
         ["a repeated character", "a".repeat(40)],
         ["a placeholder", "your-encryption-key-goes-here-1234567890"],
-    ])("fails when the encryption key is %s", (_label, key) => {
-        expect(() => assertRequiredSecrets(env({ AI_CREDENTIALS_KEY: key }))).toThrow(/Cannot start.*AI_CREDENTIALS_KEY/);
+    ])("starts with a warning when the encryption key is %s", (_label, key) => {
+        expect(warningFor({ AI_CREDENTIALS_KEY: key })).toHaveBeenCalledWith(expect.stringContaining("AI_CREDENTIALS_KEY"));
     });
 
-    it.each(["JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET", "JWT_SECRET"])("fails when the encryption key reuses %s", (name) => {
+    it.each(["JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET", "JWT_SECRET"])("rejects an encryption key that reuses %s", (name) => {
         expect(encryptionKeyProblem(env({ [name]: KEY }))).toContain(name);
     });
 
@@ -31,8 +37,8 @@ describe("startup secrets", () => {
         expect(() => assertRequiredSecrets(env({ JWT_ACCESS_SECRET: undefined }))).toThrow(/JWT_ACCESS_SECRET/);
     });
 
-    it("never puts the key in the error", () => {
-        expect(() => assertRequiredSecrets(env({ AI_CREDENTIALS_KEY: "short-secret" }))).toThrow(expect.not.objectContaining({ message: expect.stringContaining("short-secret") }));
+    it("never puts the key in the warning", () => {
+        expect(warningFor({ AI_CREDENTIALS_KEY: "short-secret" })).not.toHaveBeenCalledWith(expect.stringContaining("short-secret"));
     });
 });
 
@@ -48,11 +54,24 @@ describe("secret box", () => {
         expect(decryptSecret(stored)).toBe("cf-token");
     });
 
-    it("has no fallback: without the key nothing is encrypted, even if JWT_SECRET is set", () => {
+    it("without the key, uses JWT_SECRET and reads values saved with it", () => {
         delete process.env.AI_CREDENTIALS_KEY;
-        process.env.JWT_SECRET = KEY;
+        process.env.JWT_SECRET = "an-older-jwt-secret";
+        expect(secretBoxConfigured()).toBe(true);
+        expect(decryptSecret(encryptWith("an-older-jwt-secret", "cf-token"))).toBe("cf-token");
+    });
+
+    it.each([undefined, "short", "your-secret-key"])("encrypts nothing without the key when JWT_SECRET is %s", (jwt) => {
+        delete process.env.AI_CREDENTIALS_KEY;
+        if (jwt) process.env.JWT_SECRET = jwt; else delete process.env.JWT_SECRET;
         expect(secretBoxConfigured()).toBe(false);
         expect(() => encryptSecret("cf-token")).toThrow(/AI_CREDENTIALS_KEY/);
+    });
+
+    it("does not fall back when the key is set but weak", () => {
+        process.env.AI_CREDENTIALS_KEY = "short";
+        process.env.JWT_SECRET = "an-older-jwt-secret";
+        expect(secretBoxConfigured()).toBe(false);
     });
 });
 

@@ -24,6 +24,7 @@ import { loadStaffPresence } from "../attendance/attendance.presence";
 import logger from "../../config/logger";
 import { formatMoney, getSalonDateLocale, getBillRoundingUnit } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
+import { loadPublicProfile } from "./publicSalonProfile";
 
 // Attaches booking policy, brand kit, the marketplace gallery, and (only when
 // About Us is enabled) its Facilities/Specialities — everything the public
@@ -31,11 +32,8 @@ import { salonTranslator } from "../../config/i18n";
 // the hero (heavy cream wash over the whole image) looked washed-out/blurry
 // rather than polished; this now only fetches what the page shows, and the
 // page itself applies a left-side-only scrim instead of a full-image wash.
-// Was also fetching marketplace working_hours and a full review summary
-// (rating/review_count/rating_breakdown/reviews) on every public page load;
-// an audit confirmed neither is read in the frontend (the page's visible
-// rating/review count come from a separate per-staff query), so those two
-// stay removed.
+// The page's header and Reviews tab read the rating, reviews and opening hours
+// (publicSalonProfile.ts).
 async function attachPublicExtras(salon: any) {
     const aboutEnabled = salon?.about_enabled !== false;
     const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics] = await Promise.all([
@@ -53,8 +51,11 @@ async function attachPublicExtras(salon: any) {
         bookingsRepository.findGoogleAnalytics(salon.id),
     ]);
     const homeService = await bookingsRepository.findHomeServiceConfig(salon.id);
+    const profile = await loadPublicProfile(salon);
     return {
         ...salon,
+        // rating, reviews, opening_hours
+        ...profile,
         ...bookingPolicy,
         home_service_enabled: homeService.enabled,
         // null for every salon today (the brand-kit editor was removed), in
