@@ -9,7 +9,8 @@ All backend settings (keys, passwords, URLs) live in AWS Systems Manager Paramet
 ```
 
 Every deploy writes them into `/home/ubuntu/salonox/<env>/.env` (the file docker-compose already reads) and checks
-`required-keys.txt` first. If a required key is missing, the deploy stops and the running containers are left alone.
+`required-keys.txt` first. If a required key (one the backend can't start without) is missing, the deploy stops and
+the running containers are left alone. Keys marked `?` there only produce a warning.
 The app code does not change: it still reads environment variables.
 
 Cost: nothing. Standard parameters and the AWS-managed `aws/ssm` encryption key are free.
@@ -50,7 +51,9 @@ Multi-line values and values containing `'` can't go in a `.env` file; the tool 
    ```
    Repeat for `qa` (devteaminstance) and `prod` (SalonoX). Then `list <env>` should say all required keys are present.
 
-3. **Deploy.** Until an environment has parameters, the deploy keeps its existing `.env` and only checks it.
+3. **Deploy.** Until an environment has parameters, or while the server can't read SSM yet (no IAM permission, no
+   credentials), the deploy keeps its existing `.env` and only checks it. So merging this changes nothing until you
+   import.
    Once it has them, SSM is the source of truth and a hand edit to `.env` is overwritten on the next deploy.
 
 4. **Clean up** old copies of secrets on the servers (`.env.bak*`). The tool keeps one `.env.prev` for rollback.

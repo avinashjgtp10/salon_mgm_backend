@@ -27,7 +27,7 @@ import sys
 import tempfile
 
 ENVS = ("dev", "qa", "prod")
-KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 HERE = os.path.dirname(os.path.abspath(__file__))
 REQUIRED_FILE = os.path.join(HERE, "required-keys.txt")
 REGION = os.environ.get("AWS_REGION") or "us-east-1"
@@ -90,13 +90,13 @@ def describe(env):
 
 def check_key(key):
     if not KEY_RE.match(key):
-        raise Fail("'%s' is not a valid key name: use capitals, digits and _ (e.g. RAZORPAY_KEY_SECRET)" % key)
+        raise Fail("'%s' is not a valid key name: use letters, digits and _ (e.g. RAZORPAY_KEY_SECRET)" % key)
 
 
 # ── .env files ────────────────────────────────────────────────────────────────
 
-def parse_env_file(path):
-    """Parse a .env file the way docker-compose reads env_file."""
+def parse_env_file(path, lenient=False):
+    """Parse a .env file the way docker-compose reads env_file. lenient: skip lines it can't use instead of failing."""
     values = {}
     with open(path) as f:
         for n, raw in enumerate(f, 1):
@@ -105,11 +105,13 @@ def parse_env_file(path):
                 continue
             if line.startswith("export "):
                 line = line[7:].lstrip()
-            if "=" not in line:
-                raise Fail("%s line %d is not KEY=VALUE" % (path, n))
-            key, val = line.split("=", 1)
+            key, sep, val = line.partition("=")
             key = key.strip()
-            check_key(key)
+            if not sep or not KEY_RE.match(key):
+                if lenient:
+                    print("WARNING: %s line %d ignored (not KEY=VALUE)" % (path, n))
+                    continue
+                raise Fail("%s line %d is not KEY=VALUE" % (path, n))
             val = val.strip()
             if len(val) >= 2 and val[0] == val[-1] == "'":
                 val = val[1:-1]
@@ -121,22 +123,35 @@ def parse_env_file(path):
     return values
 
 
-def required_keys():
-    keys = []
+def read_key_list():
+    """(required, recommended) from required-keys.txt. A line starting with '?' is recommended: warned about, not blocking."""
+    required, recommended = [], []
     with open(REQUIRED_FILE) as f:
         for line in f:
             line = line.split("#", 1)[0].strip()
-            if line:
-                check_key(line)
-                keys.append(line)
-    return keys
+            if not line:
+                continue
+            target = recommended if line.startswith("?") else required
+            line = line.lstrip("?").strip()
+            check_key(line)
+            target.append(line)
+    return required, recommended
+
+
+def required_keys():
+    return read_key_list()[0]
 
 
 def problems_with(values):
-    probs = ["%s is missing or empty" % k for k in required_keys() if not values.get(k, "").strip()]
+    """Blocking problems; also prints a warning for each recommended key that is missing."""
+    required, recommended = read_key_list()
+    probs = ["%s is missing or empty" % k for k in required if not values.get(k, "").strip()]
     key = values.get("AI_CREDENTIALS_KEY", "").strip()
     if key and len(key) < 32:
         probs.append("AI_CREDENTIALS_KEY must be at least 32 characters")
+    missing = [k for k in recommended if not values.get(k, "").strip()]
+    if missing:
+        print("WARNING: recommended keys not set (the app starts, but these features won't work): %s" % ", ".join(missing))
     return probs
 
 
@@ -167,14 +182,22 @@ def write_env_file(values, out, env):
 # ── commands ──────────────────────────────────────────────────────────────────
 
 def cmd_render(env, out, strict=False):
-    values = fetch(env)
+    try:
+        values = fetch(env)
+        reason = "no parameters under %s yet (run 'import' to move the .env into SSM)" % prefix(env)
+    except Fail as e:
+        # Before the AWS setup is done the server can't read SSM at all (no permission, no credentials). Without
+        # --strict that must not block deploys: keep the existing file, exactly as deploys worked before.
+        if strict:
+            raise
+        values, reason = {}, "could not read SSM (%s)" % e
     if not values:
         if strict:
             raise Fail("No parameters under %s" % prefix(env))
         if not os.path.exists(out):
-            raise Fail("No parameters under %s and no existing %s to fall back to" % (prefix(env), out))
-        print("WARNING: no parameters under %s yet; keeping the existing %s (run 'import' to move it into SSM)." % (prefix(env), out))
-        values = parse_env_file(out)
+            raise Fail("%s, and there is no existing %s to fall back to" % (reason, out))
+        print("WARNING: %s; keeping the existing %s." % (reason, out))
+        values = parse_env_file(out, lenient=True)
         probs = problems_with(values)
         if probs:
             raise Fail("Existing %s is not deployable:\n  - %s" % (out, "\n  - ".join(probs)))
