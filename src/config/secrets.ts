@@ -1,5 +1,5 @@
-// Secrets the server cannot run safely without. Nothing here has a default: a value
-// written in source code is not a secret.
+// Secrets checked at startup. Nothing here has a default: a value written in source code
+// is not a secret.
 
 type Env = Record<string, string | undefined>;
 
@@ -20,12 +20,31 @@ export function encryptionKeyProblem(env: Env = process.env): string | null {
     return null;
 }
 
-/** Throws, listing every problem, when the server is missing a required secret. */
-export function assertRequiredSecrets(env: Env = process.env): void {
+/**
+ * The secret that encrypts saved credentials: AI_CREDENTIALS_KEY when set (it must be strong), otherwise the
+ * server's JWT_SECRET, as before the dedicated key existed. `problem` says why neither can be used.
+ */
+export function encryptionSecret(env: Env = process.env): { secret: string } | { problem: string } {
+    const dedicated = env[ENCRYPTION_KEY_VAR]?.trim();
+    if (dedicated) {
+        const problem = encryptionKeyProblem(env);
+        return problem ? { problem } : { secret: dedicated };
+    }
+    // Used untrimmed, exactly as it was when existing values were saved.
+    const jwt = env.JWT_SECRET;
+    if (jwt && jwt.trim().length >= 8 && !/^(your|change|replace|example)/i.test(jwt)) return { secret: jwt };
+    return { problem: `${ENCRYPTION_KEY_VAR} is not set and there is no usable JWT_SECRET` };
+}
+
+/**
+ * Throws, listing every problem, when the server is missing a JWT signing secret. With nothing to encrypt credentials
+ * it only logs a warning: the server runs, and anything that saves or reads a saved credential fails.
+ */
+export function assertRequiredSecrets(env: Env = process.env, warn: (message: string) => void = console.warn): void {
     const problems = ["JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET"]
         .filter((name) => !env[name]?.trim())
         .map((name) => `${name} is not set`);
-    const key = encryptionKeyProblem(env);
-    if (key) problems.push(`${key} (generate one with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")`);
     if (problems.length) throw new Error(`Cannot start: ${problems.join("; ")}`);
+    const encryption = encryptionSecret(env);
+    if ("problem" in encryption) warn(`WARNING: ${encryption.problem}. Saved payment, AI, Google and email credentials can't be saved or read until this is fixed (generate a key with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")`);
 }
