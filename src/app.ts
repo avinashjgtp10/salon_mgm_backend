@@ -27,6 +27,7 @@ import packagesRoutes from "./modules/packages/packages.routes";
 import clientPackagesRoutes from "./modules/client-packages/client-packages.routes";
 import redemptionOtpRoutes from "./modules/redemption-otp/redemption-otp.routes";
 import serviceChainsRoutes from "./modules/service-chains/service-chains.routes";
+import spinWheelRoutes, { spinWheelPublicRoutes } from "./modules/spin-wheel/spin-wheel.routes";
 import productsRoutes from "./modules/products/products.routes";
 import appointmentsRoutes from "./modules/appointments/appointments.routes";
 import calendarRoutes from "./modules/calendar/calendar.routes";
@@ -261,6 +262,9 @@ app.use("/api/v1/packages", packagesRoutes);
 app.use("/api/v1/client-packages", clientPackagesRoutes);
 app.use("/api/v1/redemption-otp", redemptionOtpRoutes);
 app.use("/api/v1/service-chains", serviceChainsRoutes);
+// Public spin page first: the salon router below asks for a login on everything.
+app.use("/api/v1/spin-wheel/public", spinWheelPublicRoutes);
+app.use("/api/v1/spin-wheel", spinWheelRoutes);
 app.use("/api/v1/products", productsRoutes);
 app.use("/api/v1/appointments", appointmentsRoutes);
 app.use("/api/v1/bookings", bookingsRoutes);
