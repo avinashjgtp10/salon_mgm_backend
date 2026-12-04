@@ -3,9 +3,8 @@ import { randomBytes } from "crypto";
 import pool from "../../config/database";
 import { getSalonTimezone, salonWallClockNow } from "../../config/salonTimezone";
 import { AppError } from "../../middleware/error.middleware";
-import { configRepository } from "../marketing/whatsapp/config/config.repository";
 import { waPurchaseTemplatesService } from "../whatsapp-automation/wa-purchase-templates.service";
-import { whatsappAutomationRepository } from "../whatsapp-automation/whatsapp-automation.repository";
+import { salonEventMessage } from "../whatsapp-automation/salon-event-message";
 import { MAX_SLICES, MIN_SLICES, REWARD_KINDS, type RewardKind } from "./spin-wheel.calc";
 import { spinWheelRepository as repo } from "./spin-wheel.repository";
 
@@ -131,30 +130,7 @@ const oneAtATime = () => new AppError(409, "You already have a campaign. End or 
 const REWARD_EVENT = "spin_reward_code";
 
 /** The salon's own WhatsApp message that carries the code: connected, approved and switched on? */
-async function rewardMessage(salonId: string) {
-    let submitError: string | null = null;
-    try {
-        await waPurchaseTemplatesService.autoSubmit(salonId, REWARD_EVENT);
-    } catch (err: any) {
-        submitError = err?.message ?? "Could not send the message for approval";
-    }
-    const [config, template, enabled] = await Promise.all([
-        configRepository.findBySalonId(salonId),
-        whatsappAutomationRepository.findOrSeedSalonPurchaseTemplate(salonId, REWARD_EVENT),
-        whatsappAutomationRepository.isSalonAutomationEnabled(salonId, REWARD_EVENT),
-    ]);
-    const row = template as any;
-    const connected = !!(config?.phone_number_id && config?.access_token);
-    return {
-        connected,
-        enabled,
-        status: row.status as string,
-        body_text: row.body_text as string,
-        rejection_reason: (row.rejection_reason ?? null) as string | null,
-        submit_error: submitError,
-        ready: connected && enabled && row.status === "APPROVED",
-    };
-}
+const rewardMessage = (salonId: string) => salonEventMessage(salonId, REWARD_EVENT);
 
 async function assertRewardMessageReady(salonId: string) {
     const message = await rewardMessage(salonId);

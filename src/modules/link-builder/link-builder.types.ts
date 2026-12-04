@@ -22,11 +22,3 @@ export type SavedLink = {
     created_at: string;
     updated_at: string;
 };
-
-export type SaveLinkBody = {
-    label: string;
-    bookingUrl: string;
-    type: LinkType;
-    serviceId?: string;
-    staffId?: string;
-};

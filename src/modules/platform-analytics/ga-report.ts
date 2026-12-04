@@ -218,7 +218,7 @@ export const gaReports = {
         const id = cleanPropertyId(raw);
         try {
             const { rowCount } = await pool.query(`UPDATE marketplace_profiles SET ga_property_id = $1, updated_at = NOW() WHERE salon_id = $2`, [id, salonId]);
-            if (!rowCount) throw new AppError(404, "Save your Marketplace Profile first.", "NOT_FOUND");
+            if (!rowCount) throw new AppError(404, "Save your Online Booking Page first.", "NOT_FOUND");
         } catch (err: any) {
             if (MISSING.has(err?.code)) throw notMigrated();
             throw err;
