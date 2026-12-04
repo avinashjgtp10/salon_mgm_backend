@@ -9,6 +9,7 @@ import { paymentMethodsService } from '../payment-methods/payment-methods.servic
 import { membershipsRepository } from '../memberships/memberships.repository';
 import { clientMembershipsService } from '../client-memberships/client-memberships.service';
 import { redemptionOtpService } from '../redemption-otp/redemption-otp.service';
+import { spinRedemption } from '../spin-wheel/spin-wheel.redemption';
 import { clientMembershipsRepository } from '../client-memberships/client-memberships.repository';
 import { autoCreatePackagesForBill } from '../transactions/package-autocreate.helper';
 import { rewardPointsRepository } from '../reward-points/reward-points.repository';
@@ -248,9 +249,12 @@ export const paymentsService = {
         if (already) return already;
       }
       await assertNoBlockingPosPayment(body.appointment_id, body.salon_id, { excludeRequestId: posPaymentRequestId });
+      // Spin the Wheel: marks the reward used on this bill and sets its discount, under the same lock.
+      const undoSpin = await spinRedemption.applyToPayment(body, !!posPaymentRequestId);
       try {
         return await paymentsService.recordPayment(body, requesterUserId, lock.release);
       } catch (err: any) {
+        await undoSpin().catch(() => undefined);
         // Belt-and-braces: the unique index refused a second row for the same
         // machine transaction (e.g. another server process) — return the one that exists.
         if (posPaymentRequestId && err?.code === '23505' && err?.constraint === 'payments_pos_payment_request_id_key') {
