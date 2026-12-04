@@ -37,6 +37,7 @@ router.post("/verify-phone-otp-exotel", otpVerifyLimit("phone"), authController.
 // Google OAuth
 router.get("/google/start", authController.googleStart);
 router.get("/google/callback", authController.googleCallback);
+router.post("/google/exchange", authController.googleExchange);
 // Mobile app: ID token from the native Google account picker (no browser).
 router.post("/google/native", authController.googleNativeLogin);
 
