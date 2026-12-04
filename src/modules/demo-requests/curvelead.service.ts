@@ -30,7 +30,7 @@ export const curveleadService = {
                     name: demo.name,
                     phone: demo.phone ?? "",
                     ...(demo.email && { email: demo.email }), // optional on the form
-                    source: "salonox_website",
+                    source: "google_ads",
                     source_detail: detail,
                 },
                 { headers: { "x-api-key": apiKey, "Content-Type": "application/json" }, timeout: TIMEOUT_MS },
