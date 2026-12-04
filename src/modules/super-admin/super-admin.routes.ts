@@ -2,6 +2,7 @@ import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth.middleware";
 import { superAdminMiddleware } from "../../middleware/role.middleware";
 import { superAdminController } from "./super-admin.controller";
+import marketplaceReviewRoutes from "../marketplace/marketplace-review.routes";
 import { superAdminActivityLogger } from "./super-admin-activity";
 import { superAdminOwnerOnly } from "./super-admin-owner.middleware";
 import { salonClientInvoicesController } from "../salon-client-invoices/salon-client-invoices.controller";
@@ -16,6 +17,7 @@ import modulePlansRoutes from "../module-plans/module-plans.routes";
 import salonSubscriptionRoutes from "../salon-subscription/salon-subscription.routes";
 import planPricingRoutes from "../plan-pricing/plan-pricing.routes";
 import subscriptionDurationRoutes from "../subscription-durations/subscription-durations.routes";
+import { trialSettingsRoutes } from "../subscriptions/trial-settings";
 import countryPricingRoutes from "../plan-pricing/country-pricing.routes";
 import paymentTrackingRoutes from "../payment-tracking/payment-tracking.routes";
 import paymentGatewayRoutes from "../payment-gateway/payment-gateway.routes";
@@ -47,6 +49,9 @@ router.use("/salons/:salonId/wa-config", waConfigSuperAdminRoutes);
 // Meta's WhatsApp price list: when it was last refreshed, and refresh it now.
 router.use("/wa-pricing", pricingSuperAdminRoutes);
 
+// SalonOx Marketplace: review salons that submitted their onboarding.
+router.use("/marketplace-reviews", marketplaceReviewRoutes);
+
 // Salon Customization: lock/unlock whole modules for one salon.
 router.use("/salon-modules", salonModulesRoutes);
 // LUNOX (AI): a salon's own Cloudflare key — present = LUNOX on for that salon, absent = locked.
@@ -57,6 +62,8 @@ router.use("/salon-subscription", salonSubscriptionRoutes);
 router.use("/plan-pricing", planPricingRoutes);
 // Dynamic subscription durations: the purchasable 3 / 6 / 12 month or custom options per plan, with their price and GST.
 router.use("/subscription-durations", subscriptionDurationRoutes);
+// The free trial for new salon owners: on or off, and how many days.
+router.use("/trial-settings", trialSettingsRoutes);
 router.use("/country-pricing", countryPricingRoutes);
 // Manual customer / website payments, money added and the combined ledger (separate from Razorpay).
 router.use("/payment-tracking", paymentTrackingRoutes);

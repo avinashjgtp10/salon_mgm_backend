@@ -1,4 +1,5 @@
 import { subscriptionCheckoutService } from "../subscriptions/subscription-checkout.service";
+import { startRegistrationTrial } from "../subscriptions/registration-trial";
 import logger from "../../config/logger";
 import { AppError } from "../../middleware/error.middleware";
 import { salonsRepository } from "./salons.repository";
@@ -183,6 +184,8 @@ export const salonsService = {
             await subscriptionCheckoutService.attachPendingToSalon(ownerId, salon.id).catch((err) =>
                 logger.error("attachPendingToSalon failed", { ownerId, salonId: salon.id, error: err?.message })
             );
+            // A salon with no plan yet starts its free trial. After the line above, so a plan already paid for wins.
+            await startRegistrationTrial(salon.id, ownerId);
 
             // Fetch user so we can embed the correct role in the new token
             const user = await authRepository.findUserById(ownerId);

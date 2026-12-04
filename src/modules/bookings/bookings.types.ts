@@ -23,6 +23,8 @@ export interface PublicBookingRequest {
     client_email: string;
     client_phone: string;
     notes?: string;
+    /** Set when the customer came from the SalonOx Marketplace. */
+    source?: "marketplace";
     /** Staff visit the client. Every service must offer it. */
     home_service?: boolean;
     home_service_address?: string;

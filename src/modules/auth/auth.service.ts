@@ -72,6 +72,12 @@ function sha256Base64Url(input: string) {
   return base64url(hash);
 }
 
+/** Gives a salon owner their free trial if they never had a plan or trial. Never stops the sign-in. */
+async function startTrialAtSignIn(salonId: string, userId: string): Promise<void> {
+  const { startRegistrationTrial } = require("../subscriptions/registration-trial") as typeof import("../subscriptions/registration-trial");
+  await startRegistrationTrial(salonId, userId);
+}
+
 /**
  * Everything a successful sign-in does once the user is known to be allowed in
  * (password checked, or Google token verified): salon-active check, last-login,
@@ -100,6 +106,7 @@ async function completeLogin(
   }
 
   await authRepository.updateLastLogin(user.id);
+  if (salonId && user.role === "salon_owner") await startTrialAtSignIn(salonId, user.id);
   // Informational only — see findStaffRoleNameByUserId's own comment for
   // why this must never replace user.role in the token or response below.
   const staffRoleName = await authRepository.findStaffRoleNameByUserId(user.id);
@@ -252,7 +259,10 @@ export const authService = {
       try {
         // Loaded here, not at the top, so auth.service and the salons/subscriptions modules can't import each other in a loop.
         const { salonsService } = require("../salons/salons.service") as typeof import("../salons/salons.service");
-        await salonsService.ensureForOwner(user.id);
+        const salon = await salonsService.ensureForOwner(user.id);
+        // 7 days free with every tool, so a new salon is never blocked for not having paid yet.
+        const { startRegistrationTrial } = require("../subscriptions/registration-trial") as typeof import("../subscriptions/registration-trial");
+        if (salon) await startRegistrationTrial(salon.id, user.id);
       } catch (err: any) {
         logger.error("[authService.register] Could not create the salon at registration", { userId: user.id, error: err?.message });
       }
@@ -964,6 +974,7 @@ export const authService = {
     }
 
     const salonId = await authRepository.findSalonIdByUserId(user.id);
+    if (salonId && user.role === "salon_owner" && user.is_active !== false) await startTrialAtSignIn(salonId, user.id);
     const { accessToken, refreshToken } = await issueSessionTokens({
       userId: user.id, role: user.role, salonId, kickOthers: true,
     });

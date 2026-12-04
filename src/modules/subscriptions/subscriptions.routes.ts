@@ -18,6 +18,7 @@ import { salonsService } from "../salons/salons.service"
 import { subscriptionsService } from "./subscriptions.service"
 import { subscriptionBillingActions } from "./subscription-cancel.service"
 import { assertSalonAccess, canAccessSalon } from "../../middleware/salon-access"
+import { getTrialSettings } from "./trial-settings"
 
 const router = Router()
 
@@ -32,6 +33,15 @@ const reconcileCaller = async (req: any) => {
     } catch { /* no salon yet (still onboarding): the user's own checkouts are still reconciled */ }
     await subscriptionCheckoutService.reconcilePending(userId, salonId)
 }
+
+// Public: whether a free trial is offered and for how many days, so no page promises something the server won't give.
+router.get("/trial-offer", async (_req, res, next) => {
+    try {
+        res.set("Cache-Control", "no-store")
+        const { enabled, days } = await getTrialSettings()
+        res.json({ success: true, data: { enabled, days } })
+    } catch (err) { next(err) }
+})
 
 // ─── Plans ────────────────────────────────────────────────────
 router.get("/plans", subscriptionsController.listPlans)

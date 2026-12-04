@@ -605,7 +605,7 @@ export const salonsRepository = {
     async currentPlanSummary(salonId: string): Promise<{ plan_name: string | null; valid_until: string | null; is_trial: boolean } | null> {
         const { rows } = await pool.query(
             `SELECT sp.name AS plan_name, s.status, COALESCE(s.is_trial, FALSE) AS is_trial,
-                    CASE WHEN s.status = 'trialing' THEN s.trial_ends_at ELSE s.current_period_end END AS valid_until
+                    CASE WHEN s.status = 'trialing' THEN COALESCE(s.trial_end, s.current_period_end) ELSE s.current_period_end END AS valid_until
              FROM subscriptions s
              LEFT JOIN subscription_plans sp ON sp.id = s.plan_id
              WHERE s.salon_id = $1 AND s.status IN ('active', 'trialing')

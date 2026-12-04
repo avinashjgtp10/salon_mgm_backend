@@ -3,6 +3,10 @@ import crypto from "crypto";
 import { AppError } from "../../middleware/error.middleware";
 import { isModuleLocked } from "../../middleware/moduleLock.middleware";
 import { bookingsRepository } from "./bookings.repository";
+import { reviewsRepository } from "../reviews/reviews.repository";
+import { getApprovedListing } from "../marketplace/onboarding.listing";
+import { onboardingRepository } from "../marketplace/onboarding.repository";
+import { applyServiceSettings } from "../marketplace/onboarding.rules";
 import { bookingHoldsRepository } from "./booking-holds.repository";
 import { tabbyRepository } from "../tabby/tabby.repository";
 import { computeAppointmentTotals } from "../appointments/appointment-totals";
@@ -609,8 +613,75 @@ async function assertSalonBookable(salonId: string): Promise<void> {
     }
 }
 
+const notListed = () => new AppError(404, "This salon isn't listed on the SalonOx Marketplace.", "NOT_LISTED");
+
+// Opening hours, the map pin and visible reviews (reviewer's first name only).
+async function salonExtras(salon: any) {
+    const [workingHours, pin, breakdown, reviews] = await Promise.all([
+        salon.marketplace_profile_id
+            ? bookingsRepository.findWeekHours(salon.marketplace_profile_id)
+            : Promise.resolve([]),
+        salon.marketplace_profile_id
+            ? bookingsRepository.findMapPin(salon.marketplace_profile_id)
+            : Promise.resolve(null),
+        reviewsRepository.getRatingBreakdown(salon.id),
+        reviewsRepository.listPublic(salon.id, 10),
+    ]);
+    // Average and count come from the same visible rows as the breakdown,
+    // so the three numbers on screen always agree.
+    const reviewCount = Object.values(breakdown).reduce((n, c) => n + c, 0);
+    const starSum = Object.entries(breakdown).reduce((n, [star, c]) => n + Number(star) * c, 0);
+    return {
+        working_hours: workingHours,
+        location: pin,
+        rating: reviewCount ? Math.round((starSum / reviewCount) * 10) / 10 : null,
+        review_count: reviewCount,
+        rating_breakdown: breakdown,
+        reviews,
+    };
+}
+
 export const bookingsService = {
-    async getSalonBySlug(slug: string) {
+    // Marketplace salon list. A salon whose Online Booking module is locked is
+    // left out, the same rule its own booking link follows.
+    async getDirectory() {
+        const salons = await bookingsRepository.findDirectory();
+        const locked = await Promise.all(salons.map((s) => isModuleLocked(s.id, "online_booking")));
+        const listed = salons.filter((_, i) => !locked[i]);
+        const features = await bookingsRepository.findDirectoryFeatures(listed.map((s) => String(s.id)));
+        return { salons: listed.map((s) => ({ ...s, amenities: features.filter((f) => String(f.salon_id) === String(s.id)).map((f) => f.feature_key) })) };
+    },
+
+    // Homepage "Client Reviews": real reviews only, from salons that are really listed.
+    async getDirectoryReviews() {
+        const rows = await bookingsRepository.findDirectoryReviews();
+        const locked = await Promise.all(rows.map((r) => isModuleLocked(r.salon_id, "online_booking")));
+        return {
+            reviews: rows.filter((_, i) => !locked[i]).slice(0, 9).map(({ salon_id: _internal, ...review }) => review),
+        };
+    },
+
+    // What the Marketplace salon page shows on top of getSalonBySlug.
+    async getMarketplaceExtras(slug: string) {
+        const salon = await bookingsRepository.findSalonBySlug(slug);
+        if (!salon) throw new AppError(404, "Salon not found", "NOT_FOUND");
+        await assertSalonBookable(salon.id);
+        if (!(await getApprovedListing(salon.id))) throw notListed();
+        return salonExtras(salon);
+    },
+
+    // The same data for the owner's preview; the caller has already checked who is asking.
+    async buildMarketplacePreview(salon: any) {
+        const [services, staff, fullSalon, extras] = await Promise.all([
+            bookingsRepository.findActiveServices(salon.id),
+            bookingsRepository.findActiveStaff(salon.id),
+            attachPublicExtras(salon),
+            salonExtras(salon),
+        ]);
+        return { page: { salon: fullSalon, services, staff }, extras };
+    },
+
+    async getSalonBySlug(slug: string, fromMarketplace = false) {
         const salon = await bookingsRepository.findSalonBySlug(slug);
         if (salon) await assertSalonBookable(salon.id);
         if (!salon) {
@@ -635,7 +706,16 @@ export const bookingsService = {
             attachPublicExtras(salon),
         ]);
 
-        return { salon: fullSalon, services, staff };
+        if (!fromMarketplace) return { salon: fullSalon, services, staff };
+
+        // The Marketplace shows only what the owner published there, at the Marketplace price.
+        const listing = await getApprovedListing(salon.id);
+        if (!listing) throw notListed();
+        return {
+            salon: { ...fullSalon, marketplace_bookings_enabled: listing.bookingsEnabled },
+            services: applyServiceSettings(services, listing.serviceSettings),
+            staff: staff.filter((m) => !listing.hiddenStaff.has(m.id)),
+        };
     },
 
     async getSalonDetails(salon_id: string) {
@@ -795,12 +875,23 @@ export const bookingsService = {
         if (found.some((s) => !s)) {
             throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
         }
+        let offered = found.map((s) => s!);
+        const fromMarketplace = body.source === "marketplace";
+        if (fromMarketplace) {
+            const listing = await getApprovedListing(body.salon_id);
+            if (!listing || !listing.bookingsEnabled) {
+                throw new AppError(409, "This salon isn't taking Marketplace bookings right now.", "BOOKING_UNAVAILABLE");
+            }
+            // Looked up here, never taken from the browser. Everything below charges and reports this price.
+            offered = applyServiceSettings(offered, listing.serviceSettings);
+            if (offered.length !== found.length) throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
+        }
         const homeConfig = body.home_service ? await bookingsRepository.findHomeServiceConfig(body.salon_id) : null;
-        if (homeConfig && (!homeConfig.enabled || !found.every((s) => isHomeBookable(s!)))) {
+        if (homeConfig && (!homeConfig.enabled || !offered.every((s) => isHomeBookable(s)))) {
             throw new AppError(409, "Home service isn't available for the selected services.", "HOME_SERVICE_UNAVAILABLE");
         }
         // From here a Home Service is priced at its home price: saved, totalled and quoted.
-        const services = homeConfig ? found.map((s) => ({ ...s!, price: s!.home_service_price })) : found;
+        const services = homeConfig ? offered.map((s) => ({ ...s, price: s.home_service_price })) : offered;
         const serviceById = new Map(body.service_ids.map((id, i) => [id, services[i]!]));
 
         const durationMinutes = services.reduce((sum, s) => sum + (Number(s!.duration) || 30), 0);
@@ -862,7 +953,7 @@ export const bookingsService = {
         // there's no exclusion constraint underneath. All lines run at the
         // same start time (parallel scheduling), so every assigned staff
         // member must be distinct and simultaneously free.
-        // Runs inside the lock below, once every line has a free stylist.
+        // Finds or creates the client and writes the appointment. Only ever called from inside the booking lock.
         const saveBooking = async (assignedByLine: string[], dbClient: import("pg").PoolClient) => {
             // Every booking created here now carries a real stylist per service —
             // "Any Stylist" no longer leaves an unassigned row for someone to
@@ -937,6 +1028,7 @@ export const bookingsService = {
                     staff_id: assignedStaffByService.get(body.service_ids[i]),
                 })),
             }, dbClient);
+            if (fromMarketplace) await onboardingRepository.markViaMarketplace(appointment.id, dbClient);
 
             return { appointment, isAnyStaff };
         };
@@ -1021,7 +1113,8 @@ export const bookingsService = {
                     });
                     return { saved: { hold } as any, lastReason: null as { message: string; code: string } | null };
                 }
-                return { saved: await saveBooking(assignedByLine as string[], dbClient), lastReason: null as { message: string; code: string } | null };
+                const saved = await saveBooking(assignedByLine as string[], dbClient);
+                return { saved, lastReason: null as { message: string; code: string } | null };
             }
         );
 
