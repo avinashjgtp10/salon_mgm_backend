@@ -2,6 +2,7 @@ import winston from 'winston';
 import path from 'path';
 import config from './env';
 import { SolarWindsTransport } from './solarwindsTransport';
+import { redactEntry } from './log-redaction';
 
 // Many call sites do logger.error('msg:', err?.message). winston's splat format
 // treats a bare string as meta and spreads it into {"0":"c","1":"o",...}, which
@@ -24,6 +25,14 @@ const appendPrimitiveArgs = winston.format((info) => {
       info.message = `${info.message} ${extras.join(' ')}`;
       (info as any)[SPLAT] = rest;
     }
+  }
+  return info;
+});
+
+// Runs before every transport. Only the top level of `info` is reassigned, so the caller's objects stay untouched.
+const redactSecrets = winston.format((info) => {
+  for (const key of Object.keys(info)) {
+    if (key !== 'level') (info as any)[key] = redactEntry(key, (info as any)[key]);
   }
   return info;
 });
@@ -72,6 +81,7 @@ const logger = winston.createLogger({
     winston.format.errors({ stack: true }),
     appendPrimitiveArgs(),
     winston.format.splat(),
+    redactSecrets(),
     winston.format.json()
   ),
   defaultMeta: { service: 'salon-backend' },

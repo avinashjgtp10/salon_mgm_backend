@@ -47,6 +47,15 @@ export const errorHandler = (
     });
   }
 
+  // A body that isn't valid JSON. The parser's message quotes the body, which may hold a password, so it isn't logged.
+  if ((err as any).type === 'entity.parse.failed') {
+    logger.warn('Invalid JSON in request body', { requestId, url: req.path, method: req.method });
+    return res.status(400).json({
+      success: false,
+      error: { code: 'INVALID_JSON', message: 'The request body is not valid JSON.' },
+    });
+  }
+
   // Multer file-upload errors (e.g. file exceeds the configured size limit)
   if (err instanceof multer.MulterError) {
     logger.warn(`MulterError: ${err.message}`, { code: err.code, url: req.url, method: req.method });
