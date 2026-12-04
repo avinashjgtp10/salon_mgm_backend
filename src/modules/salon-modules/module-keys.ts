@@ -68,6 +68,7 @@ export const MODULE_KEYS = [
     "payroll",
     "cash_management",
     "marketing",
+    "spin_wheel",
     "online_booking",
     "lunox",
     "chatbot",
@@ -90,6 +91,7 @@ export type ModuleKey = (typeof MODULE_KEYS)[number];
 // Locking a parent locks everything under it; locking a child leaves its
 // siblings alone.
 export const MODULE_CHILDREN: Partial<Record<ModuleKey, ModuleKey[]>> = {
+    marketing: ["spin_wheel"],
     clients: ["clients_list", "referral_rewards", "client_history", "enquiries"],
     catalog: ["services", "products", "packages", "memberships", "tool_tracking"],
     inventory: ["suppliers", "orders", "product_inventory", "consumable_inventory", "product_audit", "stock_ledger"],

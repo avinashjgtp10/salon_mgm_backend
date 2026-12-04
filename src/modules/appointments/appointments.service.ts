@@ -38,6 +38,7 @@ import { computeAppointmentTotals } from "./appointment-totals";
 import { getActiveTaxes, arePackageTaxesInclusive } from "../settings/tax.util";
 import { paymentsRepository } from "../payments/payments.repository";
 import { assertBillNotRefunded, changesBill } from "../refunds/refunds.lock";
+import { spinRedemption } from "../spin-wheel/spin-wheel.redemption";
 import { transferBillToClient } from "../payments/bill-client-transfer";
 import { withRefundedAmounts } from "../refunds/refunds.repository";
 import { clientPackagesService } from "../client-packages/client-packages.service";
@@ -1568,6 +1569,8 @@ export const appointmentsService = {
             params.restoreStock ?? true
         );
 
+        await spinRedemption.releaseForBill(params.appointmentId);
+
         // ── Package linkage: cancel never deducts the reserved session — the
         // service becomes reschedulable again. No-op for any appointment not
         // created by the package-sale scheduling flow.
@@ -1659,6 +1662,7 @@ export const appointmentsService = {
         const deleted = await appointmentsRepository.deleteById(appointmentId, requesterUserId, restoreStock);
         if (!deleted) throw new AppError(500, "Failed to delete appointment", "INTERNAL_ERROR");
         logger.info("appointmentsService.delete success", { appointmentId, restoreStock, requesterUserId });
+        await spinRedemption.releaseForBill(appointmentId);
 
         return deleted;
     },

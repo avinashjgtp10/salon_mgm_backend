@@ -6,6 +6,7 @@ import { AppError } from "../../middleware/error.middleware";
 import { appointmentsRepository } from "../appointments/appointments.repository";
 import { salesRepository } from "../sales/sales.repository";
 import { refundsRepository } from "./refunds.repository";
+import { spinRedemption } from "../spin-wheel/spin-wheel.redemption";
 import { priceSelection, round2, summarize } from "./refunds.calc";
 import { computeState } from "./refunds.state";
 import { returnableStock, returnToStock } from "./refunds.stock";
@@ -186,6 +187,8 @@ export const refundsService = {
         }
 
         const state = await this.getForAppointment(salonId, appointmentId);
+        // A Spin the Wheel reward goes back to the client only when the whole bill has been refunded.
+        if (state.summary.refundable <= 0) await spinRedemption.releaseForBill(appointmentId);
         return tabbyRefund ? { ...state, tabby_refund: tabbyRefund } : state;
     },
 };

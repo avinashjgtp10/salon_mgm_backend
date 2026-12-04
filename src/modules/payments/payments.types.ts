@@ -75,6 +75,10 @@ export type CreatePaymentBody = {
   paid_amount?: number;
   due_amount?: number;
   coupon_code?: string;
+  // Spin the Wheel reward chosen at checkout. spin_discount_amount is the browser's figure, used only to take it
+  // back out of discount_amount; the server works out the real amount (spin-wheel.redemption.ts).
+  spin_reward_id?: string;
+  spin_discount_amount?: number;
   // Server-computed only — resolved by looking up coupon_code against the
   // real coupons table, never trusted from the frontend. See payments.service.ts.
   coupon_id?: string;
