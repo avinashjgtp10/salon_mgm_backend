@@ -155,7 +155,7 @@ export const usersController = {
    * GET /api/v1/users/:id
    * Protected
    */
-  async getById(req: Request, res: Response, next: NextFunction) {
+  async getById(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const id = getParamString(req.params.id);
 
@@ -173,7 +173,11 @@ export const usersController = {
         throw new AppError(400, "User id is required", "USER_ID_REQUIRED");
       }
 
-      const user = await usersService.getById(id);
+      if (!req.user?.userId) {
+        throw new AppError(401, "Unauthorized", "UNAUTHORIZED");
+      }
+
+      const user = await usersService.getByIdFor(req.user, id);
 
       logger.debug("GET /users/:id success", {
         id,
