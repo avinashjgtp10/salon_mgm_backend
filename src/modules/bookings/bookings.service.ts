@@ -638,19 +638,6 @@ export const bookingsService = {
         return { salon: fullSalon, services, staff };
     },
 
-    async getSalonDetails(salon_id: string) {
-        const salon = await bookingsRepository.findSalonById(salon_id);
-        if (!salon) throw new AppError(404, "Salon not found", "NOT_FOUND");
-
-        const [services, staff, fullSalon] = await Promise.all([
-            bookingsRepository.findActiveServices(salon_id),
-            bookingsRepository.findActiveStaff(salon_id),
-            attachPublicExtras(salon),
-        ]);
-
-        return { salon: fullSalon, services, staff };
-    },
-
     async getAvailability(params: {
         salon_id: string; date: string; staffId?: string;
         durationMinutes?: number; serviceIds?: string[] | null;

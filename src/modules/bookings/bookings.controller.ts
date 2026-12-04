@@ -9,17 +9,6 @@ import { withoutHiddenStaffChoice, withoutStaffList, withoutStaffNames } from ".
 import { PublicBookingRequest } from "./bookings.types";
 
 export const bookingsController = {
-    async getSalonDetails(req: Request, res: Response, next: NextFunction) {
-        try {
-            const { salon_id } = req.params;
-            if (!salon_id) throw new AppError(400, "Salon ID is required", "VALIDATION_ERROR");
-            const details = await bookingsService.getSalonDetails(salon_id as string);
-            return sendSuccess(res, 200, withoutStaffList(details), "Salon details fetched successfully");
-        } catch (err) {
-            return next(err);
-        }
-    },
-
     async getSalonBySlug(req: Request, res: Response, next: NextFunction) {
         try {
             const { slug } = req.params;

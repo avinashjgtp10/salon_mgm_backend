@@ -12,7 +12,7 @@ import type {
   UpdateExpenseBody,
 } from "./cash-management.types";
 import { reportsRepository } from "../reports/reports.repository";
-import { CASH_TOPUP_ENTRIES_UNION, topupsDuringShift, topupsOnDate, TopupsByMethod } from "../ewallet/ewallet.collections";
+import { cashTopupEntriesUnion, topupsDuringShift, topupsOnDate, TopupsByMethod } from "../ewallet/ewallet.collections";
 import { cashRefundEntriesUnion, refundedDuringShift, refundedOnDate, RefundedByMethod } from "../refunds/refunds.cash";
 
 type DbClient = {
@@ -591,6 +591,7 @@ export const cashManagementRepository = {
     const counter = await getCounterContext(pool, params.cashManagementId, params.salonId);
     const refundEntries = await cashRefundEntriesUnion();
 
+    const topupEntries = await cashTopupEntriesUnion();
     const { rows } = await safeQuery(() =>
       pool.query(
         `SELECT * FROM (
@@ -663,7 +664,7 @@ export const cashManagementRepository = {
             AND COALESCE(cm.price_paid, 0) > 0
             AND cm.purchased_at >= $2::timestamptz
             AND cm.purchased_at <= COALESCE($3::timestamptz, NOW())
-          ${CASH_TOPUP_ENTRIES_UNION}
+          ${topupEntries}
           ${refundEntries}
         ) entries
         WHERE amount <> 0
