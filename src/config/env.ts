@@ -32,13 +32,6 @@ interface Config {
     db: number;
   };
 
-  jwt: {
-    secret: string;
-    expiresIn: string;
-    refreshSecret: string;
-    refreshExpiresIn: string;
-  };
-
   cors: {
     allowedOrigins: string[];
   };
@@ -125,13 +118,6 @@ const config: Config = {
     port: parseInt(process.env.REDIS_PORT || '6379'),
     password: process.env.REDIS_PASSWORD || undefined,
     db: parseInt(process.env.REDIS_DB || '0'),
-  },
-
-  jwt: {
-    secret: process.env.JWT_SECRET || 'your-secret-key',
-    expiresIn: process.env.JWT_EXPIRES_IN || '15m',
-    refreshSecret: process.env.REFRESH_TOKEN_SECRET || 'your-refresh-secret',
-    refreshExpiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
   },
 
   cors: {

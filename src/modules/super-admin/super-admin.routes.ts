@@ -11,6 +11,7 @@ import clientActivityRoutes from "../client-activity/client-activity.super-admin
 import clientManagementRoutes from "../client-management/client-management.routes";
 import salonModulesRoutes from "../salon-modules/salon-modules.routes";
 import aiCredentialsRoutes from "../ai-credentials/ai-credentials.routes";
+import deviceClaimRoutes from "../device/device-claim.routes";
 import modulePlansRoutes from "../module-plans/module-plans.routes";
 import salonSubscriptionRoutes from "../salon-subscription/salon-subscription.routes";
 import planPricingRoutes from "../plan-pricing/plan-pricing.routes";
@@ -50,6 +51,7 @@ router.use("/wa-pricing", pricingSuperAdminRoutes);
 router.use("/salon-modules", salonModulesRoutes);
 // LUNOX (AI): a salon's own Cloudflare key — present = LUNOX on for that salon, absent = locked.
 router.use("/ai-credentials", aiCredentialsRoutes);
+router.use("/device-claim-codes", deviceClaimRoutes);
 router.use("/module-plans", modulePlansRoutes);
 router.use("/salon-subscription", salonSubscriptionRoutes);
 router.use("/plan-pricing", planPricingRoutes);
