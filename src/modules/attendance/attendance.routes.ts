@@ -19,7 +19,7 @@ const viewAttendanceRules = requirePermission("view_attendance_rules");
 // reuses this range endpoint. New report-specific key OR'd alongside the
 // existing feature permission, same treatment as the other 4 no-route
 // reports (see inventory.routes.ts).
-const viewAttendanceListOrReport = requireAnyPermission(["view_attendance_list", "view_report_attendance_report"]);
+const viewAttendanceListOrReport = requireAnyPermission(["view_attendance_list", "view_report_attendance_report", "view_report_staff_absent_report"]);
 
 // Settings (Attendance Rules)
 router.get("/settings",    authMiddleware, ownerAdminStaff, viewAttendanceRules, attendanceController.getSettings);
@@ -49,6 +49,13 @@ router.post("/break",      authMiddleware, ownerAdminStaff, attendanceController
 router.post("/break/end",  authMiddleware, ownerAdminStaff, attendanceController.endBreak);
 // Owner/admin completes a check-out that was forgotten on an earlier day, so the next check-in can go ahead.
 router.post("/:id/complete-checkout", authMiddleware, ownerAdmin, attendanceController.completeMissedCheckOut);
+
+// Activity log of punches, and undoing an accidental one. Owners and admins always; a manager (staff) needs the
+// "Undo Check-In / Check-Out" permission. Seeing the log needs that or the attendance list permission.
+router.get("/corrections", authMiddleware, ownerAdminStaff, attendanceController.correctionRecords);
+router.get("/:id/edit-history", authMiddleware, ownerAdminStaff, attendanceController.editHistory);
+router.get("/actions",                authMiddleware, ownerAdminStaff, requireAnyPermission(["undo_attendance", "view_attendance_list"]), attendanceController.listActions);
+router.post("/actions/:actionId/undo", authMiddleware, ownerAdminStaff, requirePermission("undo_attendance"), attendanceController.undoAction);
 
 // Biometric/QR/GPS device push (device must be configured with an auth token)
 router.post("/push",       authMiddleware, ownerAdminStaff, attendanceController.push);

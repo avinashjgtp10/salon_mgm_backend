@@ -12,6 +12,9 @@ function normalizePhone(phone: string): string {
   return '+' + digits
 }
 
+// The form a conversation's contact_phone is stored in, for anything else keyed by chat.
+export const chatPhone = normalizePhone
+
 export const inboxRepository = {
 
   // ── Conversations ─────────────────────────────────────────────────────────

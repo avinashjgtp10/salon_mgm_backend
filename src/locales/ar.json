@@ -19,6 +19,8 @@
       "quick": "بيع سريع"
     },
     "method": {
+      "online": "دفع إلكتروني",
+      "split": "دفع مقسّم",
       "cash": "نقدًا",
       "card": "بطاقة",
       "upi": "UPI",
@@ -72,6 +74,7 @@
     "yourReferralCode": "رمز الإحالة الخاص بك",
     "referralEarnings": "أرباح الإحالة",
     "apptDetails": "تفاصيل الموعد",
+    "staffLeaveBy": "مغادرة الموظف",
     "staff": "الموظف",
     "staffName": "الموظف: {{name}}",
     "paymentMethod": "طريقة الدفع",
@@ -380,6 +383,10 @@
       "title": "تم إلغاء الموعد"
     },
     "appointmentLine": "{{client}} — {{date}} الساعة {{time}}",
+    "homeServiceLeaveBy": "خدمة منزلية: غادر قبل {{leaveBy}} (الموعد {{time}}، {{date}})",
+    "homeServiceClientTime": "{{time}} (خدمة منزلية، يغادر موظفنا الساعة {{leaveBy}})",
+    "homeServiceRemovedTitle": "تمت الإزالة من الخدمة المنزلية",
+    "homeServiceRemovedBody": "{{staff}} لم يعد مكلفًا: {{client}}، {{date}} الساعة {{time}}. لا حاجة للذهاب.",
     "paymentComplete": {
       "title": "اكتملت الدفعة"
     },

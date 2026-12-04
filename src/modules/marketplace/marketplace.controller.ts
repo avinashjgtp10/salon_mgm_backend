@@ -7,6 +7,7 @@ import {
     UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
     UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
     UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
+    UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
 } from "./marketplace.types";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
@@ -17,6 +18,8 @@ const getSalonId = (req: AuthRequest): string => {
     return salonId;
 };
 
+import { gaReports } from "../platform-analytics/ga-report";
+
 export const marketplaceController = {
 
     // ── Full Profile ─────────────────────────────────────────────────────────────
@@ -24,6 +27,15 @@ export const marketplaceController = {
         try {
             const data = await marketplaceService.getProfile(await getSalonId(req));
             return sendSuccess(res, 200, data, "Marketplace profile fetched successfully");
+        } catch (err) { return next(err); }
+    },
+
+    // ── Booking page counts ──────────────────────────────────────────────────────
+    async getBookingPageStats(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const day = (v: unknown) => (typeof v === "string" && v ? v : null);
+            const data = await marketplaceService.getBookingPageStats(getSalonId(req), day(req.query.from), day(req.query.to));
+            return sendSuccess(res, 200, data, "Booking page results fetched");
         } catch (err) { return next(err); }
     },
 
@@ -56,6 +68,56 @@ export const marketplaceController = {
         try {
             const data = await marketplaceService.upsertHeadline(getSalonId(req), req.body as UpsertHeadlineBody);
             return sendSuccess(res, 200, data, "Booking page heading saved");
+        } catch (err) { return next(err); }
+    },
+
+    // ── Own booking link ─────────────────────────────────────────────────────────
+    async upsertBookingUrl(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const data = await marketplaceService.upsertBookingUrl(getSalonId(req), req.body as UpsertBookingUrlBody);
+            return sendSuccess(res, 200, data, "Booking link saved");
+        } catch (err) { return next(err); }
+    },
+
+    // ── Meta Pixel ───────────────────────────────────────────────────────────────
+    async upsertMetaPixel(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const data = await marketplaceService.upsertMetaPixel(getSalonId(req), req.body as UpsertMetaPixelBody);
+            return sendSuccess(res, 200, data, "Meta Pixel settings saved");
+        } catch (err) { return next(err); }
+    },
+
+    // ── Google Analytics ─────────────────────────────────────────────────────────
+    async upsertGoogleAnalytics(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const data = await marketplaceService.upsertGoogleAnalytics(getSalonId(req), req.body as UpsertGoogleAnalyticsBody);
+            return sendSuccess(res, 200, data, "Google Analytics settings saved");
+        } catch (err) { return next(err); }
+    },
+
+    async getGoogleAnalyticsConnection(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            // Without a report call, so a wrong Property ID can still be corrected.
+            const salonId = getSalonId(req);
+            return sendSuccess(res, 200, await gaReports.salonConnection(salonId), "Google Analytics connection");
+        } catch (err) { return next(err); }
+    },
+
+    async getGoogleAnalyticsRealtime(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            return sendSuccess(res, 200, await gaReports.salonRealtime(getSalonId(req)), "Google Analytics active users");
+        } catch (err) { return next(err); }
+    },
+
+    async getGoogleAnalyticsReport(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            return sendSuccess(res, 200, await gaReports.forSalon(getSalonId(req), req.query.days), "Google Analytics report");
+        } catch (err) { return next(err); }
+    },
+
+    async setGoogleAnalyticsProperty(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            return sendSuccess(res, 200, await gaReports.setSalonProperty(getSalonId(req), req.body?.ga_property_id), "Property ID saved");
         } catch (err) { return next(err); }
     },
 

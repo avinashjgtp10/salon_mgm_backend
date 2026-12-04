@@ -12,6 +12,16 @@ const VALID_STATUSES: AppointmentStatus[] = [
     "booked", "paid", "partial", "cancelled", "no-show", "deleted",
 ];
 
+const validateHomeService = (b: Record<string, unknown>) => {
+    if (b.is_home_service !== undefined && typeof b.is_home_service !== "boolean")
+        throw new AppError(400, "is_home_service must be a boolean", "VALIDATION_ERROR");
+    if (b.home_service_address !== null && !isOptionalString(b.home_service_address))
+        throw new AppError(400, "home_service_address must be a string", "VALIDATION_ERROR");
+    const minutes = b.home_service_travel_minutes;
+    if (minutes !== undefined && minutes !== null && !(typeof minutes === "number" && Number.isInteger(minutes) && minutes > 0))
+        throw new AppError(400, "home_service_travel_minutes must be a positive integer", "VALIDATION_ERROR");
+};
+
 export const validateCreateAppointment = (req: Request, _res: Response, next: NextFunction) => {
     try {
         const b = req.body;
@@ -33,6 +43,7 @@ export const validateCreateAppointment = (req: Request, _res: Response, next: Ne
             throw new AppError(400, "notes must be a string", "VALIDATION_ERROR");
         if (!isOptionalString(b.staff_alert))
             throw new AppError(400, "staff_alert must be a string", "VALIDATION_ERROR");
+        validateHomeService(b);
         return next();
     } catch (err) { return next(err); }
 };
@@ -51,6 +62,9 @@ export const validateUpdateAppointment = (req: Request, _res: Response, next: Ne
             throw new AppError(400, `status must be one of: ${VALID_STATUSES.join(", ")}`, "VALIDATION_ERROR");
         if (!isOptionalString(b.notes)) throw new AppError(400, "notes must be a string", "VALIDATION_ERROR");
         if (!isOptionalString(b.staff_alert)) throw new AppError(400, "staff_alert must be a string", "VALIDATION_ERROR");
+        validateHomeService(b);
+        // An existing appointment can't switch between salon and Home Service.
+        delete b.is_home_service;
         return next();
     } catch (err) { return next(err); }
 };

@@ -50,6 +50,8 @@ export function buildReceiptHtml(params: {
         id: string;
         scheduledAt: string;
         durationMinutes: number;
+        /** Set only for a Home Service. */
+        homeServiceTravelMinutes?: number | null;
         status: string;
         notes: string | null;
     } | null;
@@ -117,6 +119,10 @@ export function buildReceiptHtml(params: {
     const apptTime = appointment
         ? `${formatTime12(appointment.scheduledAt)} – ${formatTime12(new Date(new Date(appointment.scheduledAt).getTime() + appointment.durationMinutes * 60000).toISOString())}`
         : "—";
+
+    const staffLeaveTime = appointment?.homeServiceTravelMinutes
+        ? formatTime12(new Date(new Date(appointment.scheduledAt).getTime() - appointment.homeServiceTravelMinutes * 60000).toISOString())
+        : "";
 
     const rawPs = dueAmount > 0 ? "Partial" : "Paid";
     const PAY_COLOR: Record<string, string> = { Paid: "#15803d", Partial: "#7c3aed", Unpaid: "#b45309" };
@@ -470,6 +476,7 @@ ${dir === "rtl" ? RTL_A4_CSS : ""}
       <div class="inv-info-grid">
         ${infoCell(tr("receipt.date"), apptDate)}
         ${infoCell(tr("receipt.time"), apptTime)}
+        ${staffLeaveTime ? infoCell(tr("receipt.staffLeaveBy"), staffLeaveTime) : ""}
         ${infoCell(tr("receipt.staff"), allStaffDisplay)}
         ${infoCell(tr("receipt.paymentMethod"), splitLegs.length > 0
             ? splitLegs.map((leg) => methodText(leg.label)).join(" + ").toUpperCase()
@@ -641,6 +648,7 @@ ${dir === "rtl" ? RTL_NARROW_CSS : ""}
   <hr class="rule">
   ${kvRow(tr("receipt.invoice"), String(invoiceNo))}
   ${kvRow(tr("receipt.date"), receiptDate)}
+  ${staffLeaveTime ? kvRow(tr("receipt.time"), apptStartTime ?? "") + kvRow(tr("receipt.staffLeaveBy"), staffLeaveTime) : ""}
   ${kvRow(tr("receipt.client"), client.name || tr("receipt.walkIn"))}
   ${kvRow(tr("receipt.phone"), client.phone || "")}
   ${kvRow(tr("receipt.paymentMethod"), methodLabel)}

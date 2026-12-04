@@ -87,6 +87,8 @@ export interface PaidInfo {
     mode: string | null;
     invoice_id: string | null;
     source: "invoice" | "payment" | null;
+    /** The currency the amounts are in; absent when nothing is recorded. */
+    currency?: string;
 }
 
 const NOT_RECORDED: PaidInfo = {
@@ -102,7 +104,7 @@ const NOT_RECORDED: PaidInfo = {
 export async function loadPaidInfo(db: Db, salonId: string, sub: SubRow): Promise<PaidInfo> {
     const end = subscriptionEnd(sub);
     const { rows: inv } = await db.query(
-        `SELECT i.id, i.invoice_no, i.subtotal, i.gst_percent, i.gst_amount, i.total, i.payment_mode, i.issued_at
+        `SELECT i.id, i.invoice_no, i.subtotal, i.gst_percent, i.gst_amount, i.total, i.payment_mode, i.issued_at, COALESCE(to_jsonb(i) ->> 'currency', 'INR') AS currency
          FROM subscription_invoices i
          LEFT JOIN subscription_payments pay ON pay.id = i.payment_id
          WHERE i.salon_id = $1 AND i.status = 'paid' AND COALESCE(pay.payment_status, 'paid') = 'paid'
@@ -121,11 +123,11 @@ export async function loadPaidInfo(db: Db, salonId: string, sub: SubRow): Promis
         return {
             state: "paid", subtotal: Number(r.subtotal), gst_percent: Number(r.gst_percent), gst_amount: Number(r.gst_amount),
             total: Number(r.total), paid_at: dbDate(r.issued_at)?.toISOString() ?? null, reference: r.invoice_no, mode: r.payment_mode,
-            invoice_id: r.id, source: "invoice",
+            invoice_id: r.id, source: "invoice", currency: r.currency ?? "INR",
         };
     }
     const { rows: pay } = await db.query(
-        `SELECT p.id, p.amount, p.payment_method, p.transaction_id, p.paid_at
+        `SELECT p.id, p.amount, p.payment_method, p.transaction_id, p.paid_at, COALESCE(to_jsonb(p) ->> 'currency', 'INR') AS currency
          FROM subscription_payments p
          WHERE p.subscription_id = $1 AND p.payment_status = 'paid'
          ORDER BY p.paid_at DESC NULLS LAST LIMIT 1`,
@@ -133,9 +135,11 @@ export async function loadPaidInfo(db: Db, salonId: string, sub: SubRow): Promis
     );
     if (pay[0]) {
         const total = Math.round(Number(pay[0].amount) * 100) / 100;
-        const subtotal = Math.round((total * 100) / (100 + GST_PERCENT)) / 100;
+        const currency: string = pay[0].currency ?? "INR";
+        const gstPercent = currency === "INR" ? GST_PERCENT : 0;   // no Indian GST inside a payment in another currency
+        const subtotal = Math.round((total * 10000) / (100 + gstPercent)) / 100;
         return {
-            state: "paid", subtotal, gst_percent: GST_PERCENT, gst_amount: Math.round((total - subtotal) * 100) / 100, total,
+            currency, state: "paid", subtotal, gst_percent: gstPercent, gst_amount: Math.round((total - subtotal) * 100) / 100, total,
             paid_at: dbDate(pay[0].paid_at)?.toISOString() ?? null, reference: pay[0].transaction_id,
             mode: pay[0].payment_method ? String(pay[0].payment_method).toUpperCase() : "RAZORPAY", invoice_id: null, source: "payment",
         };
@@ -270,7 +274,7 @@ export const subscriptionBillingService = {
                        CASE WHEN i.kind <> 'purchase' THEN i.kind
                             WHEN ROW_NUMBER() OVER (PARTITION BY i.salon_id ORDER BY i.issued_at, i.created_at) = 1 THEN 'purchase'
                             ELSE 'renewal' END AS type,
-                       i.id AS invoice_id, i.payment_mode AS mode, i.description
+                       i.id AS invoice_id, i.payment_mode AS mode, i.description, COALESCE(to_jsonb(i) ->> 'currency', 'INR') AS currency
                 FROM subscription_invoices i
                 LEFT JOIN subscription_payments pay ON pay.id = i.payment_id
                 WHERE i.salon_id = $1 AND i.status = 'paid'
@@ -279,7 +283,7 @@ export const subscriptionBillingService = {
 
                 SELECT 'payment', p.id, p.transaction_id, COALESCE(p.paid_at, p.created_at),
                        sp.name, sp.billing_cycle, NULL, NULL, p.amount::float8, NULL, p.payment_status, 'payment',
-                       NULL::uuid, UPPER(p.payment_method), NULL
+                       NULL::uuid, UPPER(p.payment_method), NULL, COALESCE(to_jsonb(p) ->> 'currency', 'INR')
                 FROM subscription_payments p
                 JOIN subscriptions s ON s.id = p.subscription_id
                 LEFT JOIN subscription_plans sp ON sp.id = s.plan_id
@@ -291,7 +295,7 @@ export const subscriptionBillingService = {
                 SELECT 'upgrade', u.id, u.razorpay_order_id, u.created_at,
                        sp.name, u.to_cycle, u.subtotal::float8, u.gst_amount::float8, u.total::float8, u.credit_applied::float8,
                        CASE u.status WHEN 'cancelled' THEN 'cancelled' WHEN 'pending' THEN 'pending' WHEN 'needs_review' THEN 'needs_review' ELSE 'failed' END, 'upgrade',
-                       NULL::uuid, 'RAZORPAY', u.failure_reason
+                       NULL::uuid, 'RAZORPAY', u.failure_reason, COALESCE(to_jsonb(u) ->> 'currency', 'INR')
                 FROM subscription_upgrades u JOIN subscription_plans sp ON sp.id = u.to_plan_id
                 WHERE u.salon_id = $1 AND u.status <> 'completed'
              ) h
@@ -310,6 +314,7 @@ export const subscriptionBillingService = {
             subtotal: r.subtotal as number | null,
             gst_amount: r.gst_amount as number | null,
             total: r.total as number | null,
+            currency: (r.currency as string | null) ?? "INR",
             credit: r.credit as number | null,
             status: r.status as string,
             invoice_id: (r.invoice_id as string | null) ?? null,

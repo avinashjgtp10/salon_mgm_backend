@@ -239,6 +239,9 @@ export const validateCreateProduct = (req: Request, _res: Response, next: NextFu
 export const validateUpdateProduct = (req: Request, _res: Response, next: NextFunction) => {
     try {
         coerceProductFields(req.body);
+        // Saving a product never changes its stock. Older app versions still send the quantity their form loaded: it is
+        // dropped here (not refused, so they can still save details), before any rule can read that out-of-date figure.
+        if (req.body && typeof req.body === "object") delete req.body.amount;
         validateProductFields(req.body, false);
         return next();
     } catch (err) {

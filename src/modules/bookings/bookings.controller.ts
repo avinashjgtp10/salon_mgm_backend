@@ -2,6 +2,10 @@ import { Request, Response, NextFunction } from "express";
 import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { bookingsService } from "./bookings.service";
+import { bookingVisitsRepository } from "./booking-visits.repository";
+import { isVisitId } from "./bookings.validator";
+import logger from "../../config/logger";
+import { withoutHiddenStaffChoice, withoutStaffList, withoutStaffNames } from "./bookings.staffVisibility";
 import { PublicBookingRequest } from "./bookings.types";
 
 export const bookingsController = {
@@ -37,7 +41,7 @@ export const bookingsController = {
             const { salon_id } = req.params;
             if (!salon_id) throw new AppError(400, "Salon ID is required", "VALIDATION_ERROR");
             const details = await bookingsService.getSalonDetails(salon_id as string);
-            return sendSuccess(res, 200, details, "Salon details fetched successfully");
+            return sendSuccess(res, 200, withoutStaffList(details), "Salon details fetched successfully");
         } catch (err) {
             return next(err);
         }
@@ -48,7 +52,7 @@ export const bookingsController = {
             const { slug } = req.params;
             if (!slug) throw new AppError(400, "Slug is required", "VALIDATION_ERROR");
             const details = await bookingsService.getSalonBySlug(slug as string, req.query.source === "marketplace");
-            return sendSuccess(res, 200, details, "Salon details fetched successfully");
+            return sendSuccess(res, 200, withoutStaffList(details), "Salon details fetched successfully");
         } catch (err) {
             return next(err);
         }
@@ -77,11 +81,23 @@ export const bookingsController = {
                 durationMinutes: durationMinutes ? Number(durationMinutes) : undefined,
                 serviceIds: parsedServiceIds,
                 serviceStaff: parsedServiceStaff,
+                homeService: req.query.homeService === "1",
             });
             return sendSuccess(res, 200, result, "Availability fetched successfully");
         } catch (err) {
             return next(err);
         }
+    },
+
+    // Always 204: counting is never the customer's problem.
+    async recordVisit(req: Request, res: Response) {
+        const { salon_id, visit_id, step, from_meta_ad } = req.body;
+        try {
+            await bookingVisitsRepository.record(salon_id, visit_id, step, from_meta_ad === true);
+        } catch (err: any) {
+            logger.warn("[booking-visits] visit not counted", { message: err?.message });
+        }
+        return res.status(204).end();
     },
 
     async createBooking(req: Request, res: Response, next: NextFunction) {
@@ -90,7 +106,14 @@ export const bookingsController = {
             if (!body.salon_id || !body.service_ids?.length || !body.scheduled_at || !body.client_name || !body.client_phone) {
                 throw new AppError(400, "Missing required booking details", "VALIDATION_ERROR");
             }
-            const booking = await bookingsService.createBooking(body);
+            const booking = await bookingsService.createBooking(await withoutHiddenStaffChoice(body));
+            // Counted here, not in the service, which WhatsApp bookings share. Not awaited: a counting problem must
+            // not delay or fail a booking that is already saved.
+            const visitId: unknown = req.body?.visit_id;
+            if (isVisitId(visitId) && booking?.id) {
+                bookingVisitsRepository.markBooked(body.salon_id, visitId, String(booking.id))
+                    .catch((err) => logger.warn("[booking-visits] booking not counted", { message: err?.message }));
+            }
             return sendSuccess(res, 201, booking, "Booking created successfully");
         } catch (err) {
             return next(err);
@@ -102,7 +125,7 @@ export const bookingsController = {
             const appointmentId = req.params.appointmentId as string;
             const token = String(req.query.token || "");
             const appointment = await bookingsService.getManagedAppointment(appointmentId, token);
-            return sendSuccess(res, 200, appointment, "Booking fetched successfully");
+            return sendSuccess(res, 200, await withoutStaffNames(appointment), "Booking fetched successfully");
         } catch (err) {
             return next(err);
         }

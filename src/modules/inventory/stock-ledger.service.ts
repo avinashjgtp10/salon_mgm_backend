@@ -4,6 +4,7 @@ import { stockLedgerRepository } from "./stock-ledger.repository";
 import { appointmentConsumablesService } from "./inventory.service";
 import {
     CreateStockLedgerEntryBody,
+    CreateStockTransferBody,
     UpdateStockLedgerEntryBody,
     ListStockLedgerFilters,
 } from "./stock-ledger.types";
@@ -43,6 +44,16 @@ export const stockLedgerService = {
             entryId: created.id, transactionType: created.transaction_type, balanceAfter: created.balance_after,
         });
         return created;
+    },
+
+    async createTransfer(params: { requesterUserId: string; requesterRole?: string; salonId: string; body: CreateStockTransferBody }) {
+        const { requesterUserId, requesterRole, salonId, body } = params;
+        const result = await stockLedgerRepository.createTransfer(body, requesterUserId, salonId);
+        logger.info("stockLedgerService.createTransfer success", {
+            requesterUserId, requesterRole, productId: body.product_id, quantity: body.quantity,
+            transferGroupId: result.transfer_group_id, alreadyApplied: result.already_applied,
+        });
+        return result;
     },
 
     async list(filters: ListStockLedgerFilters, salonId: string) {
@@ -108,7 +119,7 @@ export const stockLedgerService = {
             }
 
             await stockLedgerRepository.deductForSale(
-                { salonId: params.salonId, branchId, saleId: params.saleId, invoiceNumber: params.invoiceNumber, items: productItems },
+                { salonId: params.salonId, branchId, saleId: params.saleId },
                 params.createdBy,
             );
         } catch (err: any) {

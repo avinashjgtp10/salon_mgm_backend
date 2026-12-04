@@ -1,3 +1,5 @@
+import pool from '../../config/database';
+import { assertStockForBill } from '../inventory/sale-stock';
 import logger from '../../config/logger';
 import { withPoolTransaction } from '../../config/database';
 import { AppError } from '../../middleware/error.middleware';
@@ -5,6 +7,7 @@ import { appointmentsRepository } from '../appointments/appointments.repository'
 import { appointmentsService } from '../appointments/appointments.service';
 import { paymentsService } from '../payments/payments.service';
 import { paymentSettingsRepository } from '../payment-settings/payment-settings.repository';
+import { tabbyService } from '../tabby/tabby.service';
 import { DuplicatePosRequestError, posPaymentsRepository } from './pos-payments.repository';
 import { providerFactory } from './providers/provider.factory';
 import { buildTxnContext, toRequestedAt } from './pos-payments.txn-context';
@@ -80,7 +83,16 @@ export const posPaymentsService = {
     // Replayed verbatim into paymentsService.create() on success — pin it to
     // the tenant and appointment that were actually checked, the same way
     // payments.controller.ts enforces salon_id from the JWT.
+    if (appointmentId) {
+      const bill = await appointmentsRepository.findById(appointmentId);
+      await assertStockForBill(pool, salonId, appointmentId, bill?.product_items ?? []);
+    }
     const payload = { ...params.payload, salon_id: salonId, appointment_id: appointmentId };
+    // The "Tabby" label and the tabby provider go together, in both directions: a card
+    // machine can't be sent a Tabby bill, and a Tabby QR can't record as Card or UPI.
+    if ((params.provider === 'tabby') !== (String(payload.payment_method ?? '') === 'Tabby')) {
+      throw new AppError(400, 'Tabby payments must use the Tabby payment method', 'INVALID_PAYMENT_METHOD');
+    }
     const paymentMode = resolvePosPaymentMode(payload, params.paymentMode);
     assertPosAmountMatchesPayload(params.amount, payload, await getSalonMoneyFormatter(salonId));
 
@@ -93,11 +105,18 @@ export const posPaymentsService = {
     // a refusal here leaves no request behind and nothing is sent.
     let environment: string | null = null;
     if (params.provider !== 'manual') {
-      const config = await paymentSettingsRepository.findProviderConfig(salonId, params.provider);
-      if (!config?.is_enabled) {
-        throw new AppError(400, 'The payment machine is turned off in Settings — choose "Payment collected elsewhere" or another method.', 'PROVIDER_NOT_CONFIGURED');
+      if (params.provider === 'tabby') {
+        // Tabby has its own setup (Add-ons) and runs in TEST or LIVE, remembered on the request.
+        environment = await tabbyService.getPosEnvironment(salonId);
+        // No terminal to choose for a QR: use (or create) the salon's one Tabby QR terminal.
+        if (!params.terminalId) params.terminalId = await tabbyService.ensureQrTerminal(salonId);
+      } else {
+        const config = await paymentSettingsRepository.findProviderConfig(salonId, params.provider);
+        if (!config?.is_enabled) {
+          throw new AppError(400, 'The payment machine is turned off in Settings — choose "Payment collected elsewhere" or another method.', 'PROVIDER_NOT_CONFIGURED');
+        }
+        environment = 'sandbox';
       }
-      environment = 'sandbox';
       if (!params.terminalId) throw new AppError(400, 'Choose which payment machine to use', 'TERMINAL_REQUIRED');
     }
 
@@ -120,6 +139,8 @@ export const posPaymentsService = {
         throw new AppError(400, 'Selected terminal belongs to a different branch', 'TERMINAL_BRANCH_MISMATCH');
       }
       terminalProviderId = terminal.provider_terminal_id?.trim() || null;
+      // Tabby reads the unique terminal id from the session; without one set, our own id is unique too.
+      if (params.provider === 'tabby' && !terminalProviderId) terminalProviderId = terminal.id;
       if (params.provider === 'paytm' && !terminalProviderId) {
         throw new AppError(400, 'This payment machine has no TID — add it in Settings → POS / Payment Machine', 'TERMINAL_UNAVAILABLE');
       }
@@ -170,6 +191,8 @@ export const posPaymentsService = {
         requestedAt: toRequestedAt(request.created_at),
         paymentMode,
         customerPhone: (appt as any).client_phone ?? null,
+        requestId: request.id,
+        appointmentId,
       });
     } catch (err: any) {
       logger.error('[pos-payments] provider createPayment failed — nothing reached the machine', { requestId: request.id, message: err?.message });

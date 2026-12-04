@@ -5,6 +5,13 @@ import { AppError } from "../../middleware/error.middleware";
 import { branchesRepository } from "./branches.repository";
 import { Branch, BranchHoliday, BranchTiming, CreateBranchBody, TimingDayInput, UpdateBranchBody } from "./branches.types";
 
+async function requireOwnBranch(branchId: string, salonId: string): Promise<Branch> {
+    const branch = await branchesRepository.findById(branchId, salonId);
+    // 404 rather than 403, so another salon can't learn that the branch exists
+    if (!branch) throw new AppError(404, "Branch not found", "NOT_FOUND");
+    return branch;
+}
+
 export const branchesService = {
     // --------- BRANCH ----------
     async createBranch(salonId: string, body: CreateBranchBody): Promise<Branch> {
@@ -57,22 +64,21 @@ export const branchesService = {
         return branches;
     },
 
-    async getBranchById(id: string): Promise<Branch> {
-        const b = await branchesRepository.findById(id);
-        if (!b) throw new AppError(404, "Branch not found", "NOT_FOUND");
-        return b;
+    async getBranchById(id: string, salonId: string): Promise<Branch> {
+        return requireOwnBranch(id, salonId);
     },
 
-    async updateBranch(branchId: string, patch: UpdateBranchBody): Promise<Branch> {
-        const existing = await branchesRepository.findById(branchId);
-        if (!existing) throw new AppError(404, "Branch not found", "NOT_FOUND");
+    async updateBranch(branchId: string, salonId: string, patch: UpdateBranchBody): Promise<Branch> {
+        await requireOwnBranch(branchId, salonId);
 
         if (patch.is_main === true) {
-            await branchesRepository.unsetMainBranch(existing.salon_id);
+            await branchesRepository.unsetMainBranch(salonId);
         }
 
         try {
-            return await branchesRepository.update(branchId, patch);
+            const updated = await branchesRepository.update(branchId, salonId, patch);
+            if (!updated) throw new AppError(404, "Branch not found", "NOT_FOUND");
+            return updated;
         } catch (e: any) {
             if (e?.code === "23505") {
                 throw new AppError(409, "Main branch already exists for this salon", "MAIN_BRANCH_EXISTS");
@@ -82,45 +88,34 @@ export const branchesService = {
     },
 
     // --------- TIMINGS ----------
-    async getTimings(branchId: string): Promise<BranchTiming[]> {
-        const branch = await branchesRepository.findById(branchId);
-        if (!branch) throw new AppError(404, "Branch not found", "NOT_FOUND");
-        return branchesRepository.listTimings(branchId);
+    async getTimings(branchId: string, salonId: string): Promise<BranchTiming[]> {
+        await requireOwnBranch(branchId, salonId);
+        return branchesRepository.listTimings(branchId, salonId);
     },
 
-    async setTimings(branchId: string, days: TimingDayInput[]): Promise<BranchTiming[]> {
-        const branch = await branchesRepository.findById(branchId);
-        if (!branch) throw new AppError(404, "Branch not found", "NOT_FOUND");
-
+    async setTimings(branchId: string, salonId: string, days: TimingDayInput[]): Promise<BranchTiming[]> {
+        await requireOwnBranch(branchId, salonId);
         return branchesRepository.upsertTimings(branchId, days);
     },
 
-    async replaceTimings(branchId: string, days: TimingDayInput[]): Promise<BranchTiming[]> {
-        const branch = await branchesRepository.findById(branchId);
-        if (!branch) throw new AppError(404, "Branch not found", "NOT_FOUND");
-
-        return branchesRepository.replaceTimings(branchId, days);
+    async replaceTimings(branchId: string, salonId: string, days: TimingDayInput[]): Promise<BranchTiming[]> {
+        await requireOwnBranch(branchId, salonId);
+        return branchesRepository.replaceTimings(branchId, salonId, days);
     },
 
     // --------- HOLIDAYS ----------
-    async createHoliday(branchId: string, holidayDate: string, reason?: string): Promise<BranchHoliday> {
-        const branch = await branchesRepository.findById(branchId);
-        if (!branch) throw new AppError(404, "Branch not found", "NOT_FOUND");
-
+    async createHoliday(branchId: string, salonId: string, holidayDate: string, reason?: string): Promise<BranchHoliday> {
+        await requireOwnBranch(branchId, salonId);
         return branchesRepository.createHoliday(branchId, holidayDate, reason);
     },
 
-    async listHolidays(branchId: string, from?: string, to?: string): Promise<BranchHoliday[]> {
-        const branch = await branchesRepository.findById(branchId);
-        if (!branch) throw new AppError(404, "Branch not found", "NOT_FOUND");
-
-        return branchesRepository.listHolidays(branchId, from, to);
+    async listHolidays(branchId: string, salonId: string, from?: string, to?: string): Promise<BranchHoliday[]> {
+        await requireOwnBranch(branchId, salonId);
+        return branchesRepository.listHolidays(branchId, salonId, from, to);
     },
 
-    async deleteHoliday(holidayId: string): Promise<void> {
-        const existing = await branchesRepository.findHolidayById(holidayId);
-        if (!existing) throw new AppError(404, "Holiday not found", "NOT_FOUND");
-
-        await branchesRepository.deleteHolidayById(holidayId);
+    async deleteHoliday(holidayId: string, salonId: string): Promise<void> {
+        const deleted = await branchesRepository.deleteHolidayById(holidayId, salonId);
+        if (!deleted) throw new AppError(404, "Holiday not found", "NOT_FOUND");
     },
 };

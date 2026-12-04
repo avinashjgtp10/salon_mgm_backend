@@ -18,6 +18,8 @@ export const validateCreatePayment = (req: Request, _res: Response, next: NextFu
             throw new AppError(400, "appointment_id must be a UUID", "VALIDATION_ERROR");
         if (!isOptionalUUID(b.client_id))
             throw new AppError(400, "client_id must be a UUID", "VALIDATION_ERROR");
+        if (!isOptionalUUID(b.collected_by_staff_id))
+            throw new AppError(400, "collected_by_staff_id must be a UUID", "VALIDATION_ERROR");
         if (typeof b.gross_amount !== "number" || b.gross_amount < 0)
             throw new AppError(400, "gross_amount is required and must be a non-negative number", "VALIDATION_ERROR");
         if (typeof b.net_amount !== "number" || b.net_amount < 0)

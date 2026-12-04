@@ -4,7 +4,7 @@ import {
   MarketplaceImage, MarketplaceFeature,
   UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody,
-  UpsertFeaturesBody, UpsertBookingPolicyBody,
+  UpsertFeaturesBody, UpsertBookingPolicyBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
 } from "./marketplace.types";
 
 // See bookings.repository.ts for why this guard exists — same unrun-migration
@@ -97,6 +97,38 @@ export const marketplaceProfileRepo = {
     return rows[0] || null;
   },
 
+  // The salon's own booking link. Same contract as upsertTheme.
+  async upsertBookingUrl(salonId: string, url: string | null): Promise<MarketplaceProfile | null> {
+    const { rows } = await pool.query(
+      `UPDATE marketplace_profiles SET custom_booking_url = $1, updated_at = NOW()
+       WHERE salon_id = $2 RETURNING *`,
+      [url, salonId]
+    );
+    return rows[0] || null;
+  },
+
+  // Meta Pixel settings. Same contract as upsertTheme.
+  async upsertMetaPixel(salonId: string, data: UpsertMetaPixelBody): Promise<MarketplaceProfile | null> {
+    const { rows } = await pool.query(
+      `UPDATE marketplace_profiles
+         SET meta_pixel_id = $1, meta_pixel_enabled = $2, meta_pixel_require_consent = $3, updated_at = NOW()
+       WHERE salon_id = $4 RETURNING *`,
+      [data.meta_pixel_id, data.meta_pixel_enabled, data.meta_pixel_require_consent, salonId]
+    );
+    return rows[0] || null;
+  },
+
+  // Google Analytics settings. Same contract as upsertTheme.
+  async upsertGoogleAnalytics(salonId: string, data: UpsertGoogleAnalyticsBody): Promise<MarketplaceProfile | null> {
+    const { rows } = await pool.query(
+      `UPDATE marketplace_profiles
+         SET ga_measurement_id = $1, ga_enabled = $2, ga_require_consent = $3, updated_at = NOW()
+       WHERE salon_id = $4 RETURNING *`,
+      [data.ga_measurement_id, data.ga_enabled, data.ga_require_consent, salonId]
+    );
+    return rows[0] || null;
+  },
+
   async upsertBookingPolicy(salonId: string, data: UpsertBookingPolicyBody): Promise<MarketplaceProfile | null> {
     const BASE_SET = `
            max_advance_days          = COALESCE($1, max_advance_days),
@@ -109,6 +141,18 @@ export const marketplaceProfileRepo = {
       data.cancellation_notice_hours ?? null,
       data.slot_interval_minutes     ?? null,
     ];
+
+    // Written on its own, so a database without this column still saves every other setting.
+    if (data.show_staff_on_booking_page !== undefined) {
+      try {
+        await pool.query(
+          `UPDATE marketplace_profiles SET show_staff_on_booking_page = $1, updated_at = NOW() WHERE salon_id = $2`,
+          [data.show_staff_on_booking_page, salonId]
+        );
+      } catch (err: any) {
+        if (err?.code !== UNDEFINED_COLUMN) throw err;
+      }
+    }
 
     try {
       const { rows } = await pool.query(

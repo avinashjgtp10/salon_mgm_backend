@@ -5,6 +5,7 @@ import { roleMiddleware } from "../../middleware/role.middleware";
 import { subscriptionMiddleware } from "../../middleware/subscription.middleware";
 import { requirePermission, requireAnyPermission } from "../../middleware/permission.middleware";
 import { reportsController } from "./reports.controller";
+import { hideEnquiryAddress } from "../enquiries/enquiryAddressPrivacy";
 
 // ======================================================
 // SALES SUMMARY REPORT (independent report API)
@@ -231,6 +232,12 @@ router.post(
     reportsController.getEwalletReport
 );
 
+router.post(
+    "/ewallet/topups",
+    ...baseGuard, viewReport("view_report_ewallet"),
+    reportsController.getEwalletTopups
+);
+
 // ======================================================
 // CLIENT REVENUE REPORT (independent report API)
 // Reads sales/clients directly — never calls the Appointment API/service.
@@ -339,6 +346,7 @@ router.post(
 router.post(
     "/enquiries",
     ...baseGuard, viewReport("view_report_enquiry_report"),
+    hideEnquiryAddress,
     reportsController.getEnquiryReport
 );
 
@@ -641,6 +649,18 @@ router.post(
     "/appointment-detail",
     ...baseGuard, viewReport("view_report_appointment_detail"),
     reportsController.getAppointmentDetailReport
+);
+
+// ======================================================
+// HOME SERVICE REPORT (independent report API)
+// One row per Home Service booking. The client's address is withheld from
+// anyone the Home Service address rule hides it from.
+// ======================================================
+
+router.post(
+    "/home-service",
+    ...baseGuard, viewReport("view_report_home_service"),
+    reportsController.getHomeServiceReport
 );
 
 // ======================================================

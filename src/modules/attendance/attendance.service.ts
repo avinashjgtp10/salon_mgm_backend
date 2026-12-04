@@ -19,6 +19,7 @@ import {
     StaffPresence,
 } from "./attendance.types";
 import { loadStaffPresence } from "./attendance.presence";
+import { logPunch, snapshotDay, type PunchSource } from "./attendance.undo";
 import { shiftWindow, zonedInstant } from "./staffAttendance.rules";
 import { getIO, salonRoom, salonStaffRoom } from "../../config/socket";
 import { getSalonDateLocale } from "../../config/currency";
@@ -331,7 +332,7 @@ export const attendanceService = {
 
     // ── Check In ──────────────────────────────────────────────────────────────
 
-    async checkIn(salonId: string, body: CheckInBody): Promise<Attendance> {
+    async checkIn(salonId: string, body: CheckInBody, userId?: string): Promise<Attendance> {
         const { staff_id, check_in, status: clientStatus, note, location } = body;
         const checkInTs = check_in || new Date().toISOString();
         const date = new Date(checkInTs).toLocaleDateString("en-CA", { timeZone: await getSalonTimezone(salonId) });
@@ -356,10 +357,12 @@ export const attendanceService = {
             status = calcStatus(checkInTs, null, settings);
         }
 
+        const before = await snapshotDay(salonId, staff_id, date);
         const record = await attendanceRepository.upsertCheckIn({
             salonId, staffId: staff_id, date, checkIn: checkInTs, status, source: "manual", note,
             location: location?.trim() || undefined,
         });
+        await logPunch({ salonId, staffId: staff_id, date, action: "check_in", source: "web", userId, before });
         logger.info("attendance.checkIn", { salonId, staffId: staff_id, date, status });
         void notifyAttendancePunch(record, "in");
         return record;
@@ -367,7 +370,7 @@ export const attendanceService = {
 
     // ── Check Out ─────────────────────────────────────────────────────────────
 
-    async checkOut(salonId: string, body: CheckOutBody): Promise<Attendance> {
+    async checkOut(salonId: string, body: CheckOutBody, userId?: string): Promise<Attendance> {
         const { staff_id, check_out, note, location } = body;
         const checkOutTs = check_out || new Date().toISOString();
         const date = new Date(checkOutTs).toLocaleDateString("en-CA", { timeZone: await getSalonTimezone(salonId) });
@@ -392,10 +395,12 @@ export const attendanceService = {
             if (existing.status === "late" && status === "present") status = "late";
         }
 
+        const before = await snapshotDay(salonId, staff_id, date);
         const record = await attendanceRepository.upsertCheckOut({
             salonId, staffId: staff_id, date, checkOut: checkOutTs, status, hoursWorked: hours, note,
             location: location?.trim() || undefined,
         });
+        await logPunch({ salonId, staffId: staff_id, date, action: "check_out", source: "web", userId, before });
         logger.info("attendance.checkOut", { salonId, staffId: staff_id, date, status, hours });
         void notifyAttendancePunch(record, "out");
         return record;
@@ -409,7 +414,7 @@ export const attendanceService = {
     // A day that was left with an unfinished BREAK is never closed by ignoring that break: the caller must either give the time the break
     // really ended (fix.action "end" + fix.breakEnd) or say that no break was taken (fix.action "discard"). Without one of these the
     // ON_BREAK error stays, and carries the open break so the screen can ask for it.
-    async completeMissedCheckOut(salonId: string, id: string, checkOutTs: string, note?: string, fix: { action?: "end" | "discard"; breakEnd?: string } = {}): Promise<Attendance> {
+    async completeMissedCheckOut(salonId: string, id: string, checkOutTs: string, note?: string, fix: { action?: "end" | "discard"; breakEnd?: string } = {}, userId?: string): Promise<Attendance> {
         const existing = await attendanceRepository.findById(id);
         if (!existing || existing.salon_id !== salonId) throw new AppError(404, "Attendance record not found", "NOT_FOUND");
         if (!existing.check_in) throw new AppError(400, "This day has no check-in to close.", "NOT_CHECKED_IN");
@@ -459,6 +464,8 @@ export const attendanceService = {
             status = calcStatus(existing.check_in, checkOutTs, settings, hours);
             if (existing.status === "late" && status === "present") status = "late";
         }
+        const day = String(existing.date).slice(0, 10);
+        const before = await snapshotDay(salonId, existing.staff_id, day);
         let record: Attendance | null;
         if (breakAction) {
             // Break correction + check-out in one transaction (see closeDayWithBreakFix).
@@ -482,6 +489,7 @@ export const attendanceService = {
                 salonId, staffId: existing.staff_id, date: String(existing.date).slice(0, 10), checkOut: checkOutTs, status, hoursWorked: hours, note,
             });
         }
+        await logPunch({ salonId, staffId: existing.staff_id, date: day, action: "check_out", source: "previous_checkout", userId, before, breaksChanged: !!breakAction });
         logger.info("attendance.completeMissedCheckOut", { salonId, staffId: existing.staff_id, attendanceId: id, status, hours });
         emitAttendanceUpdated(salonId);
         return record;
@@ -489,10 +497,16 @@ export const attendanceService = {
 
     // ── Device / Biometric Push ───────────────────────────────────────────────
 
-    async push(salonId: string, body: PushAttendanceBody): Promise<Attendance> {
+    async push(salonId: string, body: PushAttendanceBody, userId?: string): Promise<Attendance> {
         const { staff_id, check_type, timestamp, source } = body;
         const ts = timestamp || new Date().toISOString();
         const date = new Date(ts).toLocaleDateString("en-CA", { timeZone: await getSalonTimezone(salonId) });
+
+        const before = await snapshotDay(salonId, staff_id, date);
+        const logged = async (record: Attendance, action: "check_in" | "check_out", via: PunchSource = "device") => {
+            await logPunch({ salonId, staffId: staff_id, date, action, source: via, userId, before });
+            return record;
+        };
 
         if (check_type === "in") {
             const onLeave = await attendanceRepository.hasApprovedLeave(staff_id, date);
@@ -501,13 +515,13 @@ export const attendanceService = {
                     salonId, staffId: staff_id, date, status: "on_leave", source, checkIn: ts,
                 });
                 void notifyAttendancePunch(record, "in");
-                return record;
+                return logged(record, "check_in");
             }
             const settings = await attendanceService.getSettings(salonId);
             const status = calcStatus(ts, null, settings);
             const record = await attendanceRepository.upsertCheckIn({ salonId, staffId: staff_id, date, checkIn: ts, status, source });
             void notifyAttendancePunch(record, "in");
-            return record;
+            return logged(record, "check_in");
         }
 
         // check_type === "out"
@@ -518,7 +532,7 @@ export const attendanceService = {
                 salonId, staffId: staff_id, date, status: "present", source, checkOut: ts,
             });
             void notifyAttendancePunch(record, "out");
-            return record;
+            return logged(record, "check_out");
         }
 
         const settings = await attendanceService.getSettings(salonId);
@@ -529,7 +543,7 @@ export const attendanceService = {
             salonId, staffId: staff_id, date, checkOut: ts, status, hoursWorked: hours,
         });
         void notifyAttendancePunch(record, "out");
-        return record;
+        return logged(record, "check_out");
     },
 
     // ── Manual Mark ───────────────────────────────────────────────────────────
@@ -554,19 +568,23 @@ export const attendanceService = {
 
     // ── Edit existing record ──────────────────────────────────────────────────
 
-    async updateRecord(id: string, patch: UpdateAttendanceBody): Promise<Attendance> {
+    async updateRecord(id: string, patch: UpdateAttendanceBody, editor: string, team: boolean): Promise<Attendance> {
         const existing = await attendanceRepository.findById(id);
         if (!existing) throw new AppError(404, "Attendance record not found", "NOT_FOUND");
         // The web Edit dialog always resends the current punches at minute
         // precision, so a punch only counts as changed when its minute differs.
         const changed = (next: string | undefined, current: string | null | undefined) =>
             next !== undefined && (!current || Math.floor(Date.parse(next) / 60_000) !== Math.floor(Date.parse(current) / 60_000));
+        for (const value of [patch.check_in, patch.check_out]) {
+            if (value !== undefined && (typeof value !== "string" || !Number.isFinite(Date.parse(value)))) throw new AppError(400, "Invalid attendance time", "INVALID_TIME");
+        }
         const checkInChanged  = changed(patch.check_in, existing.check_in);
         const checkOutChanged = changed(patch.check_out, existing.check_out);
-        if (existing.break_count && (checkInChanged || checkOutChanged)) throw new AppError(409, "Punch edits cannot overwrite break history.", "HAS_BREAK_HISTORY");
+        if (!team && existing.break_count && (checkInChanged || checkOutChanged)) throw new AppError(409, "Punch edits cannot overwrite break history.", "HAS_BREAK_HISTORY");
 
         const checkIn  = checkInChanged  ? patch.check_in  : existing.check_in  ?? undefined;
         const checkOut = checkOutChanged ? patch.check_out : existing.check_out ?? undefined;
+        if (checkOut && !checkIn) throw new AppError(400, "Enter a check-in before check-out", "INVALID_CHECKOUT");
         if (checkIn && checkOut && Date.parse(checkOut) <= Date.parse(checkIn)) {
             throw new AppError(400, "You cannot check out before the check-in time. Select a time after check-in.", "INVALID_CHECKOUT");
         }
@@ -583,9 +601,10 @@ export const attendanceService = {
         // gross hours equal worked hours here.
         if (patch.status === undefined && (checkInChanged || checkOutChanged) && checkIn && checkOut) {
             const settings = await attendanceService.getSettings(existing.salon_id);
-            finalPatch.status = calcStatus(checkIn, checkOut, settings);
+            const netHours = hoursFromTimestamps(checkIn, checkOut) - (existing.total_break_seconds ?? 0) / 3600;
+            finalPatch.status = calcStatus(checkIn, checkOut, settings, netHours);
         }
-        const saved = await attendanceRepository.updateById(id, finalPatch);
+        const saved = await attendanceRepository.updateById(existing, finalPatch, editor, team);
         emitAttendanceUpdated(existing.salon_id);
         return saved;
     },

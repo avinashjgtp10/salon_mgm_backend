@@ -12,6 +12,8 @@ import type {
   UpdateExpenseBody,
 } from "./cash-management.types";
 import { reportsRepository } from "../reports/reports.repository";
+import { CASH_TOPUP_ENTRIES_UNION, topupsDuringShift, topupsOnDate, TopupsByMethod } from "../ewallet/ewallet.collections";
+import { cashRefundEntriesUnion, refundedDuringShift, refundedOnDate, RefundedByMethod } from "../refunds/refunds.cash";
 
 type DbClient = {
   query: <T = any>(text: string, params?: any[]) => Promise<{ rows: T[]; rowCount: number | null }>;
@@ -148,7 +150,11 @@ async function recalculateCounterById(client: DbClient, counterId: string, salon
   );
 
   const openingBalance = parseFloat(counter.opening_balance ?? "0");
-  const cashRevenue = parseFloat(revenueRows.rows[0]?.total ?? "0");
+  // Cash handed back during this shift leaves the drawer now, whichever day the bill was.
+  const refunded = await refundedDuringShift(client, counter.salon_id, counter.opened_at, counter.closed_at);
+  // E-wallet top-ups paid in cash went into the drawer too.
+  const topups = await topupsDuringShift(client, counter.salon_id, counter.opened_at, counter.closed_at);
+  const cashRevenue = parseFloat(revenueRows.rows[0]?.total ?? "0") + topups.cash.amount - refunded.cash;
   const cashExpense = parseFloat(expenseRows.rows[0]?.total ?? "0");
   const closingBalance = openingBalance + cashRevenue - cashExpense;
 
@@ -169,6 +175,23 @@ async function recalculateCounterById(client: DbClient, counterId: string, salon
   );
 
   return rows[0];
+}
+
+/** Payments plus e-wallet top-ups as recorded; amounts less what was refunded by the same method. */
+function netMethodTotals(
+  row: { upi_count: string; card_count: string; cash_count: string; upi_amount: string; card_amount: string; cash_amount: string } | undefined,
+  refunded: RefundedByMethod,
+  topups: TopupsByMethod,
+) {
+  const net = (amount: string | undefined, added: number, back: number) => Math.round((Number(amount ?? 0) + added - back) * 100) / 100;
+  return {
+    upi_count: Number(row?.upi_count ?? 0) + topups.upi.count,
+    card_count: Number(row?.card_count ?? 0) + topups.card.count,
+    cash_count: Number(row?.cash_count ?? 0) + topups.cash.count,
+    upi_amount: net(row?.upi_amount, topups.upi.amount, refunded.upi),
+    card_amount: net(row?.card_amount, topups.card.amount, refunded.card),
+    cash_amount: net(row?.cash_amount, topups.cash.amount, refunded.cash),
+  };
 }
 
 // Counts how many payments in this counter's session window (opened_at ->
@@ -229,14 +252,11 @@ async function getPaymentMethodCounts(
     [salonId, openedAt, closedAt],
   );
 
-  return {
-    upi_count: Number(rows[0]?.upi_count ?? 0),
-    card_count: Number(rows[0]?.card_count ?? 0),
-    cash_count: Number(rows[0]?.cash_count ?? 0),
-    upi_amount: Number(rows[0]?.upi_amount ?? 0),
-    card_amount: Number(rows[0]?.card_amount ?? 0),
-    cash_amount: Number(rows[0]?.cash_amount ?? 0),
-  };
+  return netMethodTotals(
+    rows[0],
+    await refundedDuringShift(client, salonId, openedAt, closedAt),
+    await topupsDuringShift(client, salonId, openedAt, closedAt),
+  );
 }
 
 // For the WhatsApp close message specifically — unlike getPaymentMethodCounts
@@ -268,6 +288,7 @@ async function getServiceDateBoundedPaymentTotals(
     END
   )`;
 
+  const timeZone = await getSalonTimezone(salonId);
   const { rows } = await client.query<{
     upi_count: string; card_count: string; cash_count: string;
     upi_amount: string; card_amount: string; cash_amount: string;
@@ -291,17 +312,15 @@ async function getServiceDateBoundedPaymentTotals(
      WHERE py.salon_id = $1
        AND py.status IN ('partial', 'completed')
        AND DATE(COALESCE(a.scheduled_at, s.created_at, py.updated_at) AT TIME ZONE $3) = $2::date`,
-    [salonId, targetDateIso, await getSalonTimezone(salonId)],
+    [salonId, targetDateIso, timeZone],
   );
 
-  return {
-    upi_count: Number(rows[0]?.upi_count ?? 0),
-    card_count: Number(rows[0]?.card_count ?? 0),
-    cash_count: Number(rows[0]?.cash_count ?? 0),
-    upi_amount: Number(rows[0]?.upi_amount ?? 0),
-    card_amount: Number(rows[0]?.card_amount ?? 0),
-    cash_amount: Number(rows[0]?.cash_amount ?? 0),
-  };
+  // Money returned on this date comes off this date, even for an older bill.
+  return netMethodTotals(
+    rows[0],
+    await refundedOnDate(client, salonId, targetDateIso, timeZone),
+    await topupsOnDate(client, salonId, targetDateIso, timeZone),
+  );
 }
 
 export async function ensureCashManagementTables(): Promise<void> {
@@ -570,6 +589,7 @@ export const cashManagementRepository = {
   // show each payment rather than only the aggregate figure.
   async listCashIncomeEntries(params: { salonId: string; cashManagementId: string }) {
     const counter = await getCounterContext(pool, params.cashManagementId, params.salonId);
+    const refundEntries = await cashRefundEntriesUnion();
 
     const { rows } = await safeQuery(() =>
       pool.query(
@@ -643,8 +663,10 @@ export const cashManagementRepository = {
             AND COALESCE(cm.price_paid, 0) > 0
             AND cm.purchased_at >= $2::timestamptz
             AND cm.purchased_at <= COALESCE($3::timestamptz, NOW())
+          ${CASH_TOPUP_ENTRIES_UNION}
+          ${refundEntries}
         ) entries
-        WHERE amount > 0
+        WHERE amount <> 0
         ORDER BY occurred_at DESC`,
         [params.salonId, counter.opened_at, counter.closed_at],
       ),

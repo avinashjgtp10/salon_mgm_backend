@@ -13,9 +13,10 @@ export class InvalidLlmReplyError extends Error {
 // letters or digits, or is a long run made of one or two distinct characters.
 export function isDegenerateReply(value: unknown): boolean {
     if (typeof value !== "string") return false;
-    const t = value.replace(/s+/g, "");
+    const t = value.replace(/\s+/g, "");
     if (t.length === 0) return false;
-    if (!/[p{L}p{N}]/u.test(t)) return true;
+    // \p{L} / \p{N} = a letter or number in any script, so Hindi and Arabic answers count too.
+    if (!/[\p{L}\p{N}]/u.test(t)) return true;
     return t.length >= 30 && new Set(t).size <= 2;
 }
 

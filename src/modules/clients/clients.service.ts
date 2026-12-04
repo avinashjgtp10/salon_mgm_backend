@@ -13,6 +13,8 @@ import { membershipsService } from "../memberships/memberships.service";
 import { whatsappAutomationService } from "../whatsapp-automation/whatsapp-automation.service";
 import { waScheduledMessagesService } from "../whatsapp-automation/wa-scheduled-messages.service";
 import pool from "../../config/database";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import netPool from "../refunds/refunds.netPool";
 import logger from "../../config/logger";
 import {
     Client,
@@ -106,7 +108,7 @@ async function attachExtendedProfile(
             )
             : Promise.resolve(null),
         includeSet.has("history")
-            ? pool.query(
+            ? netPool.query(
                 `SELECT COALESCE(SUM(
                     GREATEST(0, paid_amount - COALESCE(ewallet_used, 0) - COALESCE(membership_wallet_used, 0))
                  ), 0) AS total_revenue

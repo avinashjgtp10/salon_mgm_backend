@@ -22,6 +22,7 @@ import paymentTrackingRoutes from "../payment-tracking/payment-tracking.routes";
 import paymentGatewayRoutes from "../payment-gateway/payment-gateway.routes";
 import billingIssuesRoutes from "../billing-issues/billing-issues.routes";
 import platformIntegrationsRoutes from "../platform-integrations/platform-integrations.routes";
+import { platformAnalyticsAdminRoutes } from "../platform-analytics/platform-analytics.routes";
 import subscriptionInvoiceRoutes from "../subscription-invoices/subscription-invoices.routes";
 import clientAnnouncementsRoutes from "../client-announcements/client-announcements.routes";
 import marketingLogsRoutes from "../marketing-logs/marketing-logs.routes";
@@ -70,6 +71,8 @@ router.use("/payment-gateway", paymentGatewayRoutes);
 router.use("/billing-issues", billingIssuesRoutes);
 // Platform-wide Google sign-in + billing-email settings, secrets stored encrypted.
 router.use("/platform-integrations", platformIntegrationsRoutes);
+// SalonOx's own Google Analytics Measurement ID.
+router.use("/platform-analytics", platformAnalyticsAdminRoutes);
 router.use("/subscription-invoices", subscriptionInvoiceRoutes);
 // Client Announcements: picks the platform salon and copies salon owners into its client list.
 router.use("/client-announcements", clientAnnouncementsRoutes);

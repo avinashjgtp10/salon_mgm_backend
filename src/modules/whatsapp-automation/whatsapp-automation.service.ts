@@ -4,6 +4,7 @@
 
 import { maskPhone } from '../utils/mask.util';
 import logger from '../../config/logger'
+import { phoneRuleForDialCode } from '../../config/phoneRules'
 import { whatsappMetaApi } from '../marketing/whatsapp/shared/whatsapp.api'
 import { configRepository } from '../marketing/whatsapp/config/config.repository'
 import { whatsappAutomationRepository } from './whatsapp-automation.repository'
@@ -24,7 +25,11 @@ export function formatPhone(phone: string, countryCode?: string | null): string 
   const digits = phone.replace(/\D/g, '')
   if (countryCode) {
     const cc = countryCode.replace(/\D/g, '')
-    if (digits.startsWith(cc)) return digits
+    // A national number can itself begin with the dial code's digits (India: 91xxxxxxxx with +91). Where the national
+    // length is fixed, a number of exactly that length has no dial code on it yet.
+    const rule = phoneRuleForDialCode(cc)
+    const isNational = rule.minLength === rule.nationalLength && digits.length === rule.nationalLength
+    if (digits.startsWith(cc) && !isNational) return digits
     return cc + digits
   }
   // Default to India if no country code provided

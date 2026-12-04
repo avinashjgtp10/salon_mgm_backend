@@ -14,6 +14,10 @@ export type CreateProviderPaymentParams = {
   paymentMode?: PosPaymentMode | null;
   // Customer's mobile number, if known — Paytm sends the receipt to it.
   customerPhone?: string | null;
+  // The stored request this payment belongs to — Tabby keeps its own provider
+  // record (tabby_payments) and links it back to the request and the bill.
+  requestId?: string;
+  appointmentId?: string | null;
 };
 
 /**

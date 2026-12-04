@@ -60,8 +60,21 @@ const KNOWN_SERVICE_KEYS = new Set([
   "price_type", "price", "duration", "is_active",
   "online_booking", "commission_enabled", "resource_required",
   "commission_rate", "commission_kind", "reminder_after_days", "gender_preference",
+  "home_service_enabled", "home_service_price", "home_service_travel_minutes",
   "staff_ids", "consumables_used",
 ]);
+
+// Turning Home Service on needs both a price and a travel time in the same request.
+function validateHomeService(b: Record<string, unknown>): void {
+  if (!isOptionalBool(b.home_service_enabled)) throw new AppError(400, "home_service_enabled must be a boolean", "VALIDATION_ERROR");
+  const price = b.home_service_price;
+  if (price !== undefined && price !== null && !(typeof price === "number" && Number.isFinite(price) && price > 0))
+    throw new AppError(400, "home_service_price must be a positive number or null", "VALIDATION_ERROR");
+  if (!isOptionalPositiveIntOrNull(b.home_service_travel_minutes))
+    throw new AppError(400, "home_service_travel_minutes must be a positive integer or null", "VALIDATION_ERROR");
+  if (b.home_service_enabled === true && (!price || !b.home_service_travel_minutes))
+    throw new AppError(400, "home_service_price and home_service_travel_minutes are required for a home service", "VALIDATION_ERROR");
+}
 
 // A per-service commission override is only meaningful as a (rate, kind) pair.
 // Both null clears it; one without the other is rejected rather than half-saved,
@@ -121,13 +134,14 @@ export const validateCreateService = (req: Request, _res: Response, next: NextFu
     if (!isOptionalPositiveIntOrNull(b.reminder_after_days)) throw new AppError(400, "reminder_after_days must be a positive integer or null", "VALIDATION_ERROR");
     if (!isEnum(b.gender_preference, ["unisex", "female", "male"])) throw new AppError(400, "gender_preference must be: unisex | female | male", "VALIDATION_ERROR");
     validateCommissionOverride(b);
+    validateHomeService(b);
     validateUuidArray(b.staff_ids, "staff_ids");
     validateConsumablesUsed(b.consumables_used, "consumables_used");
     return next();
   } catch (err) { return next(err); }
 };
 
-export const validateUpdateService = (req: Request, _res: Response, next: NextFunction) => {
+export const validateUpdateService =(req: Request, _res: Response, next: NextFunction) => {
   try {
     const b = req.body;
     warnUnknownKeys(b, "PATCH /services/:id");
@@ -146,6 +160,7 @@ export const validateUpdateService = (req: Request, _res: Response, next: NextFu
     if (!isOptionalPositiveIntOrNull(b.reminder_after_days)) throw new AppError(400, "reminder_after_days must be a positive integer or null", "VALIDATION_ERROR");
     if (!isEnum(b.gender_preference, ["unisex", "female", "male"])) throw new AppError(400, "gender_preference must be: unisex | female | male", "VALIDATION_ERROR");
     validateCommissionOverride(b);
+    validateHomeService(b);
     validateUuidArray(b.staff_ids, "staff_ids");
     validateConsumablesUsed(b.consumables_used, "consumables_used");
     return next();

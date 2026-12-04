@@ -50,9 +50,13 @@ import profileRoutes from "./modules/profile/profile.routes";
 import inboxRouter from './modules/marketing/whatsapp/inbox/inbox.routes';
 import salonDashboardRoutes from "./modules/salon-dashboard/salon-dashboard.routes";
 import paymentsRoutes from "./modules/payments/payments.routes";
+import refundsRoutes from "./modules/refunds/refunds.routes";
 import posPaymentsRoutes from "./modules/pos-payments/pos-payments.routes";
 import paymentSettingsRoutes from "./modules/payment-settings/payment-settings.routes";
 import paymentMethodsRoutes from "./modules/payment-methods/payment-methods.routes";
+import tabbyRoutes from "./modules/tabby/tabby.routes";
+import tabbyWebhookRoutes from "./modules/tabby/tabby.webhook";
+import tabbyPublicRoutes from "./modules/tabby/tabby.public";
 import couponsRoutes from "./modules/coupons/coupons.routes";
 import couponDesignsRoutes from "./modules/coupon-designs/coupon-designs.routes";
 import brandKitRoutes from "./modules/brand-kit/brand-kit.routes";
@@ -65,6 +69,7 @@ import reviewsRoutes from './modules/reviews/reviews.routes'
 import reviewsPublicRoutes from './modules/reviews/reviews.public.routes'
 import botRoutes from "./modules/bot/bot.routes";
 import aiAssistantRoutes from "./modules/ai-assistant/ai-assistant.routes";
+import waReceptionistRoutes from "./modules/wa-receptionist/receptionist.routes";
 import botQuestionsRoutes from "./modules/bot/bot-questions.routes";
 import waAutomationRoutes from "./modules/whatsapp-automation/whatsapp-automation.routes";
 import waScheduledMessagesRoutes from "./modules/whatsapp-automation/wa-scheduled-messages.routes";
@@ -88,6 +93,7 @@ import { ensureCashManagementTables } from "./modules/cash-management/cash-manag
 import digitalMenuRoutes from "./modules/digital-menu/digital-menu.routes";
 import { ensureTable as ensureDigitalMenuTables } from "./modules/digital-menu/digital-menu.repository";
 import superAdminRoutes from "./modules/super-admin/super-admin.routes";
+import { platformAnalyticsPublicRoutes } from "./modules/platform-analytics/platform-analytics.routes";
 import branchOwnerRoutes from "./modules/branch-owner/branch-owner.routes";
 import { ensureBranchOwnerTables } from "./modules/branch-owner/branch-owner.repository";
 import demoRequestsRoutes from "./modules/demo-requests/demo-requests.routes";
@@ -101,10 +107,10 @@ import deploymentAnnouncementsRoutes from "./modules/deployment-announcements/de
 import appVersionRoutes from "./modules/app-version/app-version.routes";
 import enquiriesRoutes from "./modules/enquiries/enquiries.routes";
 import mediaRoutes from "./modules/media/media.routes";
-import { emailService } from "./modules/utils/email.service";
+import activityLogsRoutes from "./modules/activity-logs/activity-logs.routes";
+import { activityLogger } from "./modules/activity-logs/activity-logs.middleware";
 import swaggerUi from "swagger-ui-express";
 import path from "path";
-import { dateLocale } from "./config/currency";
 
 // ── Subscription gate ──────────────────────────────────────────────────────────
 import { enforceSubscription } from "./middleware/subscription.middleware";
@@ -204,6 +210,9 @@ if (config.env === "development") {
   app.use(morgan("dev"));
 }
 
+// Salon Activity Log: records successful add/edit/update/delete requests. Must come before the routes.
+app.use(activityLogger);
+
 // Health check
 app.get("/health", (_req, res) => {
   res.json({
@@ -211,51 +220,6 @@ app.get("/health", (_req, res) => {
     message: "Server is healthy",
     timestamp: new Date().toISOString(),
   });
-});
-
-// ── Test email endpoint (development only) ─────────────────────────────────────
-app.get("/api/v1/test-email", async (_req, res) => {
-  const smtpInfo = {
-    host: config.smtp.host,
-    port: config.smtp.port,
-    user: config.smtp.user,
-    from: config.smtp.from,
-    passLen: config.smtp.pass?.length ?? 0,
-  };
-  logger.info("[test-email] SMTP config:", smtpInfo);
-
-  try {
-    // Step 1: verify SMTP connection
-    try {
-      await emailService.verifyConnection();
-      logger.info("[test-email] SMTP connection verified OK");
-    } catch (verifyErr: any) {
-      logger.error("[test-email] SMTP verify FAILED:", verifyErr?.message ?? verifyErr);
-      return res.status(500).json({
-        success: false,
-        step: "smtp_verify",
-        error: verifyErr?.message ?? "SMTP connection failed",
-        smtpInfo,
-      });
-    }
-
-    // Step 2: send test email — use query param ?to=owner@email.com or defaults to smtp user for diagnostics only
-    const testTo = ((_req as any).query?.to as string) || config.smtp.user;
-    await emailService.sendNewAppointmentEmail({
-      to:            testTo,
-      salonName:     "Test Salon",
-      clientName:    "Test Client",
-      services:      "Haircut, Styling",
-      date:          new Date().toLocaleDateString(dateLocale()),
-      time:          new Date().toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }),
-      appointmentId: "TEST-001",
-    });
-    logger.info("[test-email] Test email sent successfully to", testTo);
-    return res.json({ success: true, message: `Test email sent to ${testTo}`, smtpInfo });
-  } catch (err: any) {
-    logger.error("[test-email] sendMail FAILED:", err?.message ?? err);
-    return res.status(500).json({ success: false, step: "send_mail", error: err?.message ?? "Unknown error", smtpInfo });
-  }
 });
 
 // ✅ API ROUTES (MUST be before 404)
@@ -322,15 +286,23 @@ app.use("/api/v1/dashboard", salonDashboardRoutes);
 app.use("/api/v1/coupons", couponsRoutes);
 app.use("/api/v1/coupon-designs", couponDesignsRoutes);
 app.use("/api/v1/brand-kit", brandKitRoutes);
+// Public (no login): Tabby calls this, authenticated by the per-salon secret header.
+// Mounted BEFORE paymentsRoutes so that router's auth never sees it.
+app.use("/api/v1/payments/tabby", tabbyWebhookRoutes);
 app.use("/api/v1/payments", paymentsRoutes);
+app.use("/api/v1/refunds", refundsRoutes);
 app.use("/api/v1/pos-payments", posPaymentsRoutes);
 app.use("/api/v1/payment-settings", paymentSettingsRoutes);
 app.use("/api/v1/payment-methods", paymentMethodsRoutes);
+app.use("/api/v1/payment-gateways/tabby", tabbyRoutes);
+// Public (no login): the booking page's "Pay with Tabby" calls.
+app.use("/api/v1/booking-payments/tabby", tabbyPublicRoutes);
 app.use("/api/v1/blocked-times", blockedTimesRoutes);
 app.use("/api/v1/assets", assetsRoutes);
 app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/bot", botRoutes);
 app.use("/api/v1/ai-assistant", aiAssistantRoutes);
+app.use("/api/v1/wa-receptionist", waReceptionistRoutes);
 app.use("/api/v1/bot-questions", botQuestionsRoutes);
 app.use("/api/report", reportsRoutes);
 app.use("/api/v1/reports", legacyReportsRoutes);
@@ -347,6 +319,7 @@ app.use("/api/v1/ewallet", ewalletRoutes);
 app.use("/api/v1/reward-points", rewardPointsRoutes);
 app.use("/api/v1/referral", referralRoutes);
 app.use("/api/v1/super-admin", superAdminRoutes);
+app.use("/api/v1/platform-analytics", platformAnalyticsPublicRoutes);
 app.use("/api/v1/branch-owner", branchOwnerRoutes);
 app.use("/api/v1/demo-requests", demoRequestsRoutes);
 app.use("/api/v1/support", supportRoutes);
@@ -367,6 +340,7 @@ app.use("/api/v1/deployment-announcements", deploymentAnnouncementsRoutes);
 app.use("/api/v1/app", appVersionRoutes);
 app.use("/api/v1/enquiries", enquiriesRoutes);
 app.use("/api/v1/media", mediaRoutes);
+app.use("/api/v1/activity-logs", activityLogsRoutes);
 
 const swaggerDocument = require(path.join(__dirname, "../docs/api/swagger-gen.json"));
 app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocument));

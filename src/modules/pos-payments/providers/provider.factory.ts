@@ -4,6 +4,8 @@ import { PosProviderId } from '../pos-payments.types';
 import { PaymentProvider } from './provider.types';
 import { ManualProvider } from './manual.provider';
 import { PaytmProvider } from './paytm.provider';
+import { TabbyProvider } from './tabby.provider';
+import { tabbyService } from '../../tabby/tabby.service';
 
 export const providerFactory = {
   /**
@@ -19,6 +21,15 @@ export const providerFactory = {
     followUp?: { environment?: string | null },
   ): Promise<PaymentProvider> {
     if (provider === 'manual') return new ManualProvider();
+
+    if (provider === 'tabby') {
+      // Tabby keeps its own encrypted credentials (payment_gateway_configs), not
+      // payment_provider_configs. A follow-up on an existing payment uses the
+      // environment it was created in; a new payment uses the salon's active one.
+      const snapshot = followUp?.environment;
+      const environment = snapshot === 'TEST' || snapshot === 'LIVE' ? snapshot : await tabbyService.getPosEnvironment(salonId);
+      return new TabbyProvider(salonId, environment);
+    }
 
     const config = await paymentSettingsRepository.findProviderConfig(salonId, provider);
     if (!config || (!followUp && !config.is_enabled)) {

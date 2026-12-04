@@ -8,8 +8,11 @@ import {
     validateCreateAppointment, validateUpdateAppointment, validateCheckoutAppointment,
     validateUpdateItemStatus, validateHandoffItem,
 } from "./appointments.validator";
+import { hideHomeServiceAddress, protectHomeServiceAddress, protectHomeServiceStaff, protectHomeServiceHandoff } from "./homeServiceAddress";
 
 const router = Router();
+// Applies to every response below; it reads req.user when the response is sent.
+router.use(hideHomeServiceAddress);
 const ownerAdminStaff = roleMiddleware("salon_owner", "admin", "staff");
 
 // create_sales is OR'd in for the same reason as :id/checkout below — Quick
@@ -25,13 +28,14 @@ router.post("/", authMiddleware, ownerAdminStaff, requireAnyPermission(["create_
 router.get("/", authMiddleware, ownerAdminStaff, requireAnyPermission(["view_calendar", "view_dashboard_appointments"]), appointmentsController.list);
 router.get("/export", authMiddleware, ownerAdminStaff, requirePermission("view_calendar"), requireExportFormatPermission(["csv", "excel"], "csv"), appointmentsController.exportAppointments);
 router.post("/bulk-delete", authMiddleware, ownerAdminStaff, requirePermission("delete_appointment"), appointmentsController.bulkDelete);
+router.post("/held-stock", authMiddleware, ownerAdminStaff, requireAnyPermission(["delete_appointment", "cancel_appointment"]), appointmentsController.heldStock);
 router.get("/:id", authMiddleware, ownerAdminStaff, requirePermission("view_appointment"), appointmentsController.getById);
 // create_sales is OR'd in for the same reason as :id/checkout below — editing
 // an in-progress Quick Sale walk-in appointment (e.g. adding another item
 // before checkout) goes through this same route.
 // requirePaidBillEditPermission adds the separate edit_paid_bill check when the
 // appointment is already paid (staff only) — see appointments.guards.ts.
-router.patch("/:id", authMiddleware, ownerAdminStaff, requireAnyPermission(["edit_appointment", "create_sales"]), requirePaidBillEditPermission, validateUpdateAppointment, appointmentsController.update);
+router.patch("/:id", authMiddleware, ownerAdminStaff, requireAnyPermission(["edit_appointment", "create_sales"]), requirePaidBillEditPermission, validateUpdateAppointment, protectHomeServiceStaff, protectHomeServiceAddress, appointmentsController.update);
 router.post("/:id/cancel", authMiddleware, roleMiddleware("salon_owner", "admin", "staff", "client"), requirePermission("cancel_appointment"), appointmentsController.cancel);
 router.delete("/:id", authMiddleware, ownerAdminStaff, requirePermission("delete_appointment"), appointmentsController.delete);
 // Gated by edit_appointment ("Edit & Payment Appointment"), not
@@ -67,7 +71,7 @@ router.patch(
 router.post(
     "/:id/items/:itemId/handoff",
     authMiddleware, ownerAdminStaff, requirePermission("edit_appointment"),
-    requireParticipatingStaff, validateHandoffItem,
+    requireParticipatingStaff, validateHandoffItem, protectHomeServiceHandoff,
     appointmentsController.handoffItem,
 );
 

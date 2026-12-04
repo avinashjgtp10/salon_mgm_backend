@@ -55,11 +55,12 @@ router.get("/catalog", async (_req, res, next) => {
 })
 
 // Public: the active duration options (3 / 6 / 12 months or custom) of every plan, with base price, GST and the final price.
-router.get("/duration-options", async (_req, res, next) => {
+// ?country=US adds each option's own price for that country (`local`), where Super Admin saved one.
+router.get("/duration-options", async (req, res, next) => {
     try {
         // Never cached: a price, GST or active-status change in Super Admin must show on the website on the next load.
         res.set("Cache-Control", "no-store")
-        res.json({ success: true, data: await subscriptionDurationsService.listPublic() })
+        res.json({ success: true, data: await subscriptionDurationsService.listPublic(req.query.country) })
     } catch (err) { next(err) }
 })
 
@@ -173,7 +174,7 @@ router.post("/duration-orders", authMiddleware, async (req: any, res, next) => {
             if (!salon) throw err
             salonId = salon.id
         }
-        res.json({ success: true, data: await subscriptionDurationsService.createOrder(salonId, req.user.userId, req.body?.option_id, req.body?.plan) })
+        res.json({ success: true, data: await subscriptionDurationsService.createOrder(salonId, req.user.userId, req.body?.option_id, req.body?.plan, { country: req.body?.country, currency: req.body?.currency }) })
     } catch (err) { next(err) }
 })
 router.post("/duration-orders/:id/verify", authMiddleware, billingRoute((salonId, req) => subscriptionDurationsService.verify(salonId, String(req.params.id), req.body ?? {})))

@@ -363,6 +363,7 @@ const SALON_CLEAR_DATA_TABLES = [
   "marketplace_bookings", "marketplace_booking_settings", "marketplace_features",
   "marketplace_images", "marketplace_locations", "marketplace_working_hours",
   "marketplace_listings", "marketplace_profiles",
+  "booking_page_visits",
 
   // Branches (operational locations, not onboarding config)
   "branch_holidays", "branch_timings", "branch_owner_salons", "branches",

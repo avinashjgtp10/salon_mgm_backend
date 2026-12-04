@@ -1,4 +1,6 @@
 import { reportsRepository } from "./reports.repository";
+import { payrollService } from "../payroll/payroll.service";
+import type { StaffPayrollSummary } from "../payroll/payroll.types";
 import {
     resolveDateRange,
     round2,
@@ -2652,16 +2654,75 @@ async getPayrollHistoryReport(
     salonId: string,
     filters: PayrollHistoryReportFilters
 ): Promise<PayrollHistoryReportResponse> {
-    const [stats, rowsResult, filtersAvailable] = await Promise.all([
-        reportsRepository.getPayrollHistoryReportStats(salonId, filters),
-        reportsRepository.getPayrollHistoryReportRows(salonId, filters),
+    // payroll_entries.base_salary / commission / tips are NOT the source of truth: they stay 0 unless someone manually adjusted
+    // them, because the Payroll page recomputes them live (see payrollEntryRepository.ensureForPeriod). Reading them straight
+    // from the table is why this report showed 0 Commission and 0 Tips. So: take every matching entry, replace those figures
+    // with the Payroll page's own live ones (payrollService.getStaffSummary, one call per distinct period), then work out the
+    // payment status, the totals and the page from the corrected rows.
+    const wanted = (filters.payment_statuses && filters.payment_statuses.length > 0
+        ? filters.payment_statuses
+        : filters.payment_status ? [filters.payment_status] : []).map((s) => s.toLowerCase());
+
+    const [all, filtersAvailable] = await Promise.all([
+        reportsRepository.getPayrollHistoryReportRows(salonId, { ...filters, payment_status: undefined, payment_statuses: undefined, is_export: true }),
         reportsRepository.getPayrollHistoryFiltersAvailable(salonId),
     ]);
 
+    const periods = Array.from(new Set(all.items.map((r) => `${r.period_start}|${r.period_end}`)));
+    const summaryByPeriod = new Map<string, Map<string, StaffPayrollSummary>>();
+    await Promise.all(periods.map(async (key) => {
+        const [start, end] = key.split("|");
+        try {
+            const summaries = await payrollService.getStaffSummary(salonId, start, end);
+            summaryByPeriod.set(key, new Map(summaries.map((s) => [s.staff_id, s])));
+        } catch {
+            // A period we can't recompute keeps the stored figures rather than failing the whole report.
+        }
+    }));
+
+    const corrected = all.items.map((row) => {
+        const live = summaryByPeriod.get(`${row.period_start}|${row.period_end}`)?.get(row.staff_id);
+        if (!live) return row; // e.g. a staff member who is no longer active: keep what is stored
+        const net_pay = round2(live.net_salary);
+        // A period that was settled through Pay stays Paid, even if a live figure has moved a little since.
+        const settled = live.status === "paid";
+        const pending_amount = settled ? 0 : round2(Math.max(net_pay - row.paid_amount, 0));
+        const payment_status = settled ? "paid" : row.paid_amount <= 0 ? "unpaid" : pending_amount <= 0 ? "paid" : "partial";
+        return {
+            ...row,
+            base_salary: round2(live.base_salary),
+            commission: round2(live.commission_total),
+            tips: round2(live.tips_total),
+            bonus: round2(live.bonus),
+            salary_advance: round2(live.salary_advance),
+            deductions: round2(live.deductions),
+            net_pay,
+            pending_amount,
+            payment_status,
+        };
+    });
+
+    const kept = wanted.length > 0 ? corrected.filter((r) => wanted.includes(r.payment_status)) : corrected;
+
+    const page = Math.max(1, Number(filters.page ?? 1));
+    const requestedLimit = Math.max(1, Number(filters.limit ?? 25));
+    const limit = filters.is_export ? Math.max(kept.length, 1) : Math.min(requestedLimit, 200);
+    const pageRows = filters.is_export ? kept : kept.slice((page - 1) * limit, page * limit);
+
     return {
-        rows: rowsResult.items,
-        pagination: rowsResult.pagination,
-        stats,
+        rows: pageRows,
+        pagination: {
+            total: kept.length,
+            page: filters.is_export ? 1 : page,
+            limit,
+            total_pages: Math.max(1, Math.ceil(kept.length / limit)),
+        },
+        stats: {
+            total_entries: kept.length,
+            total_net_payroll: round2(kept.reduce((s, r) => s + r.net_pay, 0)),
+            total_paid: round2(kept.reduce((s, r) => s + r.paid_amount, 0)),
+            total_pending: round2(kept.reduce((s, r) => s + r.pending_amount, 0)),
+        },
         filters_available: filtersAvailable,
     };
 },

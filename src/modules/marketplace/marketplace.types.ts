@@ -57,6 +57,19 @@ export type MarketplaceProfile = {
   // Migration/add_marketplace_booking_headline.sql has run; null = defaults.
   booking_headline?: string | null;
   booking_subheadline?: string | null;
+  // The salon's own booking link — optional until
+  // Migration/add_marketplace_custom_booking_url.sql has run; null = the SalonOx link.
+  custom_booking_url?: string | null;
+  // Meta Pixel for the public booking page — optional until
+  // Migration/add_marketplace_meta_pixel.sql has run.
+  meta_pixel_id?: string | null;
+  meta_pixel_enabled?: boolean;
+  meta_pixel_require_consent?: boolean;
+  // Google Analytics for the public booking page — optional until
+  // Migration/add_google_analytics.sql has run.
+  ga_measurement_id?: string | null;
+  ga_enabled?: boolean;
+  ga_require_consent?: boolean;
   // Status
   is_published: boolean;
   created_at: string;
@@ -68,6 +81,27 @@ export type UpsertHeadlineBody = {
   booking_headline: string | null;
   /** Line under the title; null/empty = built-in default. */
   booking_subheadline: string | null;
+};
+
+export type UpsertBookingUrlBody = {
+  /** https link to the salon's own booking page; null = the SalonOx link. */
+  custom_booking_url: string | null;
+};
+
+export type UpsertMetaPixelBody = {
+  /** Digits only; null = no Pixel saved. */
+  meta_pixel_id: string | null;
+  meta_pixel_enabled: boolean;
+  /** Ask the visitor before loading anything from Meta. */
+  meta_pixel_require_consent: boolean;
+};
+
+export type UpsertGoogleAnalyticsBody = {
+  /** "G-XXXXXXXXXX"; null = none saved. */
+  ga_measurement_id: string | null;
+  ga_enabled: boolean;
+  /** Ask the visitor before loading anything from Google. */
+  ga_require_consent: boolean;
 };
 
 export type UpsertThemeBody = {
@@ -98,6 +132,7 @@ export type UpsertBookingPolicyBody = {
   slot_interval_minutes?: number;
   allow_same_day_booking?: boolean;
   allow_multiple_services?: boolean;
+  show_staff_on_booking_page?: boolean;
 };
 
 // ─── Business Location ────────────────────────────────────────────────────────

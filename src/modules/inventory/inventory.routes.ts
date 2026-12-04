@@ -45,6 +45,7 @@ import {
 } from "./product-audit.validator";
 import {
     validateCreateStockLedgerEntry,
+    validateCreateStockTransfer,
     validateUpdateStockLedgerEntry,
 } from "./stock-ledger.validator";
 
@@ -888,6 +889,17 @@ router.post(
     stockLedgerAdjustment,
     validateCreateStockLedgerEntry,
     stockLedgerController.create
+);
+
+// Branch-to-branch transfer: one call writes both the transfer_out and transfer_in rows. It is a kind of stock
+// adjustment, so it uses the same permission.
+router.post(
+    "/stock-ledger/transfer",
+    authMiddleware,
+    roleMiddleware("salon_owner", "admin", "staff"),
+    stockLedgerAdjustment,
+    validateCreateStockTransfer,
+    stockLedgerController.createTransfer
 );
 
 router.get(

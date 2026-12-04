@@ -1,3 +1,4 @@
+import { dbDate } from "../subscription-billing/plan-tier";
 import pool from "../../config/database";
 import { billingSchemaReady } from "../subscription-pricing/billing-schema";
 
@@ -18,6 +19,17 @@ export const salonSubscriptionRepository = {
             [planId]
         );
         return rows[0] ?? null;
+    },
+
+    // The saved countries that decide a salon's billing currency: its owner's account and the salon itself.
+    async billingCountries(salonId: string): Promise<{ user_country: string | null; salon_country: string | null }> {
+        const { rows } = await pool.query(
+            `SELECT u.country AS user_country, sa.country AS salon_country
+             FROM salons sa LEFT JOIN users u ON u.id = sa.owner_id
+             WHERE sa.id = $1`,
+            [salonId]
+        );
+        return rows[0] ?? { user_country: null, salon_country: null };
     },
 
     // Who to tell when a plan is given to the salon: its owner.
@@ -104,7 +116,7 @@ export const salonSubscriptionRepository = {
 
     // The salon's current subscription: the newest active/trialing row, whether or not its end date has passed
     // (an expired one can be revived by moving its end date forward). Locked FOR UPDATE inside the caller's txn.
-    async adjustExpiry(salonId: string, newEnd: Date) {
+    async adjustExpiry(salonId: string, computeEnd: (currentEnd: Date | null) => Date) {
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
@@ -118,7 +130,11 @@ export const salonSubscriptionRepository = {
             );
             const row = rows[0];
             if (!row) { await client.query("ROLLBACK"); return null; }
-            if (row.current_period_start && newEnd.getTime() <= new Date(row.current_period_start).getTime()) {
+            // Computed from the locked row, so two extensions made at once both count.
+            const previousEnd = row.status === "trialing" ? row.trial_end ?? row.current_period_end : row.current_period_end ?? row.trial_end;
+            const newEnd = computeEnd(dbDate(previousEnd));
+            const start = dbDate(row.current_period_start);
+            if (start && newEnd.getTime() <= start.getTime()) {
                 await client.query("ROLLBACK");
                 return "before_start" as const;
             }
@@ -134,7 +150,7 @@ export const salonSubscriptionRepository = {
                 [row.id, newEnd.toISOString()]
             );
             await client.query("COMMIT");
-            return { previous_end: row.status === "trialing" ? row.trial_end : row.current_period_end, updated: upd.rows[0] };
+            return { previous_end: previousEnd, updated: upd.rows[0] };
         } catch (err) {
             await client.query("ROLLBACK");
             throw err;

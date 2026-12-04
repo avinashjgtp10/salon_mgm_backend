@@ -58,6 +58,15 @@ const byIpRead = new RateLimiterRedis({
   blockDuration: 60,
 });
 
+// Page counts have their own allowance, so counting can never use up a customer's booking or page-load allowance.
+const byIpVisit = new RateLimiterRedis({
+  storeClient: redis,
+  keyPrefix: "booking_visit_ip",
+  points: 120,
+  duration: 60,
+  blockDuration: 60,
+});
+
 const clientIp = (req: Request): string =>
   (req.ip || req.socket?.remoteAddress || "unknown").toString();
 
@@ -103,6 +112,17 @@ export async function bookingWriteRateLimit(req: Request, res: Response, next: N
     }
     logger.warn("[booking-rate-limit] blocked booking attempt", { ip, salonId });
     return tooMany(res, rejection?.msBeforeNext ?? 60_000);
+  }
+}
+
+/** Guards the page-count endpoint. A request over the limit is dropped quietly: it is not the customer's problem. */
+export async function bookingVisitRateLimit(req: Request, res: Response, next: NextFunction) {
+  try {
+    await byIpVisit.consume(clientIp(req));
+    return next();
+  } catch (rejection: any) {
+    if (rejection instanceof Error) return next(); // fail open
+    return res.status(204).end();
   }
 }
 

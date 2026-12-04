@@ -199,11 +199,13 @@ export const stockReconciliationService = {
         salonId: string;
         search?: string;
         categoryId?: string;
+        dateFrom?: string;
+        dateTo?: string;
     }): Promise<StockReconciliationRow[]> {
-        const { branchId, salonId, search, categoryId } = params;
+        const { branchId, salonId, search, categoryId, dateFrom, dateTo } = params;
         if (!branchId) throw new AppError(400, "branch_id is required", "VALIDATION_ERROR");
         logger.info("stockReconciliationService.list called", { branchId, salonId });
-        return stockReconciliationRepository.list(branchId, salonId, search, categoryId);
+        return stockReconciliationRepository.list(branchId, salonId, search, categoryId, dateFrom, dateTo);
     },
 };
 

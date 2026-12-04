@@ -11,6 +11,7 @@ import {
   validateUpsertLocation, validateUpsertWorkingHours,
   validateAddImage, validateReorderImages, validateUpsertFeatures,
   validateUpsertBookingPolicy, validateSetStaffVisibility, validateUpsertTheme, validateUpsertHeadline,
+  validateUpsertBookingUrl, validateUpsertMetaPixel, validateUpsertGoogleAnalytics, validateStatsRange,
 } from "./marketplace.validator";
 
 const router  = Router();
@@ -47,12 +48,22 @@ router.post("/onboarding/submit",                  auth, ownerOrAdmin,    manage
 // ── Full profile ──────────────────────────────────────────────────────────────
 router.get("/profile",          auth, ownerAdminStaff, viewMarketplace, marketplaceController.getProfile);
 
+// ── Booking page counts ───────────────────────────────────────────────────────
+router.get("/booking-page-stats", auth, ownerAdminStaff, viewMarketplace, validateStatsRange, marketplaceController.getBookingPageStats);
+
 // ── Essentials & About ────────────────────────────────────────────────────────
 router.put("/essentials",       auth, ownerAdminStaff, manageMarketplace, validateUpsertEssentials, marketplaceController.upsertEssentials);
 router.put("/about",            auth, ownerAdminStaff, manageMarketplace, validateUpsertAbout,      marketplaceController.upsertAbout);
 router.put("/booking-policy",   auth, ownerAdminStaff, manageMarketplace, validateUpsertBookingPolicy, marketplaceController.upsertBookingPolicy);
+router.put("/google-analytics", auth, ownerAdminStaff, manageMarketplace, validateUpsertGoogleAnalytics, marketplaceController.upsertGoogleAnalytics);
+router.get("/google-analytics/connection", auth, ownerAdminStaff, viewMarketplace,   marketplaceController.getGoogleAnalyticsConnection);
+router.get("/google-analytics/realtime",   auth, ownerAdminStaff, viewMarketplace,   marketplaceController.getGoogleAnalyticsRealtime);
+router.get("/google-analytics/report",     auth, ownerAdminStaff, viewMarketplace,   marketplaceController.getGoogleAnalyticsReport);
+router.put("/google-analytics/property",   auth, ownerAdminStaff, manageMarketplace, marketplaceController.setGoogleAnalyticsProperty);
+router.put("/meta-pixel",       auth, ownerAdminStaff, manageMarketplace, validateUpsertMetaPixel,       marketplaceController.upsertMetaPixel);
 router.put("/theme",            auth, ownerAdminStaff, manageMarketplace, validateUpsertTheme,         marketplaceController.upsertTheme);
 router.put("/headline",         auth, ownerAdminStaff, manageMarketplace, validateUpsertHeadline,      marketplaceController.upsertHeadline);
+router.put("/booking-url",      auth, ownerAdminStaff, manageMarketplace, validateUpsertBookingUrl,    marketplaceController.upsertBookingUrl);
 
 // ── Location ──────────────────────────────────────────────────────────────────
 router.get("/location",         auth, ownerAdminStaff, viewMarketplace, marketplaceController.getLocation);

@@ -12,6 +12,7 @@ import { startWaLimitSyncScheduler, stopWaLimitSyncScheduler } from './modules/m
 import { startWaPricingSyncScheduler, stopWaPricingSyncScheduler } from './modules/marketing/whatsapp/pricing/wa-pricing-sync.scheduler'
 import { startAttendanceReminderScheduler, stopAttendanceReminderScheduler } from './modules/attendance/staffAttendance.scheduler'
 import { startFestivalReminderScheduler, stopFestivalReminderScheduler } from './modules/festivals/festival-reminder.scheduler'
+import { startReceptionistFollowUpScheduler, stopReceptionistFollowUpScheduler } from './modules/wa-receptionist/receptionist.followup'
 import { startCallbackDeadlineScheduler, stopCallbackDeadlineScheduler } from './modules/support/support.callbackScheduler'
 import { startNoShowScheduler, stopNoShowScheduler } from './modules/appointments/appointments.scheduler'
 import { startPushReceiptScheduler, stopPushReceiptScheduler } from './modules/notifications/pushNotification.service'
@@ -19,6 +20,7 @@ import { startBotQuestionsCleanupScheduler, stopBotQuestionsCleanupScheduler } f
 import { startExpiryWriteOffScheduler, stopExpiryWriteOffScheduler } from './modules/inventory/expiry-write-off.scheduler'
 import { startInventoryAlertsScheduler, stopInventoryAlertsScheduler } from './modules/inventory/inventory-alerts.scheduler'
 import { startPosPaymentsScheduler, stopPosPaymentsScheduler } from './modules/pos-payments/pos-payments.scheduler'
+import { startTabbyScheduler, stopTabbyScheduler } from './modules/tabby/tabby.scheduler'
 import { startSalonDeactivationReminderScheduler, stopSalonDeactivationReminderScheduler } from './modules/super-admin/salon-deactivation-reminder.scheduler'
 import { startSubscriptionExpiryReminderScheduler, stopSubscriptionExpiryReminderScheduler } from './modules/subscriptions/subscription-expiry-reminder.service'
 
@@ -63,6 +65,7 @@ httpServer.listen(PORT, () => {
   startAttendanceReminderScheduler()
   // Upcoming-festival reminders to each salon owner (in-app bell, once per festival)
   startFestivalReminderScheduler()
+  startReceptionistFollowUpScheduler()
   // Support callbacks: due-soon / overdue notifications for the Super Admin
   startCallbackDeadlineScheduler()
 
@@ -81,6 +84,10 @@ httpServer.listen(PORT, () => {
   // Confirm/expire in-flight Payment Machine requests — the only durable
   // confirmation path for providers with no webhook (Paytm today).
   startPosPaymentsScheduler()
+
+  // Tabby safety net: re-run unfinished webhook events, capture AUTHORIZED
+  // payments nobody captured, and cancel unfinished in-store QR sessions.
+  startTabbyScheduler()
 
   // Daily 8am IST reminder email for every currently-deactivated salon
   startSalonDeactivationReminderScheduler()
@@ -110,12 +117,14 @@ process.on('SIGTERM', () => {
   stopNoShowScheduler()
   stopAttendanceReminderScheduler()
   stopFestivalReminderScheduler()
+  stopReceptionistFollowUpScheduler()
   stopCallbackDeadlineScheduler()
   stopPushReceiptScheduler()
   stopBotQuestionsCleanupScheduler()
   stopExpiryWriteOffScheduler()
   stopInventoryAlertsScheduler()
   stopPosPaymentsScheduler()
+  stopTabbyScheduler()
   stopSalonDeactivationReminderScheduler()
   stopSubscriptionExpiryReminderScheduler()
   httpServer.close(() => {

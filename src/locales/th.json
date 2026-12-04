@@ -19,6 +19,8 @@
       "quick": "ขายด่วน"
     },
     "method": {
+      "online": "ชำระเงินออนไลน์",
+      "split": "แบ่งชำระ",
       "cash": "เงินสด",
       "card": "บัตร",
       "upi": "UPI",
@@ -72,6 +74,7 @@
     "yourReferralCode": "รหัสแนะนำเพื่อนของคุณ",
     "referralEarnings": "รายได้จากการแนะนำ",
     "apptDetails": "รายละเอียดนัดหมาย",
+    "staffLeaveBy": "พนักงานออกเดินทาง",
     "staff": "พนักงาน",
     "staffName": "พนักงาน: {{name}}",
     "paymentMethod": "วิธีชำระเงิน",
@@ -270,6 +273,10 @@
       "title": "ยกเลิกนัดหมาย"
     },
     "appointmentLine": "{{client}} — {{date}} เวลา {{time}}",
+    "homeServiceLeaveBy": "บริการถึงบ้าน: ออกเดินทางภายใน {{leaveBy}} (นัดหมาย {{time}}, {{date}})",
+    "homeServiceClientTime": "{{time}} (บริการถึงบ้าน พนักงานของเราออกเดินทางเวลา {{leaveBy}})",
+    "homeServiceRemovedTitle": "ถูกนำออกจากบริการถึงบ้าน",
+    "homeServiceRemovedBody": "{{staff}} ไม่ได้รับมอบหมายแล้ว: {{client}}, {{date}} เวลา {{time}} ไม่ต้องเดินทาง",
     "paymentComplete": {
       "title": "ชำระเงินเสร็จสิ้น"
     },

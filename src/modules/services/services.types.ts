@@ -49,6 +49,9 @@ export type Service = {
   // automation — sits alongside client visit history for whenever that's built.
   reminder_after_days: number | null;
   gender_preference: ServiceGenderPreference;
+  home_service_enabled: boolean;
+  home_service_price: string | null;
+  home_service_travel_minutes: number | null;
   consumables_used: ServiceConsumableItem[];
   // Read-only, from STAFF_COUNT_SUBQUERY. 0 means "all staff" (no
   // service_staff rows), not "nobody" — render it accordingly.
@@ -144,6 +147,9 @@ export type CreateServiceBody = {
   is_active?: boolean;
   reminder_after_days?: number | null;
   gender_preference?: ServiceGenderPreference;
+  home_service_enabled?: boolean;
+  home_service_price?: number | null;
+  home_service_travel_minutes?: number | null;
   staff_ids?: string[];
   consumables_used?: ServiceConsumableItem[];
 };
