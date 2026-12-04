@@ -1,0 +1,23 @@
+# Keys every environment must have before a deploy goes ahead.
+# The deploy stops (and keeps the running containers) if any is missing or empty.
+# Keep in step with src/config/secrets.ts (startup check) and the required() calls in src/config/env.ts.
+
+# Startup secrets (src/config/secrets.ts)
+AI_CREDENTIALS_KEY
+JWT_ACCESS_SECRET
+JWT_REFRESH_SECRET
+
+# Database and Redis
+DB_HOST
+DB_PORT
+DB_NAME
+DB_USER
+DB_PASSWORD
+REDIS_URL
+
+# Email (required() in src/config/env.ts)
+SMTP_HOST
+SMTP_PORT
+SMTP_USER
+SMTP_PASS
+EMAIL_FROM
