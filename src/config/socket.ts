@@ -93,11 +93,8 @@ export function initSocket(httpServer: HttpServer): SocketIOServer {
     transports: ['websocket', 'polling'],
   })
 
-  // The mobile app connects with its access token and is checked here. The web
-  // dashboard still connects without one, so token-less sockets keep the
-  // original unchecked join_salon behaviour until the web app sends a token too.
+  // Every connection (web and mobile) must bring a valid access token.
   io.use(async (socket, next) => {
-    if (!socket.handshake.auth?.token) { socket.data.user = null; return next() }
     const user = await authenticate(socket.handshake.auth.token, socket.handshake.auth.client).catch(() => null)
     if (!user) return next(new Error('UNAUTHORIZED'))
     socket.data.user = user
@@ -105,20 +102,15 @@ export function initSocket(httpServer: HttpServer): SocketIOServer {
   })
 
   io.on('connection', (socket: Socket) => {
-    const user = socket.data.user as SocketUser | null
-    logger.debug(`🔌 Socket connected: ${socket.id}`, { userId: user?.userId, role: user?.role })
-    if (user) socket.join(userRoom(user.userId))
-    if (user?.mobileStaff) socket.join(mobileStaffUserRoom(user.userId))
+    const user = socket.data.user as SocketUser
+    logger.debug(`🔌 Socket connected: ${socket.id}`, { userId: user.userId, role: user.role })
+    socket.join(userRoom(user.userId))
+    if (user.mobileStaff) socket.join(mobileStaffUserRoom(user.userId))
 
     // Client joins their salon room so we can target events per salon
     socket.on('join_salon', async (salonId: unknown, ack?: unknown) => {
       const reply = (ok: boolean) => { if (typeof ack === 'function') ack({ ok }) }
       if (typeof salonId !== 'string' || !salonId) return reply(false)
-      if (!user) {
-        socket.join(salonRoom(salonId))
-        logger.debug(`📥 Socket ${socket.id} joined salon:${salonId} (no token)`)
-        return reply(true)
-      }
       let allowed = false
       try { allowed = await canJoinSalon(user, salonId) } catch (err: any) {
         logger.warn('Socket salon access check failed', { socketId: socket.id, salonId, message: err?.message })
