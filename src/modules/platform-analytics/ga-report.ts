@@ -251,7 +251,7 @@ export const gaReports = {
         let email: string | null = null;
         let keyEnc: string | null = null;
         if (rawKey) {
-            if (!secretBoxConfigured()) throw new AppError(503, "The server has no JWT_SECRET to encrypt the key with.", "FEATURE_UNAVAILABLE");
+            if (!secretBoxConfigured()) throw new AppError(503, "The server has no encryption key, so the key can't be stored safely.", "FEATURE_UNAVAILABLE");
             let parsed: any;
             try { parsed = JSON.parse(rawKey); } catch { throw bad("Paste the whole JSON key file from Google Cloud."); }
             if (typeof parsed?.client_email !== "string" || typeof parsed?.private_key !== "string" || !parsed.private_key.includes("PRIVATE KEY"))

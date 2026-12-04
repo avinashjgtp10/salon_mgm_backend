@@ -64,16 +64,20 @@ export const deviceController = {
 
     async removeMapping(req: AuthRequest, res: Response, next: NextFunction) {
         try {
-            await deviceService.removeMapping(String(req.params.mappingId));
+            const salonId = req.user?.salonId;
+            if (!salonId) throw new AppError(403, "Salon context required", "NO_SALON_CONTEXT");
+            await deviceService.removeMapping(String(req.params.mappingId), String(req.params.id), salonId);
             return sendSuccess(res, 200, null, "Mapping removed");
         } catch (err) { return next(err); }
     },
 
     // ── Discovery ─────────────────────────────────────────────────────────────
 
-    async getPending(_req: AuthRequest, res: Response, next: NextFunction) {
+    async getPending(req: AuthRequest, res: Response, next: NextFunction) {
         try {
-            return sendSuccess(res, 200, deviceService.getPending(), "Pending devices");
+            const salonId = req.user?.salonId;
+            if (!salonId) throw new AppError(403, "Salon context required", "NO_SALON_CONTEXT");
+            return sendSuccess(res, 200, await deviceService.getPending(salonId), "Pending devices");
         } catch (err) { return next(err); }
     },
 
@@ -81,9 +85,9 @@ export const deviceController = {
         try {
             const salonId = req.user?.salonId;
             if (!salonId) throw new AppError(403, "Salon context required", "NO_SALON_CONTEXT");
-            const { name, location } = req.body as { name: string; location?: string };
+            const { name, location, claim_code } = req.body as { name: string; location?: string; claim_code?: string };
             if (!name?.trim()) throw new AppError(400, "name is required", "VALIDATION_ERROR");
-            const device = await deviceService.connectPending(salonId, String(req.params.sn), name, location);
+            const device = await deviceService.connectPending(salonId, String(req.params.sn).trim().toUpperCase(), { name, location, claim_code });
             return sendSuccess(res, 201, device, "Device connected");
         } catch (err) { return next(err); }
     },

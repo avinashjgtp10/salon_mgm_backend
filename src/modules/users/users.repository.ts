@@ -8,6 +8,18 @@ export const usersRepo = {
     return rows[0] || null;
   },
 
+  // Is the user the owner or a staff member of one of the caller's salons: the one in their login token, or any they own?
+  async belongsToCallerSalon(userId: string, callerId: string, callerSalonId: string | null) {
+    const { rows } = await pool.query(
+      `SELECT 1 FROM salons s
+       WHERE (s.owner_id = $2 OR s.id = $3)
+         AND (s.owner_id = $1 OR EXISTS (SELECT 1 FROM staff st WHERE st.salon_id = s.id AND st.user_id = $1))
+       LIMIT 1`,
+      [userId, callerId, callerSalonId]
+    );
+    return rows.length > 0;
+  },
+
   // `sessionSalonId` (the salon_id off the caller's own JWT) disambiguates
   // which staff row to use when this user has more than one — e.g. a test
   // account added as staff to multiple salons, or a leftover duplicate row.
