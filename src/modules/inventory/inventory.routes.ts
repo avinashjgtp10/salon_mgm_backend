@@ -44,6 +44,7 @@ import {
     validateApproveAudit,
 } from "./product-audit.validator";
 import {
+    validateRequestId,
     validateCreateStockLedgerEntry,
     validateCreateStockTransfer,
     validateUpdateStockLedgerEntry,
@@ -220,6 +221,23 @@ router.post(
     supplierPayout,
     validateCreateSupplierPayment,
     supplierPaymentsController.create
+);
+
+router.patch(
+    "/suppliers/:id/payments/:paymentId",
+    authMiddleware,
+    roleMiddleware("salon_owner", "admin", "staff"),
+    supplierPayout,
+    validateCreateSupplierPayment,
+    supplierPaymentsController.update
+);
+
+router.delete(
+    "/suppliers/:id/payments/:paymentId",
+    authMiddleware,
+    roleMiddleware("salon_owner", "admin", "staff"),
+    supplierPayout,
+    supplierPaymentsController.remove
 );
 
 router.get(
@@ -888,6 +906,7 @@ router.post(
     roleMiddleware("salon_owner", "admin", "staff"),
     stockLedgerAdjustment,
     validateCreateStockLedgerEntry,
+    validateRequestId,
     stockLedgerController.create
 );
 

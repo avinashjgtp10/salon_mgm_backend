@@ -1439,6 +1439,7 @@ export const paymentsService = {
 
         const { sale, items: saleItemsForEvents, wasIdempotentReuse } = await recordTransaction({
           stock_shortfall: 'clamp', // the payment is already saved
+          created_by: requesterUserId ?? null,
           salon_id: data.salon_id,
           client_id: data.client_id,
           appointment_id: data.appointment_id,
@@ -1629,6 +1630,7 @@ export const paymentsService = {
         if (items.length > 0) {
           const { sale } = await recordTransaction({
             stock_shortfall: 'clamp',
+            created_by: requesterUserId ?? null,
             salon_id: data.salon_id,
             client_id: data.client_id,
             appointment_id: data.appointment_id,

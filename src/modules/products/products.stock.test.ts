@@ -64,7 +64,7 @@ describe("writing the Stock Ledger", () => {
 
     it("writes the real movement and nothing when nothing moved", async () => {
         await writeStockLedger({ query } as any, entry);
-        expect(query.mock.calls[0][1]).toEqual(["s1", "b1", "p1", "usage", null, -0.125, null, 99.875, null, null, null, null]);
+        expect(query.mock.calls[0][1]).toEqual(["s1", "b1", "p1", "usage", null, -0.125, null, 99.875, "Used for a service", null, null, null]);
         query.mockClear();
         await writeStockLedger({ query } as any, { ...entry, quantity: 0 });
         expect(query).not.toHaveBeenCalled();

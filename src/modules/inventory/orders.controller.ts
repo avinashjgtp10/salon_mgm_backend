@@ -4,6 +4,7 @@ import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import { ordersRepository } from "./orders.repository";
+import { assertSalonLinks } from "./salon-links";
 import { CreateOrderDTO, ReceiveOrderDTO } from "./orders.types";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
@@ -43,6 +44,7 @@ export const ordersController = {
             const body = req.body as CreateOrderDTO;
             logger.debug("POST /inventory/orders called", { salonId, userId, supplierId: body.supplier_id });
 
+            await assertSalonLinks(salonId, { suppliers: [body.supplier_id], products: (Array.isArray(req.body.items) ? req.body.items : []).map((i: any) => i?.product_id) });
             const order = await ordersRepository.create(body, salonId, userId);
             sendSuccess(res, 201, order, "Order created successfully");
         } catch (err) { next(err); }
@@ -173,6 +175,7 @@ export const ordersController = {
         try {
             const salonId = getSalonId(req);
             const body = req.body as CreateOrderDTO;
+            await assertSalonLinks(salonId, { suppliers: [body.supplier_id], products: (Array.isArray(req.body.items) ? req.body.items : []).map((i: any) => i?.product_id) });
             const order = await ordersRepository.update(String(req.params.id), body, salonId);
             if (!order) {
                 next(new AppError(404, "Order not found", "ORDER_NOT_FOUND"));

@@ -85,6 +85,9 @@ export const validateSubmitAudit = (
                 if (!isOptionalString(item.reason)) {
                     throw new AppError(400, `items[${i}].reason must be a string`, "VALIDATION_ERROR");
                 }
+                if (item.counted_ago_ms !== undefined && !(typeof item.counted_ago_ms === "number" && Number.isFinite(item.counted_ago_ms) && item.counted_ago_ms >= 0)) {
+                    throw new AppError(400, `items[${i}].counted_ago_ms must be zero or more`, "VALIDATION_ERROR");
+                }
             }
         }
         return next();

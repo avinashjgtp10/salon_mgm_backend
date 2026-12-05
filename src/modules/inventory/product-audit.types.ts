@@ -84,6 +84,8 @@ export type UpdateAuditItemBody = {
 
 export type SubmitAuditItemUpdate = {
     item_id: string;
+    /** How long ago the count was typed, in milliseconds. */
+    counted_ago_ms?: number;
     physical_qty: number | null;
     reason?: string | null;
 };

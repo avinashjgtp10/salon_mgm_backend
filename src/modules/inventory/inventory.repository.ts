@@ -1,5 +1,9 @@
 import pool from "../../config/database";
-import { writeStockLedger } from "./stock-ledger.write";
+import { stockQty, writeStockLedger } from "./stock-ledger.write";
+import { setDeductedQty, tracksDeductedQty } from "./usage-stock";
+import { EDITABLE_SUPPLIER_COLUMNS } from "./inventory.types";
+import { assertSalonLinks } from "./salon-links";
+import { AppError } from "../../middleware/error.middleware";
 import {
     Supplier, CreateSupplierBody, UpdateSupplierBody, SupplierWithBalance,
     StockMovement, CreateStockMovementBody, ListStockMovementsFilters,
@@ -40,15 +44,19 @@ const BALANCE_JOINS = `
              -- (this one included, oldest-first) exceed the supplier's total
              -- payments — i.e. the payment pool hasn't reached this order yet.
              COUNT(*) FILTER (WHERE cumulative_total > total_paid) AS pending_order_count,
-             MIN(purchase_date) FILTER (WHERE cumulative_total > total_paid) AS earliest_unpaid_date
+             MIN(due_on) FILTER (WHERE cumulative_total > total_paid) AS earliest_unpaid_date
         FROM (
-          SELECT p.supplier_id, p.purchase_date, p.total_amount,
+          SELECT p.supplier_id, p.total_amount,
+                 -- due after the order's payment terms, else the supplier's (none = on the bill date)
+                 p.purchase_date + COALESCE(o.payment_terms_days, sup.payment_terms_days, 0)::int AS due_on,
                  COALESCE(pay.total_paid, 0) AS total_paid,
                  SUM(p.total_amount) OVER (
                    PARTITION BY p.supplier_id
                    ORDER BY p.purchase_date, p.created_at
                  ) AS cumulative_total
             FROM purchases p
+            LEFT JOIN orders o ON o.id = p.order_id
+            LEFT JOIN suppliers sup ON sup.id = p.supplier_id
             LEFT JOIN (
               SELECT supplier_id, SUM(amount) AS total_paid
                 FROM supplier_payments
@@ -125,7 +133,7 @@ export const suppliersRepository = {
         let idx = 2;
 
         if (filters?.search) {
-            conditions.push(`(s.name ILIKE $${idx} OR s.first_name ILIKE $${idx} OR s.last_name ILIKE $${idx} OR s.email ILIKE $${idx})`);
+            conditions.push(`(s.name ILIKE $${idx} OR s.first_name ILIKE $${idx} OR s.last_name ILIKE $${idx} OR s.email ILIKE $${idx} OR s.contact_person ILIKE $${idx} OR s.mobile_number ILIKE $${idx})`);
             values.push(`%${filters.search}%`);
             idx++;
         }
@@ -244,7 +252,7 @@ export const suppliersRepository = {
     },
 
     async update(id: string, patch: UpdateSupplierBody, salonId: string): Promise<Supplier> {
-        const keys = Object.keys(patch) as (keyof UpdateSupplierBody)[];
+        const keys = (Object.keys(patch) as (keyof UpdateSupplierBody)[]).filter((k) => EDITABLE_SUPPLIER_COLUMNS.has(k));
         if (keys.length === 0) {
             const { rows } = await pool.query(
                 `SELECT * FROM suppliers WHERE id = $1 AND salon_id = $2`, [id, salonId]
@@ -326,26 +334,52 @@ export const stockMovementsRepository = {
     },
 
     async create(data: CreateStockMovementBody, createdBy: string, salonId: string): Promise<StockMovement> {
-        // Verify product belongs to this salon
-        const { rows: prodRows } = await pool.query(
-            `SELECT id FROM products WHERE id = $1 AND salon_id = $2`, [data.product_id, salonId]
-        );
-        if (!prodRows.length) throw new Error("Product not found in this salon");
+        // "adjustment" and "transfer" don't say which way stock goes, so they can't be applied here.
+        if (data.movement_type !== "in" && data.movement_type !== "out") {
+            throw new AppError(400, "Use the Stock Ledger for adjustments and transfers", "USE_STOCK_LEDGER");
+        }
+        await assertSalonLinks(salonId, { branches: [data.branch_id], suppliers: [data.supplier_id] });
+        const change = data.movement_type === "in" ? data.quantity : -data.quantity;
 
-        const { rows } = await pool.query(
-            `INSERT INTO stock_movements (
+        // Stock, movement and Stock Ledger entry are saved together or not at all.
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            const { rows: prodRows } = await client.query(
+                `SELECT COALESCE(amount, 0) AS amount FROM products WHERE id = $1 AND salon_id = $2 FOR UPDATE`,
+                [data.product_id, salonId]
+            );
+            if (!prodRows.length) throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+            const balanceAfter = stockQty(Number(prodRows[0].amount) + change);
+            if (change < 0 && balanceAfter < 0) throw new AppError(400, "Quantity exceeds current stock", "QUANTITY_EXCEEDS_STOCK");
+
+            const { rows } = await client.query(
+                `INSERT INTO stock_movements (
         branch_id, product_id, supplier_id,
         movement_type, quantity, unit_price, total_amount,
         notes, created_by
       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-            [
-                data.branch_id, data.product_id, data.supplier_id ?? null,
-                data.movement_type, data.quantity,
-                data.unit_price ?? null, data.total_amount ?? null,
-                data.notes ?? null, createdBy,
-            ]
-        );
-        return rows[0];
+                [
+                    data.branch_id, data.product_id, data.supplier_id ?? null,
+                    data.movement_type, data.quantity,
+                    data.unit_price ?? null, data.total_amount ?? null,
+                    data.notes ?? null, createdBy,
+                ]
+            );
+            await client.query(`UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2`, [balanceAfter, data.product_id]);
+            await writeStockLedger(client, {
+                salonId, productId: data.product_id, branchId: data.branch_id, type: change > 0 ? "adjustment_in" : "adjustment_out",
+                quantity: change, balanceAfter, reference: "Stock movement", notes: data.notes ?? null,
+                supplierId: data.supplier_id ?? null, createdBy,
+            });
+            await client.query("COMMIT");
+            return rows[0];
+        } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+        } finally {
+            client.release();
+        }
     },
 };
 
@@ -448,6 +482,7 @@ export const consumableUsageRepository = {
         try {
             await client.query("BEGIN");
 
+            const tracked = await tracksDeductedQty(client);
             let recorded = 0;
             for (const item of body.items) {
                 // Verify product belongs to this salon; lock the row so a
@@ -466,10 +501,10 @@ export const consumableUsageRepository = {
                 // instead (see inventory-transactions.repository.ts), which
                 // stamps source='appointment_complete'/'appointment_adjustment'
                 // so reports can tell the two apart.
-                await client.query(
+                const { rows: usageRows } = await client.query(
                     `INSERT INTO consumable_usage
                        (salon_id, branch_id, product_id, booking_id, qty, unit, used_by, direction, source)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'deduct', 'manual')`,
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'deduct', 'manual') RETURNING id`,
                     [
                         salonId, body.branch_id, item.product_id,
                         body.booking_id ?? null, item.qty,
@@ -480,12 +515,15 @@ export const consumableUsageRepository = {
                 // Reduce actual stock — GREATEST prevents negative qty
                 const { rows: changed } = await client.query(
                     `UPDATE products
-                     SET amount = GREATEST(amount - $1, 0), updated_at = NOW()
+                     SET amount = GREATEST(amount - $1, LEAST(amount, 0)), updated_at = NOW()
                      WHERE id = $2 AND salon_id = $3
                      RETURNING amount`,
                     [item.qty, item.product_id, salonId]
                 );
                 const balanceAfter = Number(changed[0].amount) || 0;
+                // What really left stock: less than what was used when there wasn't enough.
+                const deducted = stockQty(Math.max(0, (Number(prodRows[0].amount) || 0) - balanceAfter));
+                if (tracked) await setDeductedQty(client, usageRows[0]?.id, deducted);
                 await writeStockLedger(client, {
                     salonId, productId: item.product_id, branchId: body.branch_id, type: "usage",
                     quantity: balanceAfter - (Number(prodRows[0].amount) || 0), balanceAfter,
@@ -493,12 +531,12 @@ export const consumableUsageRepository = {
                 });
 
                 // Audit trail in stock_movements
-                await client.query(
+                if (deducted > 0) await client.query(
                     `INSERT INTO stock_movements
                        (branch_id, product_id, movement_type, quantity, notes, created_by)
                      VALUES ($1, $2, 'out', $3, $4, $5)`,
                     [
-                        body.branch_id, item.product_id, item.qty,
+                        body.branch_id, item.product_id, deducted,
                         `Consumable used in appointment${body.booking_id ? ` (booking ${body.booking_id})` : ''}`,
                         userId,
                     ]

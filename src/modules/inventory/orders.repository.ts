@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import pool from "../../config/database";
+import { deliveryLine, money, priceChange } from "./bill-math";
 import { AppError } from "../../middleware/error.middleware";
 import { productInventoryRepository } from "./product-inventory.repository";
 import { CreateOrderDTO, ListOrderFilters, Order, OrderItem, OrderSignature, ReceiveOrderDTO } from "./orders.types";
@@ -9,6 +10,21 @@ import { purchasesRepository } from "./purchases.repository";
 // NOT self-migrated from here — per project policy, schema changes are never
 // auto-run. See Migration/create_orders_tables.sql; run it by hand against
 // each environment before using this module.
+
+// The order a repeated request already created, or null for a first request. The same id with other contents is
+// refused: returning the old order would silently drop what the user changed.
+async function findRepeated(client: { query: (sql: string, values?: unknown[]) => Promise<{ rows: any[] }> }, orderId: string, data: CreateOrderDTO, salonId: string): Promise<Order | null> {
+    const { rows } = await client.query(`SELECT * FROM orders WHERE id = $1`, [orderId]);
+    const order = rows[0];
+    if (!order) return null;
+    const { rows: items } = await client.query(`SELECT * FROM order_items WHERE order_id = $1 ORDER BY created_at ASC`, [orderId]);
+    const signature = (lines: { product_id: string; qty: unknown; cost_price: unknown }[]) =>
+        lines.map((l) => [String(l.product_id).toLowerCase(), Number(l.qty).toFixed(3), Number(l.cost_price).toFixed(2)].join(":")).sort().join("|");
+    if (order.salon_id !== salonId || order.supplier_id !== data.supplier_id || signature(items) !== signature(data.items)) {
+        throw new AppError(409, "This order was already saved with different products. Check My orders before placing it again.", "ORDER_ALREADY_SAVED");
+    }
+    return { ...order, items };
+}
 
 export const ordersRepository = {
     /**
@@ -38,10 +54,21 @@ export const ordersRepository = {
 
     async create(data: CreateOrderDTO, salonId: string, createdBy: string): Promise<Order> {
         const taxRate = data.tax_rate ?? 0;
+        const orderId = data.request_id?.toLowerCase() ?? randomUUID();
 
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
+
+            if (data.request_id) {
+                // Two copies of one request take turns here, so the second one finds what the first saved.
+                await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [orderId]);
+                const saved = await findRepeated(client, orderId, data, salonId);
+                if (saved) {
+                    await client.query("COMMIT");
+                    return saved;
+                }
+            }
 
             // Per-salon sequential order numbers — same retry pattern as
             // purchasesRepository.create()'s purchase_number generation.
@@ -62,13 +89,13 @@ export const ordersRepository = {
                 try {
                     const orderResult = await client.query(
                         `INSERT INTO orders (
-                           salon_id, order_number, status, supplier_id,
+                           id, salon_id, order_number, status, supplier_id,
                            delivery_address, delivery_instructions, order_date,
                            remark, ref_number, payment_terms_days,
                            shipment_date, delivery_date,
                            tax_type, tax_group, terms_conditions, signature_url,
                            shipping_cost, created_by
-                         ) VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7, CURRENT_DATE),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+                         ) VALUES ($19,$1,$2,$3,$4,$5,$6,COALESCE($7, CURRENT_DATE),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
                          RETURNING *`,
                         [
                             salonId, orderNumber, data.status === "draft" ? "draft" : "sent", data.supplier_id,
@@ -76,7 +103,7 @@ export const ordersRepository = {
                             data.remark ?? null, data.ref_number ?? null, data.payment_terms_days ?? null,
                             data.shipment_date ?? null, data.delivery_date ?? null,
                             data.tax_type, data.tax_group ?? null, data.terms_conditions ?? null, data.signature_url ?? null,
-                            data.shipping_cost ?? 0, createdBy,
+                            data.shipping_cost ?? 0, createdBy, orderId,
                         ],
                     );
                     await client.query("RELEASE SAVEPOINT order_insert_attempt");
@@ -384,8 +411,10 @@ export const ordersRepository = {
         const billing = await purchasesRepository.getOrderPaymentSummary(id, order.supplier_id, salonId);
         const totalPrice = Number(order.total_price) || 0;
         const rawPaid = billing?.amount_paid ?? 0;
-        const paidAmount = Math.min(rawPaid, totalPrice);
-        const pendingAmount = Math.max(0, totalPrice - paidAmount);
+        // Until then the rest of the order is still to come. Damaged or rejected goods are never billed.
+        const payable = order.status === "received" && billing ? billing.billed_total : totalPrice;
+        const paidAmount = Math.min(rawPaid, payable);
+        const pendingAmount = Math.max(0, money(payable - paidAmount));
         const billPaymentStatus = pendingAmount <= 0.5 ? "paid" : paidAmount > 0 ? "partial" : "unpaid";
 
         return {
@@ -445,7 +474,7 @@ export const ordersRepository = {
             await client.query("BEGIN");
             // Locked until commit. Another receipt, an edit, a cancel or a bill deletion for this order waits here.
             const { rows: orderRows } = await client.query(
-                `SELECT id, status, supplier_id FROM orders WHERE id = $1 AND salon_id = $2 FOR UPDATE`,
+                `SELECT id, status, supplier_id, shipping_cost FROM orders WHERE id = $1 AND salon_id = $2 FOR UPDATE`,
                 [orderId, salonId],
             );
             const order = orderRows[0];
@@ -477,7 +506,7 @@ export const ordersRepository = {
                     [orderId],
                 );
                 const itemsById = new Map<string, any>(orderItems.map((i: any) => [i.id, i]));
-                const purchaseItems: { product_id: string; quantity: number; purchase_price: number; expiry_date: string | null }[] = [];
+                const purchaseItems: { product_id: string; quantity: number; purchase_price: number; tax_percent: number; line_total: number; expiry_date: string | null }[] = [];
 
                 for (const line of data.items) {
                     const orderItem = itemsById.get(line.order_item_id.toLowerCase());
@@ -491,7 +520,17 @@ export const ordersRepository = {
                     // Only the good units are ever stocked in — damaged ones are
                     // recorded on order_items below but never touch products.amount.
                     if (line.received_qty > 0) {
-                        purchaseItems.push({ product_id: orderItem.product_id, quantity: line.received_qty, purchase_price: Number(orderItem.cost_price), expiry_date: line.expiry_date ?? orderItem.expiry_date ?? null });
+                        // The order's discount and tax apply to what arrives.
+                        purchaseItems.push({ product_id: orderItem.product_id, quantity: line.received_qty, ...deliveryLine(orderItem, line.received_qty, line.unit_price), expiry_date: line.expiry_date ?? orderItem.expiry_date ?? null });
+                        // A different cost accepted at delivery is saved on that order line and its totals.
+                        if (line.unit_price !== undefined && Math.abs(line.unit_price - Number(orderItem.cost_price)) >= 0.005) {
+                            const change = priceChange(orderItem, line.received_qty, line.unit_price);
+                            await client.query(
+                                `UPDATE order_items SET cost_price = $1, cost_wo_tax = $1, total_cost_wo_tax = total_cost_wo_tax + $2, total_tax = total_tax + $3 WHERE id = $4`,
+                                [line.unit_price, change.preTax, change.tax, orderItem.id],
+                            );
+                            await client.query(`UPDATE orders SET total_price = total_price + $1 WHERE id = $2`, [money(change.preTax + change.tax), orderId]);
+                        }
                     }
                 }
 
@@ -501,10 +540,20 @@ export const ordersRepository = {
 
                 // The actual stock-in, on this same transaction. Skipped when this
                 // delivery is damaged/rejected-only (no good units to stock in).
+                // Shipping is owed once: on the first bill of this order that has none yet.
+                let shipping = purchaseItems.length ? Number(order.shipping_cost) || 0 : 0;
+                if (shipping > 0) {
+                    const { rows: billed } = await client.query(
+                        `SELECT 1 FROM purchases p WHERE p.order_id = $1
+                            AND p.total_amount - (SELECT COALESCE(SUM(total_price), 0) FROM purchase_items WHERE purchase_id = p.id) > 0.005 LIMIT 1`,
+                        [orderId],
+                    );
+                    if (billed.length) shipping = 0;
+                }
                 const purchaseResult = purchaseItems.length
                     ? await purchasesRepository.createInTransaction(
                         client,
-                        { supplier_id: order.supplier_id, purchase_date: data.purchase_date, order_id: orderId, received_by_staff_id: data.received_by_staff_id ?? null, items: purchaseItems },
+                        { supplier_id: order.supplier_id, purchase_date: data.purchase_date, order_id: orderId, received_by_staff_id: data.received_by_staff_id ?? null, shipping_amount: shipping, items: purchaseItems },
                         salonId,
                         createdBy,
                     )
@@ -524,7 +573,9 @@ export const ordersRepository = {
                     if (line.received_qty <= 0 && damagedQty <= 0 && rejectedQty <= 0) continue;
                     await client.query(
                         `UPDATE order_items
-                            SET received_qty = received_qty + $1, damaged_qty = damaged_qty + $2, rejected_qty = rejected_qty + $3
+                            SET received_qty = received_qty + $1, damaged_qty = damaged_qty + $2, rejected_qty = rejected_qty + $3,
+                                verified_qty = GREATEST(verified_qty, received_qty + $1),
+                                verified_damaged_qty = GREATEST(verified_damaged_qty, damaged_qty + $2)
                           WHERE id = $4`,
                         [line.received_qty, damagedQty, rejectedQty, line.order_item_id],
                     );
@@ -596,35 +647,50 @@ export const ordersRepository = {
      * against that separate step).
      */
     async verify(orderId: string, data: ReceiveOrderDTO, salonId: string): Promise<Order> {
-        const order = await this.getById(orderId, salonId);
-        if (!order) throw new AppError(404, "Order not found", "ORDER_NOT_FOUND");
-        if (order.status === "cancelled") throw new AppError(400, "Cannot verify a cancelled order", "ORDER_CANCELLED");
-
-        const itemsById = new Map((order.items ?? []).map((i) => [i.id, i]));
-        let hasAny = false;
-
-        for (const line of data.items) {
-            const orderItem = itemsById.get(line.order_item_id);
-            if (!orderItem) throw new AppError(400, `order_item_id ${line.order_item_id} does not belong to this order`, "VALIDATION_ERROR");
-            const damagedQty = line.damaged_qty ?? 0;
-            const remaining = Number(orderItem.qty) - Number(orderItem.verified_qty) - Number(orderItem.verified_damaged_qty);
-            if (line.received_qty + damagedQty > remaining + 0.001) {
-                throw new AppError(400, `Cannot account for ${line.received_qty + damagedQty} of "${orderItem.product_name ?? orderItem.product_id}" — only ${remaining} still unverified on this order`, "VALIDATION_ERROR");
-            }
-            if (line.received_qty > 0 || damagedQty > 0) hasAny = true;
+        if (new Set(data.items.map((l) => l.order_item_id.toLowerCase())).size !== data.items.length) {
+            throw new AppError(400, "Each order item may appear only once", "VALIDATION_ERROR");
         }
-
-        if (!hasAny) throw new AppError(400, "At least one item must have a received or damaged quantity > 0", "VALIDATION_ERROR");
-
-        for (const line of data.items) {
-            const damagedQty = line.damaged_qty ?? 0;
-            if (line.received_qty <= 0 && damagedQty <= 0) continue;
-            await pool.query(
-                `UPDATE order_items SET verified_qty = verified_qty + $1, verified_damaged_qty = verified_damaged_qty + $2 WHERE id = $3`,
-                [line.received_qty, damagedQty, line.order_item_id],
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            // Two counts of one order take turns: the second sees what the first saved.
+            const { rows: orders } = await client.query(`SELECT status FROM orders WHERE id = $1 AND salon_id = $2 FOR UPDATE`, [orderId, salonId]);
+            if (!orders.length) throw new AppError(404, "Order not found", "ORDER_NOT_FOUND");
+            if (orders[0].status === "cancelled") throw new AppError(400, "Cannot verify a cancelled order", "ORDER_CANCELLED");
+            const { rows: items } = await client.query(
+                `SELECT oi.*, p.name AS product_name FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = $1`,
+                [orderId],
             );
+            const itemsById = new Map<string, any>(items.map((i: any) => [i.id, i]));
+            let hasAny = false;
+            for (const line of data.items) {
+                const item = itemsById.get(line.order_item_id.toLowerCase());
+                if (!item) throw new AppError(400, `order_item_id ${line.order_item_id} does not belong to this order`, "VALIDATION_ERROR");
+                const damaged = line.damaged_qty ?? 0;
+                // Already accounted for: whichever of counting and receiving has got further.
+                const done = Math.max(
+                    Number(item.verified_qty) + Number(item.verified_damaged_qty),
+                    Number(item.received_qty) + Number(item.damaged_qty) + Number(item.rejected_qty ?? 0),
+                );
+                const remaining = Number(item.qty) - done;
+                if (line.received_qty + damaged > remaining + 0.001) {
+                    throw new AppError(400, `Cannot account for ${line.received_qty + damaged} of "${item.product_name ?? item.product_id}" — only ${Math.max(0, remaining)} still unverified on this order`, "VALIDATION_ERROR");
+                }
+                if (line.received_qty <= 0 && damaged <= 0) continue;
+                hasAny = true;
+                await client.query(
+                    `UPDATE order_items SET verified_qty = verified_qty + $1, verified_damaged_qty = verified_damaged_qty + $2 WHERE id = $3`,
+                    [line.received_qty, damaged, item.id],
+                );
+            }
+            if (!hasAny) throw new AppError(400, "At least one item must have a received or damaged quantity > 0", "VALIDATION_ERROR");
+            await client.query("COMMIT");
+        } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+        } finally {
+            client.release();
         }
-
         return (await this.getById(orderId, salonId))!;
     },
 
@@ -694,10 +760,17 @@ export const ordersRepository = {
     // "no stock movement" note atop create()), so deleting one is a plain
     // row delete; order_items cascades via its FK to orders.
     async delete(id: string, salonId: string): Promise<boolean> {
+        // An order with anything received is a record of real stock and bills. Checked inside the DELETE, so a delivery
+        // arriving at the same moment can't be lost.
         const { rowCount } = await pool.query(
-            `DELETE FROM orders WHERE id = $1 AND salon_id = $2`,
+            `DELETE FROM orders o WHERE o.id = $1 AND o.salon_id = $2 AND o.status NOT IN ('partially_received', 'received')
+                AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id
+                                 AND (COALESCE(i.received_qty, 0) > 0 OR COALESCE(i.damaged_qty, 0) > 0 OR COALESCE(i.rejected_qty, 0) > 0))`,
             [id, salonId],
         );
-        return (rowCount ?? 0) > 0;
+        if (rowCount) return true;
+        const { rows } = await pool.query(`SELECT 1 FROM orders WHERE id = $1 AND salon_id = $2`, [id, salonId]);
+        if (rows.length) throw new AppError(409, "Stock has been received on this order, so it can't be deleted.", "ORDER_HAS_RECEIPTS");
+        return false;
     },
 };

@@ -62,7 +62,7 @@ export async function recordTransaction(input: RecordTransactionInput): Promise<
           tax_amount: item.tax_amount != null ? String(item.tax_amount) : undefined,
           taxable_amount: item.taxable_amount != null ? String(item.taxable_amount) : undefined,
         })),
-      }, input.updated_by ?? null, input.stock_shortfall);
+      }, input.updated_by ?? input.created_by ?? null, input.stock_shortfall);
       const items = await salesRepository.findItemsBySaleId(updated.id);
       const enriched = await salesRepository.findById(updated.id);
       return { sale: enriched ?? updated, items, wasIdempotentReuse: true };
