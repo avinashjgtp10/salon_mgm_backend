@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import pool from "../../config/database";
 import { EwalletLedgerEntry, EwalletLedgerType } from "./ewallet.types";
 
@@ -24,10 +25,10 @@ export const ewalletRepository = {
     note?: string;
     paymentMethod?: string;
     createdBy?: string;
-  }): Promise<number> {
+  }, db: PoolClient | typeof pool = pool): Promise<number> {
     const { clientId, salonId, type, delta, sourceType, sourceId, note, paymentMethod, createdBy } = params;
 
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `UPDATE clients
        SET ewallet_balance = GREATEST(0, ewallet_balance + $1)
        WHERE id = $2
@@ -36,7 +37,7 @@ export const ewalletRepository = {
     );
     const balanceAfter = Number(rows[0]?.ewallet_balance) || 0;
 
-    await pool.query(
+    await db.query(
       `INSERT INTO ewallet_ledger
          (client_id, salon_id, type, amount, balance_after, source_type, source_id, note, payment_method, created_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,

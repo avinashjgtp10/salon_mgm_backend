@@ -571,6 +571,8 @@ export const salonDashboardRepository = {
     const { where, values, nextIndex } = reportsRepository._buildSalesSummaryWhere(salonId, dateFilters);
     const unbilled = reportsRepository._UNBILLED_APPOINTMENT_ROWS_CTE(dateFilters, nextIndex);
 
+    const topupRows = await topupCollectionRows(values.length + unbilled.values.length + 1);
+
     const { rows } = await pool.query<{ payment_method: string | null; amount: string }>(
       `WITH sales_side AS (
          SELECT
@@ -676,7 +678,7 @@ export const salonDashboardRepository = {
          SELECT payment_method, paid_amount FROM walkin_leg_rows
          UNION ALL
          -- Money paid into client e-wallets, under the method it was paid by.
-         ${topupCollectionRows(values.length + unbilled.values.length + 1)}
+         ${topupRows}
        )
        SELECT payment_method, COALESCE(SUM(paid_amount), 0) AS amount
        FROM collected

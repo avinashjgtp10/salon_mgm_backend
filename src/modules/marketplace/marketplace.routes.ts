@@ -7,9 +7,9 @@ import { uploadMiddleware } from "../../middleware/upload.middleware";
 import { marketplaceController } from "./marketplace.controller";
 import {
   validateUpsertEssentials, validateUpsertAbout,
-  validateUpsertLocation, validateUpsertWorkingHours,
+  validateUpsertWorkingHours,
   validateAddImage, validateReorderImages, validateUpsertFeatures,
-  validateUpsertBookingPolicy, validateSetStaffVisibility, validateUpsertTheme, validateUpsertHeadline,
+  validateUpsertBookingPolicy, validateUpsertTheme, validateUpsertHeadline,
   validateUpsertBookingUrl, validateUpsertMetaPixel, validateUpsertGoogleAnalytics, validateStatsRange,
 } from "./marketplace.validator";
 
@@ -47,10 +47,6 @@ router.put("/theme",            auth, ownerAdminStaff, manageMarketplace, valida
 router.put("/headline",         auth, ownerAdminStaff, manageMarketplace, validateUpsertHeadline,      marketplaceController.upsertHeadline);
 router.put("/booking-url",      auth, ownerAdminStaff, manageMarketplace, validateUpsertBookingUrl,    marketplaceController.upsertBookingUrl);
 
-// ── Location ──────────────────────────────────────────────────────────────────
-router.get("/location",         auth, ownerAdminStaff, viewMarketplace, marketplaceController.getLocation);
-router.put("/location",         auth, ownerAdminStaff, manageMarketplace, validateUpsertLocation,    marketplaceController.upsertLocation);
-
 // ── Opening Hours ─────────────────────────────────────────────────────────────
 router.get("/working-hours",    auth, ownerAdminStaff, viewMarketplace, marketplaceController.getWorkingHours);
 router.put("/working-hours",    auth, ownerAdminStaff, manageMarketplace, validateUpsertWorkingHours, marketplaceController.upsertWorkingHours);
@@ -69,10 +65,6 @@ router.post("/cover", auth, ownerAdminStaff, manageMarketplace, uploadMiddleware
 // ── Amenities & Highlights ────────────────────────────────────────────────────
 router.get("/features",         auth, ownerAdminStaff, viewMarketplace, marketplaceController.getFeatures);
 router.put("/features",         auth, ownerAdminStaff, manageMarketplace, validateUpsertFeatures,    marketplaceController.upsertFeatures);
-
-// ── Staff Visibility ─────────────────────────────────────────────────────────
-router.get("/staff-visibility", auth, ownerAdminStaff, viewMarketplace, marketplaceController.getStaffVisibility);
-router.put("/staff-visibility", auth, ownerAdminStaff, manageMarketplace, validateSetStaffVisibility, marketplaceController.setStaffVisibility);
 
 // ── Publish / Unpublish ───────────────────────────────────────────────────────
 router.post("/publish",         auth, ownerAdminStaff, manageMarketplace, marketplaceController.publish);

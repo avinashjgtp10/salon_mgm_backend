@@ -10055,10 +10055,14 @@ async getPaymentCollectionReportStats(
       methods: filters.payment_methods?.map((m) => m.toLowerCase()),
     });
     const byMethod = new Map<string, number>();
-    for (const t of topups) byMethod.set(t.payment_method, (byMethod.get(t.payment_method) ?? 0) + t.amount);
     const builtIn: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI" };
+    // Top-ups and gift card sales each get their own line per method.
+    for (const t of topups) {
+      const label = `${t.source} (${builtIn[t.payment_method] ?? t.payment_method})`;
+      byMethod.set(label, (byMethod.get(label) ?? 0) + t.amount);
+    }
     for (const [method, amount] of byMethod) {
-      collectedByMethod.push({ method: `E-Wallet Top-up (${builtIn[method] ?? method})`, amount: Math.round(amount) });
+      collectedByMethod.push({ method, amount: Math.round(amount) });
     }
   }
   return {

@@ -366,7 +366,10 @@ export type StaffLeave = {
     staff_id: string;
     start_date: string;
     end_date: string;
+    /** The staff member's own reason for applying. */
     reason: string | null;
+    /** Why a manager rejected it. Only ever set alongside status 'rejected'. */
+    rejection_reason: string | null;
     leave_type: string;
     status: string;
     created_at: string;
@@ -380,7 +383,11 @@ export type CreateStaffLeaveBody = {
     reason?: string;
 };
 
-export type UpdateStaffLeaveBody = Partial<CreateStaffLeaveBody>;
+// rejection_reason is updatable but never set at create time: a request is
+// only rejected after it exists.
+export type UpdateStaffLeaveBody = Partial<CreateStaffLeaveBody> & {
+    rejection_reason?: string | null;
+};
 
 // ─── Invitation ───────────────────────────────────────────────────────────────
 

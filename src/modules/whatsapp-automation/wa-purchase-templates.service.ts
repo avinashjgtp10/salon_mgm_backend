@@ -58,9 +58,9 @@ export const waPurchaseTemplatesService = {
     async list(salonId: string) {
         // SalonOx's own owner-facing messages are listed (and seeded) for the platform salon only.
         const isPlatformSalon = (await getPlatformSalonId().catch(() => null)) === salonId;
-        // Opening Message Settings sends the Spin the Wheel message for approval if it hasn't gone yet. Done before the
-        // list is read, so the page shows the new status straight away.
-        await this.autoSubmit(salonId, "spin_reward_code").catch(() => undefined);
+        // Opening Message Settings sends the Spin the Wheel and Gift Card messages for approval if they haven't gone yet.
+        // Done before the list is read, so the page shows the new status straight away.
+        await Promise.all((["spin_reward_code", "gift_card_code"] as const).map((event) => this.autoSubmit(salonId, event).catch(() => undefined)));
         return whatsappAutomationRepository.findAllSalonPurchaseTemplates(salonId, isPlatformSalon);
     },
 
