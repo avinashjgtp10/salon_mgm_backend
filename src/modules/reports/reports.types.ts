@@ -641,6 +641,8 @@ export interface SalesSummaryReportStats {
     total_referral: number;
     total_discount: number;
     total_gst: number;
+    /** Paid with gift card money, and so left out of total_sale (the card's own bill counts it). */
+    total_gift_card?: number;
     // Sales split by what was sold (sale_items.item_type), for the same date range and filters.
     service_sale?: number;
     product_sale?: number;

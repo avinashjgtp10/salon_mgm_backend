@@ -59,6 +59,7 @@ import {
 import { getBillRoundingUnit, formatSalonMoney, getSalonCurrency, getSalonDateLocale } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
 import { describePaymentMethod } from "../payments/payment-method-label";
+import { keptConsumables } from "./appointments.consumables";
 
 // A "Booked" (never paid) appointment has no persisted, tax-inclusive total
 // anywhere — `appointments` only stores the raw inputs (discount, ex_charges,
@@ -1048,7 +1049,7 @@ export const appointmentsService = {
                     const buildItems = (): import("../transactions/transaction.types").TransactionItemInput[] => [
                         ...(merged.services ?? []).filter((s: any) => !s.is_package_service).map((s: any) => ({
                             item_type: "service" as const, item_id: s.service_id ?? undefined,
-                            staff_id: s.staff_id ?? undefined, co_staff_ids: s.co_staff_ids, name: s.name,
+                            staff_id: s.staff_id ?? undefined, co_staff_ids: s.co_staff_ids, staff_shares: s.staff_shares, name: s.name,
                             quantity: Number(s.quantity) || Number(s.qty) || 1, unit_price: Number(s.price) || 0,
                         })),
                         ...(merged.package_items ?? []).map((p: any) => ({
@@ -1230,6 +1231,10 @@ export const appointmentsService = {
                 : null;
             const unitContext = await buildUnitConversionContext(patch.services as IncomingAppointmentServiceItem[], existing.salon_id);
             newConsumableRows = flattenServiceConsumables(patch.services as IncomingAppointmentServiceItem[], branchId, unitContext);
+            if ((patch.services as IncomingAppointmentServiceItem[]).some((s) => s.consumables === undefined)) {
+                newConsumableRows.push(...keptConsumables(
+                    patch.services as IncomingAppointmentServiceItem[], await appointmentsRepository.getServiceConsumables(appointmentId), branchId));
+            }
             patch = { ...patch, services: stripConsumables(patch.services as IncomingAppointmentServiceItem[]) as typeof patch.services };
 
             if (wasFirstTimePaid && branchId) {
@@ -1314,6 +1319,8 @@ export const appointmentsService = {
             ...(a?.services ?? []).map((i: any) => i?.staff_id),
             // Extra staff on shared services: adding or removing one changes the split.
             ...(a?.services ?? []).map((i: any) => (i?.co_staff_ids ?? []).join(",")),
+            // Their percentages (sorted, as the database doesn't keep key order).
+            ...(a?.services ?? []).map((i: any) => Object.entries(i?.staff_shares ?? {}).sort().join(";")),
             ...(a?.package_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.product_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.membership_items ?? []).map((i: any) => i?.staff_id),
@@ -1949,6 +1956,7 @@ export const appointmentsService = {
                     item_id: s.service_id,
                     staff_id: s.staff_id ?? undefined,
                     co_staff_ids: (s as any).co_staff_ids,
+                    staff_shares: (s as any).staff_shares,
                     name: s.name,
                     quantity: Number(s.quantity) || Number((s as any).qty) || 1,
                     unit_price: s.price,

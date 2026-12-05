@@ -1,4 +1,12 @@
 import { DEFAULT_LANGUAGE, getSalonLanguage, normalizeLanguage } from "./language";
+import { keepsEnglish } from "./glossary";
+import { keepWordsInArabic } from "./glossaryArabic";
+import { keepWordsInChinese } from "./glossaryChinese";
+import { keepWordsInHindi } from "./glossaryHindi";
+import { keepWordsInJapanese } from "./glossaryJapanese";
+import { keepWordsInKorean } from "./glossaryKorean";
+import { keepWordsInIndonesian, keepWordsInMalay, keepWordsInVietnamese } from "./glossaryLatin";
+import { keepWordsInThai } from "./glossaryThai";
 import en from "../locales/en.json";
 import hi from "../locales/hi.json";
 import ar from "../locales/ar.json";
@@ -23,6 +31,11 @@ import ms from "../locales/ms.json";
 type Dict = { [key: string]: string | Dict };
 
 const DICTIONARIES: Record<string, Dict> = { en, hi, ar, zh, ko, ja, th, id, vi, ms };
+
+const IN_SENTENCES: Partial<Record<string, (english: string, text: string) => string>> = {
+  hi: keepWordsInHindi, ar: keepWordsInArabic, zh: keepWordsInChinese, ko: keepWordsInKorean,
+  ja: keepWordsInJapanese, th: keepWordsInThai, id: keepWordsInIndonesian, vi: keepWordsInVietnamese, ms: keepWordsInMalay,
+};
 
 export type Translator = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -51,8 +64,16 @@ export function translationFor(code: string | null | undefined, key: string): st
 /** A translator for one language (a salon's `language` column, or anything — unknown codes mean English). */
 export function translator(code?: string | null): Translator {
     const lang = normalizeLanguage(code);
-    return (key, vars) =>
-        fill(lookup(DICTIONARIES[lang], key) ?? lookup(DICTIONARIES[DEFAULT_LANGUAGE], key) ?? key, vars);
+    return (key, vars) => {
+        const english = lookup(DICTIONARIES[DEFAULT_LANGUAGE], key);
+        // "Do Not Translate": a label that is a listed word stays English in every language (config/glossary.ts).
+        if (english !== undefined && keepsEnglish(english)) return fill(english, vars);
+        let text = lookup(DICTIONARIES[lang], key) ?? english ?? key;
+        // In some languages the listed words also stay English inside a sentence; done before names and numbers are filled in.
+        const keep = IN_SENTENCES[lang];
+        if (keep && english !== undefined) text = keep(english, text);
+        return fill(text, vars);
+    };
 }
 
 /**

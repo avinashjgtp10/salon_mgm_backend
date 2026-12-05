@@ -1,7 +1,7 @@
 import { AppError } from "../../middleware/error.middleware";
 import pool, { safeQuery } from "../../config/database";
 import logger from "../../config/logger";
-import { coStaffOf } from "../commission/sharedService";
+import { coStaffOf, percentsFor } from "../commission/sharedService";
 import { Sale, SaleItem, CreateSaleBody, UpdateSaleBody } from "./sales.types";
 import { getTaxModuleConfig } from "../settings/tax.util";
 import { reverseBillLoyalty } from "../payments/bill-loyalty-reversal";
@@ -36,13 +36,14 @@ function parseCreatedAt(input: string | undefined | null): Date {
 
 // Remembered only once seen, so running the migration takes effect without a restart.
 let coStaffColumnExists = false;
+let staffSharesColumnExists = false;
 
 // Extra staff on a service line are written separately, and only when there are
 // any, so a bill still saves on a database without add_sale_item_co_staff.sql.
 async function saveCoStaff(
     client: import("pg").PoolClient,
     saleItemId: string,
-    item: { item_type: string; staff_id?: string | null; co_staff_ids?: string[] | null },
+    item: { item_type: string; staff_id?: string | null; co_staff_ids?: string[] | null; staff_shares?: Record<string, number> | null },
 ): Promise<void> {
     const ids = item.item_type === "service" ? coStaffOf(item) : [];
     if (!ids.length) return;
@@ -57,6 +58,20 @@ async function saveCoStaff(
         }
     }
     await client.query(`UPDATE sale_items SET co_staff_ids = $2::uuid[] WHERE id = $1`, [saleItemId, ids]);
+
+    const staff = [String(item.staff_id ?? ""), ...ids];
+    if (!percentsFor(item.staff_shares, staff)) return;
+    if (!staffSharesColumnExists) {
+        const { rows } = await client.query(
+            `SELECT 1 FROM information_schema.columns WHERE table_name = 'sale_items' AND column_name = 'staff_shares'`,
+        );
+        staffSharesColumnExists = rows.length > 0;
+        if (!staffSharesColumnExists) {
+            logger.warn("sale_items.staff_shares is missing, the bill is split equally (run Migration/add_sale_item_staff_shares.sql)", { saleItemId });
+            return;
+        }
+    }
+    await client.query(`UPDATE sale_items SET staff_shares = $2::jsonb WHERE id = $1`, [saleItemId, JSON.stringify(item.staff_shares)]);
 }
 
 export const salesRepository = {
@@ -91,7 +106,8 @@ export const salesRepository = {
                     si.name, si.quantity, si.unit_price, si.discount_amount, si.total_price,
                     si.tax_amount, si.taxable_amount, si.created_at,
                     -- read through to_jsonb so it works before the column exists
-                    to_jsonb(si) -> 'co_staff_ids' AS co_staff_ids
+                    to_jsonb(si) -> 'co_staff_ids' AS co_staff_ids,
+                    to_jsonb(si) -> 'staff_shares' AS staff_shares
              FROM sale_items si
              JOIN sales s ON si.sale_id = s.id
              WHERE si.sale_id = $1`,
@@ -314,7 +330,8 @@ export const salesRepository = {
         }
     },
 
-    async create(data: CreateSaleBody, createdBy: string | null, shortfall: StockShortfall = "reject"): Promise<Sale> {
+    // importBatchId marks a bill from Bulk Billing Import. It is a separate argument so no request body can set it.
+    async create(data: CreateSaleBody, createdBy: string | null, shortfall: StockShortfall = "reject", importBatchId?: string): Promise<Sale> {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
@@ -440,6 +457,9 @@ export const salesRepository = {
                 );
                 await saveCoStaff(client, inserted.rows[0]?.id, item);
             }
+
+            // Set before the stock step, which takes nothing for an imported past bill.
+            if (importBatchId) await client.query(`UPDATE sales SET import_batch_id = $2 WHERE id = $1`, [sale.id, importBatchId]);
 
             // The stock is taken in the same transaction: without enough of it the sale isn't saved at all.
             const stock = await syncSaleStock(client, sale.id, { createdBy, shortfall });

@@ -21,10 +21,10 @@ describe("staff appointment notification text", () => {
 
     it("speaks Arabic and Hindi, keeping the client's own letters and the service names", () => {
         const [ar] = buildStaffNotificationContent([row({ client_name: null, invoice_number: null })], translator("ar"));
-        expect(ar.title).toBe("لم تُصدر فاتورة · محجوز");
+        expect(ar.title).toBe("لم تُصدر Invoice · booked"); // "Booked" and "Invoice" are on the Do Not Translate list
         expect(ar.body).toContain("Cut, Colour");
         const [hi] = buildStaffNotificationContent([row()], translator("hi"));
-        expect(hi.title).toBe("INV-00012 · बुक");
+        expect(hi.title).toBe("INV-00012 · booked");
     });
 
     describe("home service departure", () => {

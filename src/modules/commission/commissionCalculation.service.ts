@@ -6,7 +6,7 @@ import { commissionRulesRepository } from "../commissionRules/commissionRules.re
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { clientMembershipsRepository } from "../client-memberships/client-memberships.repository";
 import { SaleItem } from "../sales/sales.types";
-import { lineStaff, splitEvenly } from "./sharedService";
+import { lineStaff, percentsFor, splitForStaff } from "./sharedService";
 import { reapplyRefundCommission } from "../refunds/refunds.commission";
 import { normalizeDiscountAppliesTo, type DiscountScope } from "../pricing/pricing.engine";
 
@@ -975,8 +975,9 @@ export const commissionCalculationService = {
                 const staffIds = category === "services" ? allStaff : allStaff.slice(0, 1);
                 if (!staffIds.length) continue; // no staff assigned — skip
 
-                const originalShares = splitEvenly(lines[idx].original, staffIds.length);
-                const revenueShares  = splitEvenly(netRevenue[idx], staffIds.length);
+                const originalShares = splitForStaff(lines[idx].original, item, staffIds);
+                const revenueShares  = splitForStaff(netRevenue[idx], item, staffIds);
+                const percents       = percentsFor(item.staff_shares, staffIds);
                 const revenue        = netRevenue[idx];
 
                 // A service with its own rate is settled here and deliberately
@@ -997,7 +998,7 @@ export const commissionCalculationService = {
                             ? parseFloat((revenue * override.rate / 100).toFixed(2))
                             : parseFloat((override.rate * (item.quantity ?? 1) * ratio).toFixed(2));
                     // The service's own commission is for the whole line, so sharers split it.
-                    const commissionShares = splitEvenly(commission, staffIds.length);
+                    const commissionShares = splitForStaff(commission, item, staffIds);
                     staffIds.forEach((staffId, i) => overrideEarnings.push({
                         staff_id: staffId, revenue: revenueShares[i], rate: override.rate,
                         kind: override.kind, commission: commissionShares[i],
@@ -1007,7 +1008,7 @@ export const commissionCalculationService = {
 
                 staffIds.forEach((staffId, i) => {
                     const key = `${staffId}::${category}`;
-                    const flatShare = 1 / staffIds.length;
+                    const flatShare = percents ? percents[i] / 100 : 1 / staffIds.length;
                     const g = groups.get(key);
                     if (g) {
                         g.revenue += revenueShares[i];

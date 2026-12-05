@@ -11,8 +11,8 @@ const CAMPAIGN_COLUMNS = `
 
 const ENTRY_COLUMNS = `
     e.id, e.campaign_id, e.salon_id, e.reward_id, e.client_id, e.is_new_client, e.name, e.phone_country_code,
-    e.phone_number, e.email, e.kind, e.label, e.value, e.value_type, e.service_id, e.product_id, e.item_name,
-    e.min_bill, e.max_discount, e.eligible_service_ids, e.code, e.valid_from::text AS valid_from,
+    e.phone_number, e.email, e.kind, e.label, e.value, e.applies_to, e.item_ids, e.item_name,
+    e.min_bill, e.max_discount, e.code, e.valid_from::text AS valid_from,
     e.expires_at::text AS expires_at, e.status, e.redeemed_at, e.redeemed_appointment_id, e.redeemed_amount, e.created_at`;
 
 const toNumber = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -24,7 +24,8 @@ const mapReward = (r: any) => ({
     probability: Number(r.probability) || 0,
     min_bill: Number(r.min_bill) || 0,
     max_discount: toNumber(r.max_discount),
-    eligible_service_ids: Array.isArray(r.eligible_service_ids) ? r.eligible_service_ids : [],
+    applies_to: r.applies_to ?? "bill",
+    item_ids: Array.isArray(r.item_ids) ? r.item_ids : [],
 });
 
 const mapEntry = (r: any) => ({
@@ -33,12 +34,12 @@ const mapEntry = (r: any) => ({
     min_bill: Number(r.min_bill) || 0,
     max_discount: toNumber(r.max_discount),
     redeemed_amount: toNumber(r.redeemed_amount),
-    eligible_service_ids: Array.isArray(r.eligible_service_ids) ? r.eligible_service_ids : [],
+    item_ids: Array.isArray(r.item_ids) ? r.item_ids : [],
 });
 
 const REWARD_FIELDS = [
-    "label", "kind", "value", "value_type", "service_id", "product_id", "item_name", "probability", "stock",
-    "min_bill", "max_discount", "eligible_service_ids", "color", "sort_order", "is_active",
+    "label", "kind", "value", "applies_to", "item_ids", "item_name", "probability", "stock",
+    "min_bill", "max_discount", "color", "sort_order", "is_active",
 ] as const;
 
 const CAMPAIGN_FIELDS = [
@@ -127,7 +128,7 @@ export const spinWheelRepository = {
     async saveRewards(db: Db, campaignId: string, rewards: Record<string, any>[]) {
         const kept: string[] = [];
         for (const reward of rewards) {
-            const values = REWARD_FIELDS.map((f) => (f === "eligible_service_ids" ? JSON.stringify(reward[f] ?? []) : reward[f]));
+            const values = REWARD_FIELDS.map((f) => (f === "item_ids" ? JSON.stringify(reward[f] ?? []) : reward[f]));
             if (reward.id) {
                 const sets = REWARD_FIELDS.map((f, i) => `${f} = $${i + 3}`).join(", ");
                 const { rowCount } = await db.query(
@@ -238,7 +239,7 @@ export const spinWheelRepository = {
 
     async insertEntry(db: Db, data: Record<string, any>) {
         const columns = Object.keys(data);
-        const values = columns.map((c) => (c === "eligible_service_ids" ? JSON.stringify(data[c] ?? []) : data[c]));
+        const values = columns.map((c) => (c === "item_ids" ? JSON.stringify(data[c] ?? []) : data[c]));
         const { rows } = await db.query(
             `INSERT INTO spin_entries (${columns.join(",")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(",")}) RETURNING id`,
             values,
@@ -262,6 +263,28 @@ export const spinWheelRepository = {
     async findEntry(id: string, salonId: string) {
         const { rows } = await pool.query(`SELECT ${ENTRY_COLUMNS} FROM spin_entries e WHERE e.id = $1 AND e.salon_id = $2`, [id, salonId]);
         return rows[0] ? mapEntry(rows[0]) : null;
+    },
+
+    /** Every spin of the salon's campaigns made between two salon-local days, with the bill it was redeemed on. */
+    async report(salonId: string, from: string, to: string, timeZone: string) {
+        const { rows } = await pool.query(
+            `SELECT ${ENTRY_COLUMNS}, c.name AS campaign_name,
+                    to_char(e.created_at AT TIME ZONE $4, 'YYYY-MM-DD HH24:MI') AS spun_at,
+                    to_char(e.redeemed_at AT TIME ZONE $4, 'YYYY-MM-DD HH24:MI') AS redeemed_on,
+                    bill.invoice_number, bill.amount AS bill_amount
+               FROM spin_entries e
+               JOIN spin_campaigns c ON c.id = e.campaign_id
+               LEFT JOIN LATERAL (
+                    SELECT string_agg(s.invoice_number::text, ', ') AS invoice_number, SUM(s.total_amount) AS amount
+                      FROM sales s
+                     WHERE s.salon_id = e.salon_id AND s.appointment_id = e.redeemed_appointment_id
+               ) bill ON e.redeemed_appointment_id IS NOT NULL
+              WHERE e.salon_id = $1 AND (e.created_at AT TIME ZONE $4)::date BETWEEN $2::date AND $3::date
+              ORDER BY e.created_at DESC
+              LIMIT 20000`,
+            [salonId, from, to, timeZone],
+        );
+        return rows.map((r) => ({ ...mapEntry(r), bill_amount: toNumber(r.bill_amount) }));
     },
 
     async findRedeemedForBill(appointmentId: string, salonId: string) {

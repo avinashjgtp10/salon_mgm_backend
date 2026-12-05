@@ -85,6 +85,8 @@ export const DEFAULT_SMS_TEMPLATES: Record<DefaultPurchaseEventType, string> = {
     "Cash Counter Updated - {{salon_name}}. Closing details updated. {{closing_date}} {{closing_time}}. {{collection_breakdown}}. Total: {{total_collection}}. Expenses: {{expenses}}. In-Store Cash: {{in_store_cash}}.",
   spin_reward_code:
     "Hi {{customer_name}}, you won {{reward}} at {{salon_name}}! Code: {{coupon_code}}, valid till {{expiry_date}}.",
+  coupon_code:
+    "Hi {{customer_name}}, {{offer}} at {{salon_name}}. Code: {{coupon_code}}, valid till {{expiry_date}}.",
   gift_card_code:
     "Hi {{customer_name}}, {{sender_name}} sent you a {{amount}} gift card for {{salon_name}}. Code: {{coupon_code}}, valid till {{expiry_date}}.",
   // SalonOx -> owner message (platform event): its email is sent by the subscription expiry sweep itself, never from here.
@@ -218,6 +220,10 @@ export const DEFAULT_EMAIL_TEMPLATES: Record<DefaultPurchaseEventType, { subject
   cash_counter_closed_updated: {
     subject: "Cash Counter Updated — {{salon_name}}",
     body: "Cash Counter Updated — {{salon_name}}\n\nYour cash counter closing details have been updated successfully.\n\nDate: {{closing_date}}\nTime: {{closing_time}}\n\nUpdated Collection Summary\n{{collection_breakdown}}\n\nTotal Collection: {{total_collection}}\nExpenses: {{expenses}}\nIn-Store Cash: {{in_store_cash}}\n\nThank you for reconciling today's cash counter.",
+  },
+  coupon_code: {
+    subject: "An offer from {{salon_name}}",
+    body: "Hi {{customer_name}},\n\nHere is a special offer for you from {{salon_name}}: {{offer}}.\n\nYour code: {{coupon_code}}\nValid till: {{expiry_date}}\n\nShow this code at the salon to redeem it.",
   },
   gift_card_code: {
     subject: "A gift card for {{salon_name}}",

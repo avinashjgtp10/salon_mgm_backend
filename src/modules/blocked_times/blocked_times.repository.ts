@@ -1,5 +1,6 @@
 import pool from "../../config/database";
 import type { BlockedTime, CreateBlockedTimeBody, UpdateBlockedTimeBody, BlockedTimeFilters } from "./blocked_times.types";
+import type { ShiftRow } from "./blocked_times.shift";
 
 // The only columns PATCH may write. Keys come from the request body, so anything
 // else (salon_id, or SQL smuggled in as a key) must never reach the query.
@@ -11,6 +12,18 @@ export const blockedTimesRepository = {
   async isSalonStaff(staffId: string, salonId: string): Promise<boolean> {
     const { rows } = await pool.query(`SELECT 1 FROM staff WHERE id = $1 AND salon_id = $2`, [staffId, salonId]);
     return rows.length > 0;
+  },
+
+  /** The staff member's schedule rows that apply to a date: the one for that exact date first, then the weekly one. */
+  async findShiftRows(staffId: string, date: string): Promise<ShiftRow[]> {
+    const { rows } = await pool.query<ShiftRow>(
+      `SELECT is_available, to_char(start_time, 'HH24:MI') AS start_time, to_char(end_time, 'HH24:MI') AS end_time
+         FROM staff_schedules
+        WHERE staff_id = $1 AND (date = $2::date OR (date IS NULL AND day_of_week = $3))
+        ORDER BY date NULLS LAST`,
+      [staffId, date, new Date(`${date}T00:00:00Z`).getUTCDay()]
+    );
+    return rows;
   },
 
   async findById(id: string, salonId: string): Promise<BlockedTime | null> {

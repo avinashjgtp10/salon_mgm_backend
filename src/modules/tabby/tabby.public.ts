@@ -42,6 +42,8 @@ router.post('/eligibility', bookingWriteRateLimit, async (req: Request, res: Res
 router.post('/checkout', bookingWriteRateLimit, validateCreateBooking, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
+    // Optional for a normal booking, but Tabby needs it for the payment.
+    if (!req.body?.client_email) throw new AppError(400, 'Please enter your email to pay with Tabby.', 'VALIDATION_ERROR');
     return sendSuccess(res, 200, await startOnlineCheckout(req.body, lang), 'Tabby checkout started');
   } catch (err) { return next(err); }
 });

@@ -4,6 +4,8 @@ export type CreateRefundBody = {
     request_id: string;
     reason: string;
     items: { line_key: string; quantity: number; restock?: boolean }[];
+    /** A typed amount lower than what the picked items come to. Left out for a refund of their full price. */
+    amount?: number;
     payment_methods: RefundMethodLeg[];
 };
 
@@ -15,6 +17,8 @@ export type RefundLine = {
     staff_id: string | null;
     /** Extra staff sharing a service line. */
     co_staff_ids?: string[];
+    /** Their percentages ({ staffId: percent }); null means an equal split. */
+    staff_shares?: Record<string, number> | null;
     name: string;
     /** Quantity on the bill. */
     quantity: number;
@@ -38,7 +42,9 @@ export type RefundSummary = {
     received: number;
     due: number;
     refunded: number;
-    /** received - refunded: the most that can still be refunded. */
+    /** The part of `received` that was gift card money. It is never refunded, or a card could be turned into cash. */
+    gift_card_paid: number;
+    /** received - gift_card_paid - refunded: the most that can still be refunded. */
     refundable: number;
 };
 

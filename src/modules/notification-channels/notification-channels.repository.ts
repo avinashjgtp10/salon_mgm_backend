@@ -3,7 +3,7 @@
 // ============================================================
 
 import pool from "../../config/database"
-import { applyCurrencyMarker, getSalonCurrency } from '../../config/currency'
+import { applyCurrencyMarker, getSalonCurrency, withSalonCurrencySign } from '../../config/currency'
 import { translationFor } from '../../config/i18n'
 import { DEFAULT_LANGUAGE, getSalonLanguage } from '../../config/language'
 
@@ -51,7 +51,7 @@ export const notificationChannelsRepository = {
       `SELECT * FROM notification_channel_templates WHERE salon_id = $1 AND event_type = $2 AND channel = $3`,
       [salonId, eventType, channel]
     )
-    if (rows[0]) return rows[0]
+    if (rows[0]) return { ...rows[0], body: await withSalonCurrencySign(salonId, rows[0].body, { sms: true }) }
 
     const enabled = await seedEnabledFor(salonId, eventType, channel)
     // Default wording carries a currency marker (¤{{amount}}); the salon's copy gets its currency's ASCII-safe label.

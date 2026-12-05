@@ -10,12 +10,13 @@ interface World {
     lines: Record<string, number>;
     stock: Record<string, number>;
     bottle?: Record<string, number>;
+    imported?: boolean;
 }
 
 const world = (w: World) => {
     const ledger: { product: string; type: string; quantity: number }[] = [];
     const query = async (sql: string, p: any[] = []): Promise<{ rows: any[] }> => {
-        if (/FROM sales WHERE id/.test(sql)) return { rows: [{ salon_id: "salon", invoice_number: "INV-1", status: w.status, appointment_id: w.appointmentStatus ? "appt" : null }] };
+        if (/FROM sales WHERE id/.test(sql)) return { rows: [{ salon_id: "salon", invoice_number: "INV-1", status: w.status, appointment_id: w.appointmentStatus ? "appt" : null, import_batch_id: w.imported ? "batch" : null }] };
         if (/FROM appointments/.test(sql)) return { rows: [{ status: w.appointmentStatus }] };
         if (/FROM stock_ledger/.test(sql)) {
             const taken = new Map<string, number>();
@@ -93,6 +94,29 @@ describe("sale stock", () => {
         const t = world({ status: "refunded", lines: { a: 5 }, stock: { a: 10 } });
         await t.sync();
         expect(t.ledger).toEqual([]);
+    });
+});
+
+describe("a bill from Bulk Billing Import", () => {
+    it("never takes current stock, however it is completed or checked out", async () => {
+        const t = world({ status: "completed", imported: true, lines: { a: 3 }, stock: { a: 10 } });
+        await t.sync({ shortfall: "clamp" });
+        await t.sync({ fromCheckout: true });
+        await t.sync();
+        t.w.status = "cancelled";
+        await t.sync({ onlyIfTracked: true });
+        await t.sync({ release: true });
+        expect(t.w.stock).toEqual({ a: 10 });
+        expect(t.ledger).toEqual([]);
+    });
+
+    it("takes only what a later edit adds, and gives only that back", async () => {
+        const t = world({ status: "completed", imported: true, lines: { a: 3, b: 1 }, stock: { a: 10, b: 10 } });
+        await t.sync({ unitsBefore: new Map([["a", 3]]) });
+        await t.sync({ fromCheckout: true });
+        expect(t.w.stock).toEqual({ a: 10, b: 9 });
+        await t.sync({ release: true });
+        expect(t.w.stock).toEqual({ a: 10, b: 10 });
     });
 });
 

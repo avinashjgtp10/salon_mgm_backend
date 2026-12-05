@@ -13,7 +13,12 @@ import {
     matchCatalogItem,
     CatalogEntry,
     MISSING_STAFF_PLACEHOLDER_NAME,
+    INVALID_DATE,
+    parseDateCell,
+    parseAmountCell,
+    isConnectionError,
 } from "./sales.import.logic";
+import * as XLSX from "xlsx";
 
 describe("parseServiceItemNames", () => {
     it("parses a single service", () => {
@@ -157,6 +162,54 @@ describe("one invoice containing multiple services (parse + match + allocate tog
 describe("missing staff placeholder", () => {
     it("has a stable, clearly-labeled placeholder name (not a random real staff member)", () => {
         expect(MISSING_STAFF_PLACEHOLDER_NAME).toBe("Unknown / Imported Staff");
+    });
+});
+
+describe("parseDateCell", () => {
+    // Must hold in every server time zone: on India time these cells used to be read as the day before.
+    it("reads an Excel date cell as the day shown in the sheet", () => {
+        const ws = { "!ref": "A1:A2", A1: { t: "s", v: "Date" }, A2: { t: "n", v: 45658, z: "dd-mm-yyyy" } };
+        const buf = XLSX.write({ SheetNames: ["S"], Sheets: { S: ws } }, { type: "buffer", bookType: "xlsx" });
+        const rows = XLSX.utils.sheet_to_json<any>(XLSX.read(buf, { type: "buffer" }).Sheets.S, { defval: null });
+        expect(parseDateCell(rows[0].Date)).toBe("2025-01-01");
+    });
+
+    it("reads text dates day first, and ISO dates", () => {
+        expect(parseDateCell("2-1-2025")).toBe("2025-01-02");
+        expect(parseDateCell("31/12/2024")).toBe("2024-12-31");
+        expect(parseDateCell("2025-03-05")).toBe("2025-03-05");
+    });
+
+    it("rejects dates that do not exist instead of rolling them over", () => {
+        expect(parseDateCell("31-02-2025")).toBe(INVALID_DATE);
+        expect(parseDateCell("01/25/2025")).toBe(INVALID_DATE);
+        expect(parseDateCell(500)).toBe(INVALID_DATE);
+    });
+});
+
+describe("parseAmountCell", () => {
+    it("keeps thousands separators and currency marks from changing the figure", () => {
+        expect(parseAmountCell("1,200")).toBe(1200);
+        expect(parseAmountCell("1,00,000.50")).toBe(100000.5);
+        expect(parseAmountCell("₹ 4,439")).toBe(4439);
+        expect(parseAmountCell("AED 150.25")).toBe(150.25);
+        expect(parseAmountCell(211.38)).toBe(211.38);
+    });
+
+    it("treats blank as no value and anything unclear as invalid", () => {
+        expect(parseAmountCell("")).toBeUndefined();
+        expect(parseAmountCell("-")).toBeUndefined();
+        expect(parseAmountCell("12,50")).toBeNaN();
+        expect(parseAmountCell("500abc")).toBeNaN();
+    });
+});
+
+describe("isConnectionError", () => {
+    it("tells a lost database connection from a bad row", () => {
+        expect(isConnectionError(new Error("timeout exceeded when trying to connect"))).toBe(true);
+        expect(isConnectionError(new Error("Connection terminated unexpectedly"))).toBe(true);
+        expect(isConnectionError({ code: "57P01" })).toBe(true);
+        expect(isConnectionError({ code: "23505", message: "duplicate key" })).toBe(false);
     });
 });
 

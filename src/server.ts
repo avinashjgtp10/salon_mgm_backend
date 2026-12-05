@@ -24,6 +24,7 @@ import { startPosPaymentsScheduler, stopPosPaymentsScheduler } from './modules/p
 import { startTabbyScheduler, stopTabbyScheduler } from './modules/tabby/tabby.scheduler'
 import { startSalonDeactivationReminderScheduler, stopSalonDeactivationReminderScheduler } from './modules/super-admin/salon-deactivation-reminder.scheduler'
 import { startSubscriptionExpiryReminderScheduler, stopSubscriptionExpiryReminderScheduler } from './modules/subscriptions/subscription-expiry-reminder.service'
+import { startGlossaryRefresh } from './config/glossary'
 
 const PORT = config.port
 
@@ -48,6 +49,9 @@ httpServer.listen(PORT, () => {
   logger.info(`🚀 Server running on port ${PORT}`)
   logger.info(`📍 Environment: ${config.env}`)
   logger.info(`🌐 API: http://localhost:${PORT}/api/${config.apiVersion}`)
+
+  // The saved "Do Not Translate" word list (receipts, e-mails and messages follow it)
+  startGlossaryRefresh()
 
   // Start campaign scheduler after server is ready
   startCampaignScheduler()
