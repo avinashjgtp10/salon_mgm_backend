@@ -1,3 +1,4 @@
+import pool from "../../config/database";
 import logger from "../../config/logger";
 import { AppError } from "../../middleware/error.middleware";
 import { suppliersRepository } from "./inventory.repository";
@@ -12,8 +13,30 @@ import {
 const PAYOUT_METHODS: PayoutMethod[] = ["cash", "upi", "bank_transfer", "cheque", "card", "other"];
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Held in the database, so it also works when several servers are running. Released when its transaction ends. */
+async function withSupplierLock<T>(supplierId: string, work: () => Promise<T>): Promise<T> {
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`supplier-payment:${supplierId}`]);
+        return await work(); // saved (and visible to the next in line) before the lock is let go
+    } finally {
+        await client.query("COMMIT").catch(() => { /* the connection is gone, and the lock with it */ });
+        client.release();
+    }
+}
+
 export const supplierPaymentsService = {
     async create(params: {
+        supplierId: string;
+        requesterUserId: string;
+        salonId: string;
+        body: CreateSupplierPaymentBody;
+    }): Promise<SupplierPayment> {
+        return withSupplierLock(params.supplierId, () => supplierPaymentsService.createLocked(params));
+    },
+
+    async createLocked(params: {
         supplierId: string;
         requesterUserId: string;
         salonId: string;
@@ -48,9 +71,27 @@ export const supplierPaymentsService = {
             { ...body, amount, note: body.note?.trim() || undefined },
             salonId,
             requesterUserId,
+            Math.round((supplier.due_amount - amount) * 100) / 100,
         );
         logger.info("supplierPaymentsService.create success", { paymentId: created.id, supplierId });
         return created;
+    },
+
+    /** `body` = the new details, or null to delete. */
+    async change(params: { supplierId: string; paymentId: string; requesterUserId: string; salonId: string; body: CreateSupplierPaymentBody | null }) {
+        const { supplierId, paymentId, requesterUserId, salonId, body } = params;
+        return withSupplierLock(supplierId, async () => {
+            const previous = await supplierPaymentsRepository.findById(paymentId, supplierId, salonId);
+            if (!previous) throw new AppError(404, "Payment not found", "PAYMENT_NOT_FOUND");
+            if (body) {
+                const supplier = await suppliersRepository.findByIdWithBalance(supplierId, salonId);
+                // This payment's own amount is free to be used again.
+                const ceiling = Number(supplier?.due_amount ?? 0) + Number(previous.amount);
+                if (body.amount - ceiling > 0.005) throw new AppError(400, "Amount cannot be greater than the outstanding balance", "VALIDATION_ERROR");
+            }
+            logger.info("supplierPaymentsService.change", { paymentId, supplierId, requesterUserId, action: body ? "edit" : "delete" });
+            return supplierPaymentsRepository.change(previous, body && { ...body, note: body.note?.trim() || undefined }, requesterUserId);
+        });
     },
 
     async list(supplierId: string, filters: ListSupplierPaymentsFilters, salonId: string) {

@@ -1156,7 +1156,7 @@ export const clientMembershipsRepository = {
   // membership_usage_log rows cascade automatically (ON DELETE CASCADE on
   // client_membership_id) — no explicit child cleanup needed here, unlike
   // packages' non-cascading child tables.
-  async delete(id: string, salonId: string): Promise<boolean> {
+  async delete(id: string, salonId: string, deletedBy: string | null = null): Promise<boolean> {
     let stock: SaleStockResult | null = null;
     const client = await pool.connect();
     try {
@@ -1176,7 +1176,7 @@ export const clientMembershipsRepository = {
       if (membership.sale_id) {
         if (!membership.appointment_id) {
           // The whole sale goes, so any product stock it took is given back first.
-          stock = await syncSaleStock(client, membership.sale_id, { release: true, reason: "Sale deleted" });
+          stock = await syncSaleStock(client, membership.sale_id, { release: true, createdBy: deletedBy, reason: "Sale deleted" });
           await client.query(`DELETE FROM commission_earned WHERE sale_id = $1`, [membership.sale_id]);
           await client.query(`DELETE FROM sale_items WHERE sale_id = $1`, [membership.sale_id]);
           await client.query(`DELETE FROM sales WHERE id = $1`, [membership.sale_id]);

@@ -3,6 +3,7 @@ import logger from "../../config/logger";
 import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { productAuditService } from "./product-audit.service";
+import { assertSalonLinks } from "./salon-links";
 import { CreateProductAuditBody, ProductAuditStatus } from "./product-audit.types";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
@@ -31,6 +32,7 @@ export const productAuditController = {
             const userId = getUserId(req);
             logger.debug("POST /inventory/product-audits called", { userId, salonId, path: req.originalUrl });
 
+            await assertSalonLinks(salonId, { branches: [req.body.branch_id] });
             const audit = await productAuditService.create({
                 salonId, auditorId: userId, body: req.body as CreateProductAuditBody,
             });
@@ -104,6 +106,7 @@ export const productAuditController = {
                 salonId,
                 physicalQty,
                 reason: req.body.reason ?? null,
+                countedAgoMs: typeof req.body.counted_ago_ms === "number" && req.body.counted_ago_ms >= 0 ? req.body.counted_ago_ms : undefined,
             });
             sendSuccess(res, 200, audit, "Audit item updated");
         } catch (err) { next(err); }

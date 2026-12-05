@@ -6,6 +6,8 @@ import { inventoryTransactionsRepository } from "./inventory-transactions.reposi
 import { inventoryAlertsService } from "./inventory-alerts.service";
 import { appointmentConsumablesService } from "./inventory.service";
 import { ADJUST_STOCK_REASONS } from "./consumable-inventory.types";
+import { serviceRowUsage, setDeductedQty } from "./usage-stock";
+import { stockQty } from "./stock-ledger.write";
 import {
   AdjustStockBody,
   AssignedServiceRow,
@@ -178,6 +180,7 @@ export const consumableInventoryService = {
       const { rows } = await client.query(
         `SELECT cu.id, cu.product_id, cu.branch_id, cu.qty, cu.unit, cu.booking_id,
                 cu.service_id, cu.service_row_id, cu.direction, cu.reverted_at,
+                (to_jsonb(cu)->>'deducted_qty')::numeric AS deducted_qty,
                 p.name AS product_name, COALESCE(p.amount, 0) AS current_stock
            FROM consumable_usage cu
            JOIN products p ON p.id = cu.product_id
@@ -200,6 +203,19 @@ export const consumableInventoryService = {
         throw new AppError(400, "This record has no quantity to restore.", "VALIDATION_ERROR");
       }
 
+      // Only what really left stock goes back, never the quantity that was merely recorded as used.
+      if (row.deducted_qty === null || row.deducted_qty === undefined) {
+        throw new AppError(409, "The stock actually taken for this record isn't known, so it can't be reverted automatically. Count the shelf and use Adjust Stock.", "USAGE_NOT_TRACKED");
+      }
+      // The product is locked before reading what is still held, so a revert and an edit take turns.
+      const { rows: locked } = await client.query(`SELECT COALESCE(amount, 0) AS amount FROM products WHERE id = $1 AND salon_id = $2 FOR UPDATE`, [row.product_id, salonId]);
+      let restore = Number(row.deducted_qty) || 0;
+      if (row.booking_id && row.service_row_id) {
+        // Part of it may already have come back through an appointment edit.
+        const usage = await serviceRowUsage(client, salonId, row.booking_id, row.service_row_id, row.product_id);
+        restore = stockQty(Math.min(restore, usage.held));
+      }
+
       const branchId =
         row.branch_id || (await appointmentConsumablesService.resolveBranchId(salonId, null));
       if (!branchId) throw new AppError(400, "No branch found for this salon", "NO_BRANCH");
@@ -212,7 +228,7 @@ export const consumableInventoryService = {
       await inventoryTransactionsRepository.restore(
         {
           reason: "adjustment",
-          items: [{ product_id: row.product_id, qty, unit: row.unit ?? undefined }],
+          items: [{ product_id: row.product_id, qty: restore, unit: row.unit ?? undefined }],
           salonId,
           branchId,
           referenceType: "revert",
@@ -229,17 +245,19 @@ export const consumableInventoryService = {
       // the same deduction fails HERE, inside this transaction, after having
       // passed the reverted_at check above — so its stock restore is rolled
       // back rather than double-counted.
-      await client.query(
+      const { rows: reversal } = await client.query(
         `INSERT INTO consumable_usage
            (salon_id, branch_id, product_id, booking_id, qty, unit, used_by,
             service_row_id, service_id, direction, source, notes, reverts_usage_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'return','revert',$10,$11)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'return','revert',$10,$11) RETURNING id`,
         [
           salonId, branchId, row.product_id, row.booking_id, qty, row.unit ?? null,
           userId, row.service_row_id ?? null, row.service_id ?? null,
           reason?.trim() || null, usageId,
         ]
       );
+
+      await setDeductedQty(client, reversal[0]?.id, restore); // what really came back
 
       const upd = await client.query(
         `UPDATE consumable_usage
@@ -261,8 +279,8 @@ export const consumableInventoryService = {
 
       return {
         product_name: row.product_name,
-        qty,
-        restored_to: Number(row.current_stock) + qty,
+        qty: restore,
+        restored_to: stockQty(Number(locked[0]?.amount ?? row.current_stock) + restore),
       };
     } catch (err: any) {
       // Swallow a rollback failure: if the connection is already broken the

@@ -28,11 +28,16 @@ async function withPaymentStatus(rows: any[], supplierId: string, salonId: strin
     let remainingCredit = Number(paidRows[0].total_paid) || 0;
 
     const { rows: allOrders } = await pool.query(
-        `SELECT id, total_amount, purchase_date FROM purchases
-          WHERE supplier_id = $1 AND salon_id = $2
-          ORDER BY purchase_date ASC, created_at ASC`,
+        `SELECT p.id, p.total_amount, p.purchase_date,
+                (p.purchase_date + COALESCE(o.payment_terms_days, s.payment_terms_days, 0)::int)::text AS due_date
+           FROM purchases p
+           LEFT JOIN orders o ON o.id = p.order_id
+           LEFT JOIN suppliers s ON s.id = p.supplier_id
+          WHERE p.supplier_id = $1 AND p.salon_id = $2
+          ORDER BY p.purchase_date ASC, p.created_at ASC`,
         [supplierId, salonId],
     );
+    const dueDateById = new Map<string, string>(allOrders.map((o: any) => [o.id, o.due_date]));
 
     const amountDueById = new Map<string, number>();
     for (const order of allOrders) {
@@ -50,8 +55,9 @@ async function withPaymentStatus(rows: any[], supplierId: string, salonId: strin
         const purchaseDate = row.purchase_date instanceof Date
             ? row.purchase_date.toISOString().slice(0, 10)
             : String(row.purchase_date).slice(0, 10);
-        const status = due <= 0 ? "paid" : purchaseDate < today ? "overdue" : "due";
-        return { ...row, amount_paid: paid, amount_due: due, payment_status: status };
+        const dueDate = dueDateById.get(row.id) ?? purchaseDate;
+        const status = due <= 0.005 ? "paid" : dueDate < today ? "overdue" : "due";
+        return { ...row, amount_paid: paid, amount_due: due, due_date: dueDate, payment_status: status };
     });
 }
 
@@ -116,7 +122,7 @@ async function updateStockedBill(
 ): Promise<{ purchase: Purchase }> {
     const LOCKED = "This bill already added stock, so its products and quantities cannot be changed here. You can edit the bill date, bill number, notes, prices and tax. To change quantities, delete the bill (stock is reversed) and receive it again.";
     const { rows: lines } = await tx.query(
-        `SELECT id, product_id, quantity::float8 AS quantity, stock_movement_id FROM purchase_items WHERE purchase_id = $1`,
+        `SELECT id, product_id, quantity::float8 AS quantity, total_price::float8 AS total_price, stock_movement_id FROM purchase_items WHERE purchase_id = $1`,
         [bill.id],
     );
     if (data.items.length !== lines.length) throw new AppError(409, LOCKED, "BILL_STOCK_LOCKED");
@@ -130,7 +136,9 @@ async function updateStockedBill(
         seen.add(line.id);
     }
 
-    const newTotal = money(data.items.reduce((s, l) => s + money(l.quantity * l.purchase_price * (1 + (l.tax_percent ?? 0) / 100)), 0));
+    // Whatever the bill owed beyond its lines is the delivery charge: it stays.
+    const shipping = Math.max(0, money((Number(bill.total_amount) || 0) - lines.reduce((s: number, l: any) => s + (Number(l.total_price) || 0), 0)));
+    const newTotal = money(shipping + data.items.reduce((s, l) => s + money(l.quantity * l.purchase_price * (1 + (l.tax_percent ?? 0) / 100)), 0));
     await assertStillCoversPayments(tx, bill.supplier_id, salonId, bill.id, newTotal, Number(bill.total_amount) || 0);
 
     const perProduct = new Map<string, number>();
@@ -402,7 +410,7 @@ async function insertPurchase(client: PoolClient, data: CreatePurchaseDTO, salon
             [afterBase, line.product_id, salonId],
         );
 
-        const lineTotal = line.quantity * line.purchase_price;
+        const lineTotal = line.line_total ?? line.quantity * line.purchase_price;
         totalAmount += lineTotal;
 
         const { rows: mvRows } = await client.query(
@@ -434,19 +442,21 @@ async function insertPurchase(client: PoolClient, data: CreatePurchaseDTO, salon
             quantity: addedBase, unitCost: line.purchase_price, balanceAfter: afterBase, supplierId: data.supplier_id, createdBy,
         });
 
+        const taxed = !!line.tax_percent; // the column is only named when there is tax to record
         const { rows: itemRows } = await client.query(
             `INSERT INTO purchase_items
-               (purchase_id, product_id, quantity, purchase_price, total_price, expiry_date, stock_movement_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+               (purchase_id, product_id, quantity, purchase_price, total_price, expiry_date, stock_movement_id${taxed ? ", tax_percent" : ""})
+             VALUES ($1, $2, $3, $4, $5, $6, $7${taxed ? ", $8" : ""})
              RETURNING *`,
-            [purchase.id, line.product_id, line.quantity, line.purchase_price, lineTotal, line.expiry_date ?? null, mvRows[0].id],
+            [purchase.id, line.product_id, line.quantity, line.purchase_price, lineTotal, line.expiry_date ?? null, mvRows[0].id,
+                ...(taxed ? [line.tax_percent] : [])],
         );
         items.push(itemRows[0]);
     }
 
     const { rows: updatedPurchaseRows } = await client.query(
         `UPDATE purchases SET total_amount = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
-        [totalAmount, purchase.id],
+        [Math.round((totalAmount + (data.shipping_amount ?? 0)) * 100) / 100, purchase.id],
     );
     purchase = updatedPurchaseRows[0];
 
@@ -802,7 +812,8 @@ export const purchasesRepository = {
                     (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = pu.id)::int AS item_count,
                     (SELECT COALESCE(SUM(pi.quantity), 0) FROM purchase_items pi WHERE pi.purchase_id = pu.id)::float8 AS total_quantity,
                     (SELECT COALESCE(SUM(pi.quantity * pi.purchase_price), 0) FROM purchase_items pi WHERE pi.purchase_id = pu.id)::float8 AS subtotal_amount,
-                    (SELECT COALESCE(SUM(pi.total_price - pi.quantity * pi.purchase_price), 0) FROM purchase_items pi WHERE pi.purchase_id = pu.id)::float8 AS tax_amount
+                    (SELECT COALESCE(SUM(pi.total_price - pi.quantity * pi.purchase_price), 0) FROM purchase_items pi WHERE pi.purchase_id = pu.id)::float8 AS tax_amount,
+                    GREATEST(pu.total_amount - (SELECT COALESCE(SUM(pi.total_price), pu.total_amount) FROM purchase_items pi WHERE pi.purchase_id = pu.id), 0)::float8 AS shipping_amount
                FROM purchases pu
                LEFT JOIN suppliers sup ON sup.id = pu.supplier_id
                LEFT JOIN orders po ON po.id = pu.order_id
@@ -838,7 +849,7 @@ export const purchasesRepository = {
      * figure against the order's real total_price rather than this method
      * inventing a prorated split — see the comment there.
      */
-    async getOrderPaymentSummary(orderId: string, supplierId: string, salonId: string): Promise<{ amount_paid: number } | null> {
+    async getOrderPaymentSummary(orderId: string, supplierId: string, salonId: string): Promise<{ amount_paid: number; billed_total: number } | null> {
         const { rows: linked } = await pool.query(
             `SELECT id FROM purchases WHERE order_id = $1 AND salon_id = $2`,
             [orderId, salonId],
@@ -862,13 +873,14 @@ export const purchasesRepository = {
         );
 
         let amountPaid = 0;
+        let billedTotal = 0;
         for (const p of allPurchases) {
             const total = Number(p.total_amount) || 0;
             const applied = Math.min(remainingCredit, total);
             remainingCredit -= applied;
-            if (linkedIds.has(p.id)) amountPaid += applied;
+            if (linkedIds.has(p.id)) { amountPaid += applied; billedTotal += total; }
         }
-        return { amount_paid: amountPaid };
+        return { amount_paid: amountPaid, billed_total: Math.round(billedTotal * 100) / 100 };
     },
 
     // Powers the Purchase History report's Graph page. Same filter set as
@@ -923,7 +935,7 @@ export const purchasesRepository = {
         return rows.map((r: any) => ({
             date: String(r.day),
             count: Number(r.count ?? 0),
-            amount: Math.round(Number(r.amount ?? 0)),
+            amount: money(Number(r.amount ?? 0)),
         }));
     },
 
@@ -948,7 +960,7 @@ export const purchasesRepository = {
         return rows.map((r: any) => ({
             supplier_id: r.supplier_id ? String(r.supplier_id) : null,
             supplier_name: r.supplier_name,
-            amount: Math.round(Number(r.amount ?? 0)),
+            amount: money(Number(r.amount ?? 0)),
         }));
     },
 
@@ -956,11 +968,11 @@ export const purchasesRepository = {
         filters: PurchaseChartFilters,
         salonId: string,
         limit: number = 5,
-    ): Promise<{ product_name: string; quantity: number; amount: number }[]> {
+    ): Promise<{ product_id: string; product_name: string; unit: string | null; quantity: number; amount: number }[]> {
         const { where, values, nextIndex } = this._buildChartWhere(filters, salonId);
 
         const { rows } = await pool.query(
-            `SELECT p.name AS product_name,
+            `SELECT p.id AS product_id, p.name AS product_name, p.sku, p.measure_unit,
                     COALESCE(SUM(pi.quantity), 0) AS quantity,
                     COALESCE(SUM(pi.total_price), 0) AS amount
                FROM purchase_items pi
@@ -968,15 +980,19 @@ export const purchasesRepository = {
                LEFT JOIN suppliers sup ON sup.id = pu.supplier_id
                JOIN products p ON p.id = pi.product_id
                ${where}
-              GROUP BY p.name
+              GROUP BY p.id, p.name, p.sku, p.measure_unit
               ORDER BY amount DESC
               LIMIT $${nextIndex}`,
             [...values, limit],
         );
-        return rows.map((r: any) => ({
-            product_name: String(r.product_name ?? "—"),
+        // Two products may share a name: the chart would merge their bars, so each then carries its SKU (or id).
+        const names = rows.map((r: any) => String(r.product_name ?? "—"));
+        return rows.map((r: any, i: number) => ({
+            product_id: r.product_id,
+            product_name: names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : `${names[i]} (${r.sku || String(r.product_id).slice(0, 4)})`,
+            unit: r.measure_unit ?? null,
             quantity: Number(r.quantity ?? 0),
-            amount: Math.round(Number(r.amount ?? 0)),
+            amount: money(Number(r.amount ?? 0)),
         }));
     },
 

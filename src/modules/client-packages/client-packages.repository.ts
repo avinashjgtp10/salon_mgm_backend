@@ -471,7 +471,7 @@ export const clientPackagesRepository = {
   //     rest of that invoice must survive. The sale's own totals are
   //     reduced by exactly the amounts the package's sale_item row
   //     contributed, rather than a full recompute of the invoice.
-  async delete(id: string, salonId: string): Promise<boolean> {
+  async delete(id: string, salonId: string, deletedBy: string | null = null): Promise<boolean> {
     let stock: SaleStockResult | null = null;
     const client = await pool.connect();
     try {
@@ -514,7 +514,7 @@ export const clientPackagesRepository = {
         if (!pkg.appointment_id) {
           // Standalone purchase — dedicated sale, safe to remove entirely.
           // The whole sale goes, so any product stock it took is given back first.
-          stock = await syncSaleStock(client, pkg.sale_id, { release: true, reason: "Sale deleted" });
+          stock = await syncSaleStock(client, pkg.sale_id, { release: true, createdBy: deletedBy, reason: "Sale deleted" });
           await client.query(`DELETE FROM commission_earned WHERE sale_id = $1`, [pkg.sale_id]);
           await client.query(`DELETE FROM sale_items WHERE sale_id = $1`, [pkg.sale_id]);
           await client.query(`DELETE FROM sales WHERE id = $1`, [pkg.sale_id]);

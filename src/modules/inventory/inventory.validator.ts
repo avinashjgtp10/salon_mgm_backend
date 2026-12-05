@@ -18,6 +18,8 @@ const isPositiveInt = (v: unknown): boolean =>
 const isOptionalPositiveNumber = (v: unknown): boolean =>
     v === undefined || v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
 
+import { EDITABLE_SUPPLIER_COLUMNS, SERVER_SUPPLIER_FIELDS } from "./inventory.types";
+
 const VALID_MOVEMENT_TYPES: MovementType[] = ["in", "out", "adjustment", "transfer"];
 
 // ─── Supplier validators ──────────────────────────────────────────────────────
@@ -97,6 +99,10 @@ export const validateUpdateSupplier = (
 ): void => {
     try {
         const b = req.body;
+        if (!b || typeof b !== "object" || Array.isArray(b)) throw new AppError(400, "Send the supplier fields to change", "VALIDATION_ERROR");
+        for (const field of SERVER_SUPPLIER_FIELDS) delete b[field];
+        const unknown = Object.keys(b).filter((k) => !EDITABLE_SUPPLIER_COLUMNS.has(k));
+        if (unknown.length) throw new AppError(400, `These fields can't be updated: ${unknown.join(", ").slice(0, 200)}`, "VALIDATION_ERROR");
 
         if (b.name !== undefined && (typeof b.name !== "string" || b.name.trim().length === 0)) {
             throw new AppError(400, "name must be a non-empty string", "VALIDATION_ERROR");
