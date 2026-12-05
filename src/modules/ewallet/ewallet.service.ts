@@ -1,10 +1,12 @@
 import { AppError } from "../../middleware/error.middleware";
 import { clientsRepository } from "../clients/clients.repository";
 import { ewalletRepository } from "./ewallet.repository";
+import { PAID_TOPUP_SOURCE } from "./ewallet.collections";
 import { EwalletLedgerEntry, WalletBreakdown } from "./ewallet.types";
 import { referralRepository } from "../referral/referral.repository";
 import { rewardPointsRepository } from "../reward-points/reward-points.repository";
 import { formatSalonMoney } from "../../config/currency";
+import { paymentMethodsService } from "../payment-methods/payment-methods.service";
 
 export const ewalletService = {
   async topUp(
@@ -18,9 +20,15 @@ export const ewalletService = {
     if (!isFinite(amount) || amount <= 0) {
       throw new AppError(400, "amount must be a positive number", "VALIDATION_ERROR");
     }
-    if (!paymentMethod || !["cash", "card", "upi"].includes(paymentMethod.toLowerCase())) {
-      throw new AppError(400, "payment_method must be one of cash, card, upi", "VALIDATION_ERROR");
+    // Cash/Card/UPI are stored lower-case; the salon's own methods under their saved name.
+    const requested = String(paymentMethod ?? "").trim().toLowerCase();
+    const method = ["cash", "card", "upi"].includes(requested)
+      ? requested
+      : (await paymentMethodsService.nameMap(salonId)).get(requested);
+    if (!method) {
+      throw new AppError(400, "Select a valid payment method", "VALIDATION_ERROR");
     }
+    await paymentMethodsService.assertNotInactive(salonId, method, null, { includeBuiltIns: true });
     const client = await clientsRepository.findById(clientId, salonId);
     if (!client) throw new AppError(404, "Client not found", "NOT_FOUND");
 
@@ -29,8 +37,8 @@ export const ewalletService = {
       salonId,
       type: "topup",
       delta: amount,
-      sourceType: "manual",
-      paymentMethod: paymentMethod.toLowerCase(),
+      sourceType: PAID_TOPUP_SOURCE,
+      paymentMethod: method,
       note: note || undefined,
       createdBy,
     });

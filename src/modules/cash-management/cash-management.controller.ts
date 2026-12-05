@@ -306,6 +306,14 @@ export const cashManagementController = {
         }
       }
 
+      // The route only checks view_cash_management; the expense list inside the bundle needs the Expense permission too.
+      if (Array.isArray(body.sections) && body.sections.includes("cash_expenses")) {
+        const canViewExpenses = await checkDashboardSubPermission(req, "view_expenses");
+        if (!canViewExpenses) {
+          throw new AppError(403, "You do not have permission to view expenses", "FORBIDDEN");
+        }
+      }
+
       const result = await cashManagementService.getSummaryBundle(salonId, body);
 
       if (result.dashboard_summary) {

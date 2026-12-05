@@ -4,10 +4,9 @@ import { sendSuccess } from "../utils/response.util";
 import { marketplaceService } from "./marketplace.service";
 import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import {
-    UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
-    UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
+    UpsertEssentialsBody, UpsertAboutBody,     UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
     UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
-    UpsertBookingUrlBody, UpsertMetaPixelBody,
+    UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
 } from "./marketplace.types";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
@@ -17,6 +16,8 @@ const getSalonId = (req: AuthRequest): string => {
     if (!salonId) throw new AppError(403, "Salon context required", "NO_SALON_CONTEXT");
     return salonId;
 };
+
+import { gaReports } from "../platform-analytics/ga-report";
 
 export const marketplaceController = {
 
@@ -85,26 +86,45 @@ export const marketplaceController = {
         } catch (err) { return next(err); }
     },
 
+    // ── Google Analytics ─────────────────────────────────────────────────────────
+    async upsertGoogleAnalytics(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const data = await marketplaceService.upsertGoogleAnalytics(getSalonId(req), req.body as UpsertGoogleAnalyticsBody);
+            return sendSuccess(res, 200, data, "Google Analytics settings saved");
+        } catch (err) { return next(err); }
+    },
+
+    async getGoogleAnalyticsConnection(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            // Without a report call, so a wrong Property ID can still be corrected.
+            const salonId = getSalonId(req);
+            return sendSuccess(res, 200, await gaReports.salonConnection(salonId), "Google Analytics connection");
+        } catch (err) { return next(err); }
+    },
+
+    async getGoogleAnalyticsRealtime(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            return sendSuccess(res, 200, await gaReports.salonRealtime(getSalonId(req)), "Google Analytics active users");
+        } catch (err) { return next(err); }
+    },
+
+    async getGoogleAnalyticsReport(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            return sendSuccess(res, 200, await gaReports.forSalon(getSalonId(req), req.query.days), "Google Analytics report");
+        } catch (err) { return next(err); }
+    },
+
+    async setGoogleAnalyticsProperty(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            return sendSuccess(res, 200, await gaReports.setSalonProperty(getSalonId(req), req.body?.ga_property_id), "Property ID saved");
+        } catch (err) { return next(err); }
+    },
+
     // ── Theme colour ─────────────────────────────────────────────────────────────
     async upsertTheme(req: AuthRequest, res: Response, next: NextFunction) {
         try {
             const data = await marketplaceService.upsertTheme(getSalonId(req), req.body as UpsertThemeBody);
             return sendSuccess(res, 200, data, "Theme colour saved");
-        } catch (err) { return next(err); }
-    },
-
-    // ── Location ─────────────────────────────────────────────────────────────────
-    async getLocation(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const data = await marketplaceService.getLocation(await getSalonId(req));
-            return sendSuccess(res, 200, data, "Location fetched");
-        } catch (err) { return next(err); }
-    },
-
-    async upsertLocation(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const data = await marketplaceService.upsertLocation(await getSalonId(req), req.body as UpsertLocationBody);
-            return sendSuccess(res, 200, data, "Location saved");
         } catch (err) { return next(err); }
     },
 
@@ -178,22 +198,6 @@ export const marketplaceController = {
         try {
             const data = await marketplaceService.upsertFeatures(await getSalonId(req), req.body as UpsertFeaturesBody);
             return sendSuccess(res, 200, data, "Amenities and highlights saved");
-        } catch (err) { return next(err); }
-    },
-
-    // ── Staff Visibility ─────────────────────────────────────────────────────────
-    async getStaffVisibility(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const data = await marketplaceService.getStaffVisibility(await getSalonId(req));
-            return sendSuccess(res, 200, data, "Staff visibility fetched");
-        } catch (err) { return next(err); }
-    },
-
-    async setStaffVisibility(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const { staff_id, visible } = req.body as { staff_id: string; visible: boolean };
-            const data = await marketplaceService.setStaffVisibility(await getSalonId(req), staff_id, visible);
-            return sendSuccess(res, 200, data, "Staff visibility updated");
         } catch (err) { return next(err); }
     },
 

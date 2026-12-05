@@ -86,6 +86,9 @@ router.post("/unblock", authMiddleware, ownerAdminStaff, requirePermission("bloc
 // SEARCH — must be BEFORE /:clientId
 router.get("/search", authMiddleware, ownerAdminStaff, viewClients, validateSearchClients, clientsController.search);
 
+// Match many phone numbers to clients in one request (bulk imports). Same access as search.
+router.post("/lookup-phones", authMiddleware, ownerAdminStaff, viewClients, clientsController.lookupPhones);
+
 // Smart Filter for campaigns — must be BEFORE /:clientId
 router.get("/filter", authMiddleware, ownerAdmin, clientsController.filterForCampaign);
 

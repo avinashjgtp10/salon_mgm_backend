@@ -43,6 +43,11 @@ export type AutomationEventType =
   // Per-service "time to redo this service" nudge: sent services.reminder_after_days
   // days after a paid visit (see waScheduledMessagesService.seedServiceRedoReminders).
   | 'service_redo_reminder'
+  // Spin the Wheel: the won coupon code, sent from the salon's own number. A campaign can't be published until this
+  // is approved by Meta.
+  | 'spin_reward_code'
+  // Gift card: the code, sent to the recipient from the salon's own number.
+  | 'gift_card_code'
   // Owner-facing operational alerts — sent to the SALON OWNER's own WhatsApp
   // number (clientId is always null for these), not to a client. Still a
   // real Meta-approved template like everything else in PURCHASE_EVENTS,
@@ -96,6 +101,8 @@ export const PURCHASE_EVENTS: AutomationEventType[] = [
   'birthday_wishes',
   'anniversary_wishes',
   'service_redo_reminder',
+  'spin_reward_code',
+  'gift_card_code',
   'cash_counter_opened',
   'cash_counter_closed',
   'cash_counter_opened_updated',

@@ -38,6 +38,8 @@ import { computeAppointmentTotals } from "./appointment-totals";
 import { getActiveTaxes, arePackageTaxesInclusive } from "../settings/tax.util";
 import { paymentsRepository } from "../payments/payments.repository";
 import { assertBillNotRefunded, changesBill } from "../refunds/refunds.lock";
+import { spinRedemption } from "../spin-wheel/spin-wheel.redemption";
+import { transferBillToClient } from "../payments/bill-client-transfer";
 import { withRefundedAmounts } from "../refunds/refunds.repository";
 import { clientPackagesService } from "../client-packages/client-packages.service";
 import { clientPackagesRepository } from "../client-packages/client-packages.repository";
@@ -965,6 +967,14 @@ export const appointmentsService = {
         await assertNoNewLockedItems(existing.salon_id, patch.package_items, existing.package_items, "packages");
         await assertNoNewLockedItems(existing.salon_id, patch.membership_items, existing.membership_items, "memberships");
 
+        // Changing the client takes the bill with it. Done before anything below
+        // reads existing.client_id, so a reprice in this same save can't write the old one back.
+        if (patch.client_id !== undefined && String(patch.client_id ?? "") !== String(existing.client_id ?? "")
+            && !["cancelled", "deleted"].includes(existing.status)) {
+            const moved = await transferBillToClient({ appointmentId, salonId: existing.salon_id, toClientId: patch.client_id ?? null });
+            if (moved) existing.client_id = patch.client_id!;
+        }
+
         // "no-show" is the one non-terminal terminal state: a reschedule (time,
         // staff, or duration change) brings it back to "booked" instead of being
         // blocked outright, since the whole point of dragging/editing it is to
@@ -1559,6 +1569,8 @@ export const appointmentsService = {
             params.restoreStock ?? true
         );
 
+        await spinRedemption.releaseForBill(params.appointmentId);
+
         // ── Package linkage: cancel never deducts the reserved session — the
         // service becomes reschedulable again. No-op for any appointment not
         // created by the package-sale scheduling flow.
@@ -1650,6 +1662,7 @@ export const appointmentsService = {
         const deleted = await appointmentsRepository.deleteById(appointmentId, requesterUserId, restoreStock);
         if (!deleted) throw new AppError(500, "Failed to delete appointment", "INTERNAL_ERROR");
         logger.info("appointmentsService.delete success", { appointmentId, restoreStock, requesterUserId });
+        await spinRedemption.releaseForBill(appointmentId);
 
         return deleted;
     },

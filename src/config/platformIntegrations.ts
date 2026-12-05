@@ -41,7 +41,7 @@ const safeDecrypt = (field: string, enc: string | null | undefined): string | nu
     try {
         return decryptSecret(enc);
     } catch (err: any) {
-        // Wrong/changed JWT_SECRET or a damaged value: behave as "not set in the database" and fall back to the env var.
+        // Wrong/changed AI_CREDENTIALS_KEY or a damaged value: behave as "not set in the database" and fall back to the env var.
         logger.error("[platform-integrations] could not decrypt a saved credential", { field, error: err?.message });
         return null;
     }

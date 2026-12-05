@@ -22,6 +22,9 @@ export interface CalculateTotalsBody {
 
   couponCode?: string;
 
+  // Spin the Wheel reward ticked in Offers & Benefits.
+  spinRewardId?: string;
+
   exCharges: number;
   tip: number;
   // "Add Tip to Salon" checkbox — see ComputeBillTotalsInput.tipAddedToSalon.
@@ -129,6 +132,11 @@ export interface CalculateTotalsResponse {
   // Non-fatal per-field rejection reasons — the field itself is zeroed out
   // in the totals above rather than failing the whole request.
   couponRejectedReason?: string;
+  spinDiscount?: number;
+  spinRewardCode?: string;
+  /** The reward is already used on this bill, so it can't be changed. */
+  spinRewardLocked?: boolean;
+  spinRejectedReason?: string;
   referralCreditRejectedReason?: string;
 
   // Informational only — amounts already consumed by prior payments on

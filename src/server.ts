@@ -1,3 +1,4 @@
+import './config/assert-secrets' // must stay first
 import './modules/marketing/whatsapp/queue/campaign.processor'
 import http from 'http'
 import app from './app'

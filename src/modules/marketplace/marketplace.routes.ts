@@ -7,10 +7,10 @@ import { uploadMiddleware } from "../../middleware/upload.middleware";
 import { marketplaceController } from "./marketplace.controller";
 import {
   validateUpsertEssentials, validateUpsertAbout,
-  validateUpsertLocation, validateUpsertWorkingHours,
+  validateUpsertWorkingHours,
   validateAddImage, validateReorderImages, validateUpsertFeatures,
-  validateUpsertBookingPolicy, validateSetStaffVisibility, validateUpsertTheme, validateUpsertHeadline,
-  validateUpsertBookingUrl, validateUpsertMetaPixel, validateStatsRange,
+  validateUpsertBookingPolicy, validateUpsertTheme, validateUpsertHeadline,
+  validateUpsertBookingUrl, validateUpsertMetaPixel, validateUpsertGoogleAnalytics, validateStatsRange,
 } from "./marketplace.validator";
 
 const router  = Router();
@@ -37,14 +37,15 @@ router.get("/booking-page-stats", auth, ownerAdminStaff, viewMarketplace, valida
 router.put("/essentials",       auth, ownerAdminStaff, manageMarketplace, validateUpsertEssentials, marketplaceController.upsertEssentials);
 router.put("/about",            auth, ownerAdminStaff, manageMarketplace, validateUpsertAbout,      marketplaceController.upsertAbout);
 router.put("/booking-policy",   auth, ownerAdminStaff, manageMarketplace, validateUpsertBookingPolicy, marketplaceController.upsertBookingPolicy);
+router.put("/google-analytics", auth, ownerAdminStaff, manageMarketplace, validateUpsertGoogleAnalytics, marketplaceController.upsertGoogleAnalytics);
+router.get("/google-analytics/connection", auth, ownerAdminStaff, viewMarketplace,   marketplaceController.getGoogleAnalyticsConnection);
+router.get("/google-analytics/realtime",   auth, ownerAdminStaff, viewMarketplace,   marketplaceController.getGoogleAnalyticsRealtime);
+router.get("/google-analytics/report",     auth, ownerAdminStaff, viewMarketplace,   marketplaceController.getGoogleAnalyticsReport);
+router.put("/google-analytics/property",   auth, ownerAdminStaff, manageMarketplace, marketplaceController.setGoogleAnalyticsProperty);
 router.put("/meta-pixel",       auth, ownerAdminStaff, manageMarketplace, validateUpsertMetaPixel,       marketplaceController.upsertMetaPixel);
 router.put("/theme",            auth, ownerAdminStaff, manageMarketplace, validateUpsertTheme,         marketplaceController.upsertTheme);
 router.put("/headline",         auth, ownerAdminStaff, manageMarketplace, validateUpsertHeadline,      marketplaceController.upsertHeadline);
 router.put("/booking-url",      auth, ownerAdminStaff, manageMarketplace, validateUpsertBookingUrl,    marketplaceController.upsertBookingUrl);
-
-// ── Location ──────────────────────────────────────────────────────────────────
-router.get("/location",         auth, ownerAdminStaff, viewMarketplace, marketplaceController.getLocation);
-router.put("/location",         auth, ownerAdminStaff, manageMarketplace, validateUpsertLocation,    marketplaceController.upsertLocation);
 
 // ── Opening Hours ─────────────────────────────────────────────────────────────
 router.get("/working-hours",    auth, ownerAdminStaff, viewMarketplace, marketplaceController.getWorkingHours);
@@ -64,10 +65,6 @@ router.post("/cover", auth, ownerAdminStaff, manageMarketplace, uploadMiddleware
 // ── Amenities & Highlights ────────────────────────────────────────────────────
 router.get("/features",         auth, ownerAdminStaff, viewMarketplace, marketplaceController.getFeatures);
 router.put("/features",         auth, ownerAdminStaff, manageMarketplace, validateUpsertFeatures,    marketplaceController.upsertFeatures);
-
-// ── Staff Visibility ─────────────────────────────────────────────────────────
-router.get("/staff-visibility", auth, ownerAdminStaff, viewMarketplace, marketplaceController.getStaffVisibility);
-router.put("/staff-visibility", auth, ownerAdminStaff, manageMarketplace, validateSetStaffVisibility, marketplaceController.setStaffVisibility);
 
 // ── Publish / Unpublish ───────────────────────────────────────────────────────
 router.post("/publish",         auth, ownerAdminStaff, manageMarketplace, marketplaceController.publish);

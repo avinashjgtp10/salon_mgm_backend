@@ -35,10 +35,8 @@ export type MarketplaceProfile = {
   salon_id: string;
   // Essentials
   display_name: string;
-  tagline: string | null;
   website: string | null;
   business_phone: string | null;
-  business_phone_country_code: string | null;
   business_email: string | null;
   // About
   venue_description: string | null;
@@ -65,6 +63,11 @@ export type MarketplaceProfile = {
   meta_pixel_id?: string | null;
   meta_pixel_enabled?: boolean;
   meta_pixel_require_consent?: boolean;
+  // Google Analytics for the public booking page — optional until
+  // Migration/add_google_analytics.sql has run.
+  ga_measurement_id?: string | null;
+  ga_enabled?: boolean;
+  ga_require_consent?: boolean;
   // Status
   is_published: boolean;
   created_at: string;
@@ -91,6 +94,14 @@ export type UpsertMetaPixelBody = {
   meta_pixel_require_consent: boolean;
 };
 
+export type UpsertGoogleAnalyticsBody = {
+  /** "G-XXXXXXXXXX"; null = none saved. */
+  ga_measurement_id: string | null;
+  ga_enabled: boolean;
+  /** Ask the visitor before loading anything from Google. */
+  ga_require_consent: boolean;
+};
+
 export type UpsertThemeBody = {
   /** "#rrggbb", or null to go back to the default colour. */
   theme_color: string | null;
@@ -98,10 +109,8 @@ export type UpsertThemeBody = {
 
 export type UpsertEssentialsBody = {
   display_name: string;
-  tagline?: string | null;
   website?: string | null;
   business_phone?: string | null;
-  business_phone_country_code?: string | null;
   business_email?: string | null;
 };
 
@@ -119,6 +128,7 @@ export type UpsertBookingPolicyBody = {
   slot_interval_minutes?: number;
   allow_same_day_booking?: boolean;
   allow_multiple_services?: boolean;
+  show_staff_on_booking_page?: boolean;
 };
 
 // ─── Business Location ────────────────────────────────────────────────────────

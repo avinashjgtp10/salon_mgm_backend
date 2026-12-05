@@ -25,7 +25,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
     | "membership_expiring_7d" | "membership_expiring_24h" | "package_session_used"
     | "membership_session_used" | "package_appointment_reminder_24h" | "service_reminder_24h"
     | "reward_points_earned" | "referral_reward" | "ewallet_used" | "referral_credit_used" | "reward_points_used"
-    | "birthday_wishes" | "anniversary_wishes" | "service_redo_reminder"
+    | "birthday_wishes" | "anniversary_wishes" | "service_redo_reminder" | "spin_reward_code" | "gift_card_code"
     | "cash_counter_opened" | "cash_counter_closed"
     | "cash_counter_opened_updated" | "cash_counter_closed_updated"
     | "subscription_expiring",
@@ -178,6 +178,18 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         language: "en",
         bodyText: "Hi {{customer_name}},\nYour Referral Balance was used for a payment at {{salon_name}}.\nAmount Used: ¤{{amount_used}}\nRemaining Referral Balance: ¤{{remaining_balance}}\nThank you for choosing {{salon_name}} — we appreciate you!",
     },
+    spin_reward_code: {
+        label: "Spin the Wheel Reward",
+        category: "MARKETING",
+        language: "en",
+        bodyText: "Hi {{customer_name}},\nCongratulations! You won {{reward}} at {{salon_name}}.\nYour code: {{coupon_code}}\nValid till: {{expiry_date}}\nShow this code at the salon to redeem it. See you soon!",
+    },
+    gift_card_code: {
+        label: "Gift Card",
+        category: "MARKETING",
+        language: "en",
+        bodyText: "Hi {{customer_name}},\nYou have received a gift card worth {{amount}} from {{sender_name}}, to use at {{salon_name}}.\nYour code: {{coupon_code}}\nValid till: {{expiry_date}}\nShow this code at the salon to add it to your wallet. See you soon!",
+    },
     reward_points_used: {
         label: "Reward Points Used",
         category: "UTILITY",
@@ -285,6 +297,8 @@ export const EVENT_VARIABLE_NAMES: Record<DefaultPurchaseEventType, string[]> = 
     ewallet_used:         ["customer_name", "amount_used", "salon_name", "remaining_balance"],
     referral_credit_used: ["customer_name", "amount_used", "salon_name", "remaining_balance"],
     reward_points_used:   ["customer_name", "points_used", "salon_name", "remaining_points"],
+    spin_reward_code:     ["customer_name", "reward", "salon_name", "coupon_code", "expiry_date"],
+    gift_card_code:       ["customer_name", "amount", "sender_name", "salon_name", "coupon_code", "expiry_date"],
   birthday_wishes:      ["customer_name", "salon_name"],
   anniversary_wishes:   ["customer_name", "salon_name"],
   service_redo_reminder: ["customer_name", "salon_name", "service_name", "last_visit_date"],

@@ -92,7 +92,7 @@ export const paymentGatewayService = {
 
     // Partial update: a blank field keeps what is already saved (secrets are never sent back to the page to re-submit).
     async set(body: { key_id?: unknown; key_secret?: unknown; webhook_secret?: unknown; subscription_currencies?: unknown }, changedBy: string) {
-        if (!secretBoxConfigured()) throw new AppError(503, "The server has no JWT_SECRET to encrypt keys with, so they can't be stored safely yet.", "PAYMENT_GATEWAY_NOT_CONFIGURED");
+        if (!secretBoxConfigured()) throw new AppError(503, "The server has no encryption key, so they can't be stored safely yet.", "PAYMENT_GATEWAY_NOT_CONFIGURED");
 
         const keyId = String(body.key_id ?? "").trim();
         const keySecret = String(body.key_secret ?? "").trim();

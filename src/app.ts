@@ -27,6 +27,8 @@ import packagesRoutes from "./modules/packages/packages.routes";
 import clientPackagesRoutes from "./modules/client-packages/client-packages.routes";
 import redemptionOtpRoutes from "./modules/redemption-otp/redemption-otp.routes";
 import serviceChainsRoutes from "./modules/service-chains/service-chains.routes";
+import spinWheelRoutes, { spinWheelPublicRoutes } from "./modules/spin-wheel/spin-wheel.routes";
+import giftCardsRoutes from "./modules/gift-cards/gift-cards.routes";
 import productsRoutes from "./modules/products/products.routes";
 import appointmentsRoutes from "./modules/appointments/appointments.routes";
 import calendarRoutes from "./modules/calendar/calendar.routes";
@@ -93,6 +95,7 @@ import { ensureCashManagementTables } from "./modules/cash-management/cash-manag
 import digitalMenuRoutes from "./modules/digital-menu/digital-menu.routes";
 import { ensureTable as ensureDigitalMenuTables } from "./modules/digital-menu/digital-menu.repository";
 import superAdminRoutes from "./modules/super-admin/super-admin.routes";
+import { platformAnalyticsPublicRoutes } from "./modules/platform-analytics/platform-analytics.routes";
 import branchOwnerRoutes from "./modules/branch-owner/branch-owner.routes";
 import { ensureBranchOwnerTables } from "./modules/branch-owner/branch-owner.repository";
 import demoRequestsRoutes from "./modules/demo-requests/demo-requests.routes";
@@ -106,6 +109,8 @@ import deploymentAnnouncementsRoutes from "./modules/deployment-announcements/de
 import appVersionRoutes from "./modules/app-version/app-version.routes";
 import enquiriesRoutes from "./modules/enquiries/enquiries.routes";
 import mediaRoutes from "./modules/media/media.routes";
+import activityLogsRoutes from "./modules/activity-logs/activity-logs.routes";
+import { activityLogger } from "./modules/activity-logs/activity-logs.middleware";
 import swaggerUi from "swagger-ui-express";
 import path from "path";
 
@@ -207,6 +212,9 @@ if (config.env === "development") {
   app.use(morgan("dev"));
 }
 
+// Salon Activity Log: records successful add/edit/update/delete requests. Must come before the routes.
+app.use(activityLogger);
+
 // Health check
 app.get("/health", (_req, res) => {
   res.json({
@@ -255,6 +263,10 @@ app.use("/api/v1/packages", packagesRoutes);
 app.use("/api/v1/client-packages", clientPackagesRoutes);
 app.use("/api/v1/redemption-otp", redemptionOtpRoutes);
 app.use("/api/v1/service-chains", serviceChainsRoutes);
+// Public spin page first: the salon router below asks for a login on everything.
+app.use("/api/v1/spin-wheel/public", spinWheelPublicRoutes);
+app.use("/api/v1/spin-wheel", spinWheelRoutes);
+app.use("/api/v1/gift-cards", giftCardsRoutes);
 app.use("/api/v1/products", productsRoutes);
 app.use("/api/v1/appointments", appointmentsRoutes);
 app.use("/api/v1/bookings", bookingsRoutes);
@@ -313,6 +325,7 @@ app.use("/api/v1/ewallet", ewalletRoutes);
 app.use("/api/v1/reward-points", rewardPointsRoutes);
 app.use("/api/v1/referral", referralRoutes);
 app.use("/api/v1/super-admin", superAdminRoutes);
+app.use("/api/v1/platform-analytics", platformAnalyticsPublicRoutes);
 app.use("/api/v1/branch-owner", branchOwnerRoutes);
 app.use("/api/v1/demo-requests", demoRequestsRoutes);
 app.use("/api/v1/support", supportRoutes);
@@ -333,6 +346,7 @@ app.use("/api/v1/deployment-announcements", deploymentAnnouncementsRoutes);
 app.use("/api/v1/app", appVersionRoutes);
 app.use("/api/v1/enquiries", enquiriesRoutes);
 app.use("/api/v1/media", mediaRoutes);
+app.use("/api/v1/activity-logs", activityLogsRoutes);
 
 const swaggerDocument = require(path.join(__dirname, "../docs/api/swagger-gen.json"));
 app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocument));

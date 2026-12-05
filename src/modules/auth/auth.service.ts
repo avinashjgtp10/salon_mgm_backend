@@ -13,6 +13,7 @@ import { salonBranchesService } from "../salon-branches/salon-branches.service";
 import { canSendEmail } from "../utils/notif-prefs";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { exotelSendSmsOtp, exotelVerifySmsOtp } from "../utils/exotel.service";
+import { isRegisteredPhone } from "./auth.phone";
 import logger from "../../config/logger";
 import crypto from "crypto";
 import axios from "axios";
@@ -36,7 +37,7 @@ function assertEnv() {
   }
 }
 
-function signAccessToken(payload: { userId: string; role: string; salonId?: string | null; sid?: string }) {
+function signAccessToken(payload: { userId: string; role: string; salonId?: string | null; sid?: string; impersonatedBy?: string }) {
   return jwt.sign(payload, ACCESS_SECRET, accessOptions);
 }
 
@@ -415,7 +416,11 @@ export const authService = {
     // of SESSION_IDLE_DAYS with no refresh ends it.
     await authRepository.extendRefreshToken(String(saved.id), refreshExpiryDate());
 
-    const newAccessToken = signAccessToken({ userId: user.id, role: user.role, salonId, sid: String(saved.id) });
+    // A Super Admin's "login as" session stays marked as one after refreshing (the Activity Log leaves it out).
+    const newAccessToken = signAccessToken({
+      userId: user.id, role: user.role, salonId, sid: String(saved.id),
+      ...(decoded.impersonatedBy === "super_admin" ? { impersonatedBy: "super_admin" } : {}),
+    });
     logger.debug("[authService.refresh] New access token issued", { userId, salonId });
     return { accessToken: newAccessToken };
   },
@@ -741,6 +746,11 @@ export const authService = {
       throw new AppError(404, "User not found", "USER_NOT_FOUND");
     }
 
+    if (!isRegisteredPhone(user, phone)) {
+      logger.warn("[authService.sendPhoneOtpExotel] Phone is not the one registered to this user", { userId: user.id });
+      throw new AppError(400, "Use the phone number registered to this account", "PHONE_MISMATCH");
+    }
+
     logger.info("[authService.sendPhoneOtpExotel] Calling Exotel API", { phone, userId: user.id });
     let exotelResp: any;
     try {
@@ -774,12 +784,14 @@ export const authService = {
     }
 
     logger.info("[authService.sendPhoneOtpExotel] Saving verificationId to DB", { verificationId, userId: user.id });
-    await authRepository.createOtpVerification({
+    const saved = await authRepository.createOtpVerification({
       user_id: user.id,
       otp_code: String(verificationId),
       purpose: "phone_verification_exotel",
       expires_at: otpExpiry(10),
     });
+    // Remember which number this code went to, so verifying can confirm it is still the user's number.
+    await redis.set(`otp:phone:sent-to:${saved.id}`, phone.replace(/\D/g, ""), "EX", 10 * 60);
 
     logger.info("[authService.sendPhoneOtpExotel] Done", { email, verificationId });
     return { message: "OTP sent to phone", verificationId };
@@ -812,6 +824,12 @@ export const authService = {
     if (new Date(latest.expires_at).getTime() < Date.now()) {
       logger.warn("[authService.verifyPhoneOtpExotel] OTP expired", { userId: user.id, expiresAt: latest.expires_at });
       throw new AppError(400, "OTP expired", "OTP_EXPIRED");
+    }
+
+    const sentTo = await redis.get(`otp:phone:sent-to:${latest.id}`);
+    if (!sentTo || !isRegisteredPhone(user, `+${sentTo}`)) {
+      logger.warn("[authService.verifyPhoneOtpExotel] Code was not sent to the registered phone", { userId: user.id });
+      throw new AppError(400, "OTP request not found", "OTP_NOT_FOUND");
     }
 
     const verificationId = String(latest.otp_code);

@@ -1,3 +1,4 @@
+import { listTopups } from "../ewallet/ewallet.collections";
 import { Request, Response, NextFunction } from "express";
 import { reportsService } from "./reports.service";
 import { sendSuccess } from "../utils/response.util";
@@ -1427,6 +1428,21 @@ async getRewardPointsReport(
 // E-WALLET REPORT (independent report API)
 // POST /api/report/ewallet
 // ======================================================
+
+async getEwalletTopups(
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction
+): Promise<void> {
+    try {
+        const salonId = await getSalonId(req);
+        const body = req.body ?? {};
+        const data = await listTopups(salonId, { start_date: asString(body.start_date), end_date: asString(body.end_date) });
+        sendSuccess(res, 200, data, "E-wallet top-ups fetched successfully");
+    } catch (error) {
+        next(error);
+    }
+},
 
 async getEwalletReport(
     req: AuthRequest,

@@ -83,6 +83,10 @@ export const DEFAULT_SMS_TEMPLATES: Record<DefaultPurchaseEventType, string> = {
     "Cash Counter Updated - {{salon_name}}. Opening details updated. {{opening_date}} {{opening_time}}. Opening Cash: {{opening_amount}}.",
   cash_counter_closed_updated:
     "Cash Counter Updated - {{salon_name}}. Closing details updated. {{closing_date}} {{closing_time}}. {{collection_breakdown}}. Total: {{total_collection}}. Expenses: {{expenses}}. In-Store Cash: {{in_store_cash}}.",
+  spin_reward_code:
+    "Hi {{customer_name}}, you won {{reward}} at {{salon_name}}! Code: {{coupon_code}}, valid till {{expiry_date}}.",
+  gift_card_code:
+    "Hi {{customer_name}}, {{sender_name}} sent you a {{amount}} gift card for {{salon_name}}. Code: {{coupon_code}}, valid till {{expiry_date}}.",
   // SalonOx -> owner message (platform event): its email is sent by the subscription expiry sweep itself, never from here.
   subscription_expiring:
     "Hi {{customer_name}}, your SalonOx subscription ({{plan_name}}) for {{salon_name}} expires on {{expiry_date}} (in {{days_remaining}} days).",
@@ -214,6 +218,14 @@ export const DEFAULT_EMAIL_TEMPLATES: Record<DefaultPurchaseEventType, { subject
   cash_counter_closed_updated: {
     subject: "Cash Counter Updated — {{salon_name}}",
     body: "Cash Counter Updated — {{salon_name}}\n\nYour cash counter closing details have been updated successfully.\n\nDate: {{closing_date}}\nTime: {{closing_time}}\n\nUpdated Collection Summary\n{{collection_breakdown}}\n\nTotal Collection: {{total_collection}}\nExpenses: {{expenses}}\nIn-Store Cash: {{in_store_cash}}\n\nThank you for reconciling today's cash counter.",
+  },
+  gift_card_code: {
+    subject: "A gift card for {{salon_name}}",
+    body: "Hi {{customer_name}},\n\n{{sender_name}} sent you a gift card worth {{amount}} for {{salon_name}}.\n\nYour code: {{coupon_code}}\nValid till: {{expiry_date}}\n\nShow this code at the salon to add it to your wallet.",
+  },
+  spin_reward_code: {
+    subject: "Your reward from {{salon_name}}",
+    body: "Hi {{customer_name}},\n\nYou won {{reward}} at {{salon_name}}.\n\nYour code: {{coupon_code}}\nValid till: {{expiry_date}}\n\nShow this code at the salon to redeem it.",
   },
   subscription_expiring: {
     subject: "Your SalonOx subscription expires in {{days_remaining}} days",

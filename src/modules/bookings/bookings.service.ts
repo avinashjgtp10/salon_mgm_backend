@@ -24,6 +24,7 @@ import { loadStaffPresence } from "../attendance/attendance.presence";
 import logger from "../../config/logger";
 import { formatMoney, getSalonDateLocale, getBillRoundingUnit } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
+import { loadPublicProfile } from "./publicSalonProfile";
 
 // Attaches booking policy, brand kit, the marketplace gallery, and (only when
 // About Us is enabled) its Facilities/Specialities — everything the public
@@ -31,14 +32,11 @@ import { salonTranslator } from "../../config/i18n";
 // the hero (heavy cream wash over the whole image) looked washed-out/blurry
 // rather than polished; this now only fetches what the page shows, and the
 // page itself applies a left-side-only scrim instead of a full-image wash.
-// Was also fetching marketplace working_hours and a full review summary
-// (rating/review_count/rating_breakdown/reviews) on every public page load;
-// an audit confirmed neither is read in the frontend (the page's visible
-// rating/review count come from a separate per-staff query), so those two
-// stay removed.
+// The page's header and Reviews tab read the rating, reviews and opening hours
+// (publicSalonProfile.ts).
 async function attachPublicExtras(salon: any) {
     const aboutEnabled = salon?.about_enabled !== false;
-    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel] = await Promise.all([
+    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics] = await Promise.all([
         bookingsRepository.findBookingPolicy(salon.id),
         bookingsRepository.findBrandKit(salon.id),
         bookingsRepository.findThemeColor(salon.id),
@@ -50,10 +48,14 @@ async function attachPublicExtras(salon: any) {
             ? bookingsRepository.findFeatures(salon.marketplace_profile_id)
             : Promise.resolve({ amenities: [] as string[], highlights: [] as string[], values: [] as string[] }),
         bookingsRepository.findMetaPixel(salon.id),
+        bookingsRepository.findGoogleAnalytics(salon.id),
     ]);
     const homeService = await bookingsRepository.findHomeServiceConfig(salon.id);
+    const profile = await loadPublicProfile(salon);
     return {
         ...salon,
+        // rating, reviews, opening_hours
+        ...profile,
         ...bookingPolicy,
         home_service_enabled: homeService.enabled,
         // null for every salon today (the brand-kit editor was removed), in
@@ -67,6 +69,7 @@ async function attachPublicExtras(salon: any) {
         booking_subheadline: headline.booking_subheadline,
         // This salon's own Meta Pixel, or null when it has none switched on.
         meta_pixel: metaPixel,
+        google_analytics: googleAnalytics,
         gallery,
         amenities: features.amenities,
         highlights: features.highlights,
@@ -635,19 +638,6 @@ export const bookingsService = {
         return { salon: fullSalon, services, staff };
     },
 
-    async getSalonDetails(salon_id: string) {
-        const salon = await bookingsRepository.findSalonById(salon_id);
-        if (!salon) throw new AppError(404, "Salon not found", "NOT_FOUND");
-
-        const [services, staff, fullSalon] = await Promise.all([
-            bookingsRepository.findActiveServices(salon_id),
-            bookingsRepository.findActiveStaff(salon_id),
-            attachPublicExtras(salon),
-        ]);
-
-        return { salon: fullSalon, services, staff };
-    },
-
     async getAvailability(params: {
         salon_id: string; date: string; staffId?: string;
         durationMinutes?: number; serviceIds?: string[] | null;
@@ -925,7 +915,7 @@ export const bookingsService = {
                 scheduledAt: body.scheduled_at,
                 durationMinutes,
                 notes: body.notes || null,
-                homeService: home ? { address: homeAddress, travelMinutes: home.travelMinutes } : null,
+                homeService: home ? { address: homeAddress, travelMinutes: home.travelMinutes, location: body.home_location } : null,
                 services: services.map((s, i) => ({
                     service_id: body.service_ids[i],
                     name: s!.name,

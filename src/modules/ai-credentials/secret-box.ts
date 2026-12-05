@@ -1,32 +1,37 @@
 import crypto from "crypto";
-import config from "../../config/env";
+import { encryptionSecret } from "../../config/secrets";
 
-// AES-256-GCM for secrets that must be stored but never shown again (here: per-salon AI API tokens).
-// No extra setting is needed: the key is derived from the JWT_SECRET the server already has (with a purpose label, so it is
-// a different key from the one that signs logins). AI_CREDENTIALS_KEY can optionally override it. If JWT_SECRET is ever
-// rotated, saved tokens become unreadable and must be pasted again in Super Admin.
+// AES-256-GCM for secrets saved in the database (AI tokens, payment gateway, Tabby, Google and email credentials).
+// The key is AI_CREDENTIALS_KEY when set, otherwise the server's JWT_SECRET; never a default written in code.
+// Changing whichever is in use makes saved secrets unreadable until they are re-encrypted with
+// scripts/reencrypt-credentials.ts.
 // Stored format: v1:<iv>:<auth tag>:<ciphertext>, all base64. A wrong key or tampered value fails closed.
-const baseSecret = (): string => process.env.AI_CREDENTIALS_KEY || config.jwt.secret || "";
+const deriveKey = (secret: string): Buffer =>
+    crypto.createHash("sha256").update(`salonox-ai-credentials:v1:${secret}`).digest();
 
-const keyFromEnv = (): Buffer => {
-    const secret = baseSecret();
-    if (secret.length < 8) throw new Error("No server secret available to encrypt with (JWT_SECRET is missing or too short)");
-    return crypto.createHash("sha256").update(`salonox-ai-credentials:v1:${secret}`).digest();
+const configuredSecret = (): string => {
+    const result = encryptionSecret();
+    if ("problem" in result) throw new Error(result.problem);
+    return result.secret;
 };
 
-export const secretBoxConfigured = (): boolean => baseSecret().length >= 8;
+export const secretBoxConfigured = (): boolean => "secret" in encryptionSecret();
 
-export function encryptSecret(plain: string): string {
+export function encryptWith(secret: string, plain: string): string {
     const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv("aes-256-gcm", keyFromEnv(), iv);
+    const cipher = crypto.createCipheriv("aes-256-gcm", deriveKey(secret), iv);
     const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
     return ["v1", iv.toString("base64"), cipher.getAuthTag().toString("base64"), enc.toString("base64")].join(":");
 }
 
-export function decryptSecret(stored: string): string {
+export function decryptWith(secret: string, stored: string): string {
     const [v, iv, tag, data] = stored.split(":");
     if (v !== "v1" || !iv || !tag || !data) throw new Error("Unrecognised secret format");
-    const decipher = crypto.createDecipheriv("aes-256-gcm", keyFromEnv(), Buffer.from(iv, "base64"));
+    const decipher = crypto.createDecipheriv("aes-256-gcm", deriveKey(secret), Buffer.from(iv, "base64"));
     decipher.setAuthTag(Buffer.from(tag, "base64"));
     return Buffer.concat([decipher.update(Buffer.from(data, "base64")), decipher.final()]).toString("utf8");
 }
+
+export const encryptSecret = (plain: string): string => encryptWith(configuredSecret(), plain);
+
+export const decryptSecret = (stored: string): string => decryptWith(configuredSecret(), stored);

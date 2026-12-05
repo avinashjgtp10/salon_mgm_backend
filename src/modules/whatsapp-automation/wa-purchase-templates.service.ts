@@ -1,6 +1,8 @@
 import { AppError } from "../../middleware/error.middleware";
 import { v4 as uuid } from "uuid";
 import logger from "../../config/logger";
+import redis from "../../config/redis";
+import { configRepository } from "../marketing/whatsapp/config/config.repository";
 import { whatsappAutomationRepository } from "./whatsapp-automation.repository";
 import { whatsappAutomationService } from "./whatsapp-automation.service";
 import { AutomationEventType, PURCHASE_EVENTS, PLATFORM_EVENTS, CAPTION_ONLY_EVENTS } from "./whatsapp-automation.types";
@@ -49,10 +51,16 @@ function isMetaDeletedError(err: any): boolean {
     return status === 404 || status === 400 && (msg.includes("does not exist") || msg.includes("unsupported get request") || msg.includes("nonexisting"));
 }
 
+// Automatic submissions in progress on this server, by salon and message.
+const submitting = new Map<string, Promise<void>>();
+
 export const waPurchaseTemplatesService = {
     async list(salonId: string) {
         // SalonOx's own owner-facing messages are listed (and seeded) for the platform salon only.
         const isPlatformSalon = (await getPlatformSalonId().catch(() => null)) === salonId;
+        // Opening Message Settings sends the Spin the Wheel and Gift Card messages for approval if they haven't gone yet.
+        // Done before the list is read, so the page shows the new status straight away.
+        await Promise.all((["spin_reward_code", "gift_card_code"] as const).map((event) => this.autoSubmit(salonId, event).catch(() => undefined)));
         return whatsappAutomationRepository.findAllSalonPurchaseTemplates(salonId, isPlatformSalon);
     },
 
@@ -85,6 +93,26 @@ export const waPurchaseTemplatesService = {
 
         logger.info(`[WA-TRACE] submitAllDefaults for salon ${salonId}: ${submitted.length} submitted, ${skipped.length} skipped, ${failed.length} failed`);
         return { submitted, skipped, failed };
+    },
+
+    // Submits a message that is still an untouched draft. Does nothing without a connected WhatsApp, and a short lock
+    // stops two page loads sending it twice. Throws Meta's reason if Meta refuses it.
+    async autoSubmit(salonId: string, eventType: AutomationEventType): Promise<void> {
+        const config = await configRepository.findBySalonId(salonId);
+        if (!config?.phone_number_id || !config?.access_token) return;
+        const existing = await whatsappAutomationRepository.findOrSeedSalonPurchaseTemplate(salonId, eventType);
+        if (existing.status !== "DRAFT" || !existing.body_text?.trim()) return;
+        // Two requests arriving together share the one submission, so both see its result.
+        const key = `wa-auto-submit:${salonId}:${eventType}`;
+        let running = submitting.get(key);
+        if (!running) {
+            running = (async () => {
+                if (!(await redis.set(key, "1", "EX", 60, "NX"))) return;
+                await this.submitForApproval(salonId, eventType);
+            })().finally(() => submitting.delete(key));
+            submitting.set(key, running);
+        }
+        await running;
     },
 
     // "Send Test" — fires the salon's own LIVE approved template at an
@@ -165,6 +193,10 @@ export const waPurchaseTemplatesService = {
         const existing = await whatsappAutomationRepository.findOrSeedSalonPurchaseTemplate(salonId, eventType);
         if (existing.status === "APPROVED") {
             return whatsappAutomationRepository.upsertPendingBodyText(salonId, eventType, bodyText.trim());
+        }
+        if (existing.status === "PENDING") {
+            if (existing.body_text?.trim() === bodyText.trim()) return existing;
+            throw new AppError(400, "This message is waiting for Meta's approval. You can edit it once Meta has replied.", "TEMPLATE_PENDING");
         }
         return whatsappAutomationRepository.upsertDraftTemplate(salonId, eventType, bodyText.trim());
     },

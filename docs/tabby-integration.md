@@ -96,8 +96,8 @@ Order matters. Per project policy the migrations are **not** run automatically; 
 Server settings:
 - `PUBLIC_BASE_URL` must be the public HTTPS address of this API, otherwise the webhook cannot be registered
   (saving still works; Settings says payment updates are not connected).
-- `JWT_SECRET` (or `AI_CREDENTIALS_KEY`) encrypts the saved keys. Changing it makes saved Tabby keys unreadable;
-  the salon must save them again.
+- `AI_CREDENTIALS_KEY` (required) encrypts the saved keys. To change it, run `scripts/reencrypt-credentials.ts`;
+  otherwise saved Tabby keys become unreadable and the salon must save them again.
 
 Per salon:
 1. Salon has a Tabby merchant account, test keys and a merchant (branch) code; Tabby has enabled POS for it.
