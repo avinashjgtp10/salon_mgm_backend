@@ -84,6 +84,9 @@ router.get("/client-rewards", requireAnyPermission(["create_sales", "manage_cale
 
 router.use(requireModule("marketing"), requireModule("spin_wheel"));
 
+router.get("/report", requirePermission("view_report_spin_wheel"), wrap(async (req, res) =>
+    sendSuccess(res, 200, await spinWheelService.report(salon(req), req.query), "Report fetched")));
+
 const view = requirePermission("view_spin_wheel");
 const manage = requirePermission("manage_spin_wheel");
 

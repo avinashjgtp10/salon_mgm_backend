@@ -1,9 +1,15 @@
 // Spin the Wheel: shared types and the pure rules (which slice wins, what a won reward takes off a bill).
 import { randomInt } from "crypto";
 
-export type RewardKind = "percent" | "flat" | "free_service" | "product_discount" | "no_prize";
+export type RewardKind = "percent" | "flat" | "free_item" | "no_prize";
 
-export const REWARD_KINDS: RewardKind[] = ["percent", "flat", "free_service", "product_discount", "no_prize"];
+export const REWARD_KINDS: RewardKind[] = ["percent", "flat", "free_item", "no_prize"];
+
+/** The kinds of thing on a bill that a reward can be tied to. */
+export type ItemType = "service" | "product" | "package" | "membership";
+export type AppliesTo = "bill" | ItemType;
+
+export const ITEM_TYPES: ItemType[] = ["service", "product", "package", "membership"];
 
 export const MIN_SLICES = 2;
 export const MAX_SLICES = 10;
@@ -11,13 +17,12 @@ export const MAX_SLICES = 10;
 export type RewardRules = {
     kind: RewardKind;
     value: number;
-    value_type: "percent" | "flat" | null;
-    service_id: string | null;
-    product_id: string | null;
+    applies_to: AppliesTo;
+    /** The chosen items of that type; empty means any item of that type. */
+    item_ids: string[];
     item_name: string | null;
     min_bill: number;
     max_discount: number | null;
-    eligible_service_ids: string[];
 };
 
 export type BillLine = { itemId?: string | null; amount: number; qty: number; isPackageService?: boolean };
@@ -40,44 +45,46 @@ export function toBillLines(rows: any[] | null | undefined, idKeys: string[]): B
     });
 }
 
+const ANY: Record<ItemType, string> = { service: "a service", product: "a product", package: "a package", membership: "a membership" };
+
 /** What a reward takes off this bill (a pre-tax amount, like a coupon), or why it can't be used on it. */
 export function quoteReward(reward: RewardRules, bill: Bill, money: (v: number) => string): Quote {
     if (reward.kind === "no_prize") return { ok: false, reason: "This spin did not win a reward" };
 
     // Services already covered by a bought package cost nothing here, so a reward can't discount them.
-    const services = bill.services.filter((l) => !l.isPackageService && l.amount > 0);
-    const subtotal = sum(services) + sum(bill.products) + sum(bill.packages) + sum(bill.memberships);
+    const payable = (lines: BillLine[]) => lines.filter((l) => !l.isPackageService && l.amount > 0);
+    const lines: Record<ItemType, BillLine[]> = {
+        service: payable(bill.services), product: payable(bill.products),
+        package: payable(bill.packages), membership: payable(bill.memberships),
+    };
+    const subtotal = sum(ITEM_TYPES.flatMap((t) => lines[t]));
     if (subtotal <= 0) return { ok: false, reason: "Add items to the bill to use this reward" };
     if (reward.min_bill > 0 && subtotal < reward.min_bill) {
         return { ok: false, reason: `Minimum bill of ${money(reward.min_bill)} required` };
     }
 
-    const eligible = reward.eligible_service_ids ?? [];
     const cap = (amount: number, base: number): Quote => {
         const capped = reward.max_discount !== null && reward.max_discount > 0 ? Math.min(amount, reward.max_discount) : amount;
         const final = round2(Math.min(capped, base, subtotal));
         return final > 0 ? { ok: true, amount: final } : { ok: false, reason: "Nothing to discount on this bill" };
     };
 
-    if (reward.kind === "free_service") {
-        const line = services.find((l) => l.itemId === reward.service_id);
-        if (!line) return { ok: false, reason: `Add ${reward.item_name ?? "the free service"} to the bill to use this reward` };
-        const unit = line.amount / (line.qty || 1);
-        return cap(unit, line.amount);
+    const type = reward.applies_to === "bill" ? null : reward.applies_to;
+    const ids = reward.item_ids ?? [];
+    const matched = type ? lines[type].filter((l) => !ids.length || (!!l.itemId && ids.includes(l.itemId))) : [];
+    if (type && !matched.length) {
+        const wanted = ids.length && reward.item_name ? (ids.length > 1 ? `one of: ${reward.item_name}` : reward.item_name) : ANY[type];
+        return { ok: false, reason: `Add ${wanted} to the bill to use this reward` };
     }
 
-    if (reward.kind === "product_discount") {
-        const products = bill.products.filter((l) => l.amount > 0 && (!reward.product_id || l.itemId === reward.product_id));
-        if (!products.length) return { ok: false, reason: `Add ${reward.item_name ?? "a product"} to the bill to use this reward` };
-        const base = sum(products);
-        return cap(reward.value_type === "flat" ? reward.value : (base * reward.value) / 100, base);
+    if (reward.kind === "free_item") {
+        // One unit of the chosen item, never "anything": a free item without a chosen item is not usable.
+        if (!type || !ids.length) return { ok: false, reason: "Nothing to discount on this bill" };
+        const line = matched[0];
+        return cap(line.amount / (line.qty || 1), line.amount);
     }
 
-    let base = subtotal;
-    if (eligible.length) {
-        base = sum(services.filter((l) => !!l.itemId && eligible.includes(l.itemId)));
-        if (base <= 0) return { ok: false, reason: "No service on this bill is eligible for this reward" };
-    }
+    const base = type ? sum(matched) : subtotal;
     return cap(reward.kind === "percent" ? (base * reward.value) / 100 : reward.value, base);
 }
 

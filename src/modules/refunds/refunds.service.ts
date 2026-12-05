@@ -7,17 +7,26 @@ import { appointmentsRepository } from "../appointments/appointments.repository"
 import { salesRepository } from "../sales/sales.repository";
 import { refundsRepository } from "./refunds.repository";
 import { spinRedemption } from "../spin-wheel/spin-wheel.redemption";
-import { priceSelection, round2, summarize } from "./refunds.calc";
+import { partialQuantity, priceSelection, round2, summarize } from "./refunds.calc";
 import { computeState } from "./refunds.state";
 import { returnableStock, returnToStock } from "./refunds.stock";
-import { creditEwallet } from "./refunds.wallet";
 import { assertCommissionColumn, syncRefundCommission } from "./refunds.commission";
+import { syncRefundPoints } from "./refunds.points";
 import { CreateRefundBody } from "./refunds.types";
 import { assertTabbyRefundAllowed, markTabbyPending, runTabbyRefund, tabbyLegAmount, tabbyRefundableLocal, type TabbyRefundOutcome } from "./refunds.tabby";
 
-// These move balances rather than money, or aren't a way of paying money back.
-const BLOCKED_METHODS = new Set(["membership", "package", "split"]);
-const EWALLET_METHODS = new Set(["ewallet", "e-wallet"]);
+// These move balances rather than money, or aren't a way of paying money back. A refund is never added to the eWallet.
+const BLOCKED_METHODS = new Set(["ewallet", "e-wallet", "membership", "package", "split"]);
+
+// With the original two decimals, a part of an item's price would be recorded too coarsely and reports would drift.
+async function assertPartialQuantityColumn(db: { query: (sql: string) => Promise<{ rows: any[] }> }) {
+    const { rows } = await db.query(
+        `SELECT 1 FROM information_schema.columns WHERE table_name = 'refund_items' AND column_name = 'quantity' AND numeric_scale >= 6`,
+    );
+    if (!rows.length) {
+        throw new AppError(503, "Part-amount refunds need a database update first (Migration/add_refund_partial_amount.sql)", "MIGRATION_REQUIRED");
+    }
+}
 
 async function loadBill(salonId: string, appointmentId: string) {
     const appointment: any = await appointmentsRepository.findById(appointmentId);
@@ -37,7 +46,7 @@ export const refundsService = {
         const { appointment, sale } = await loadBill(salonId, appointmentId);
         const history = await refundsRepository.listByAppointment(appointmentId);
         if (!sale || !["paid", "partial"].includes(appointment.status)) {
-            return { lines: [], summary: summarize(0, 0, 0), history, can_refund_to_ewallet: false, tabby_refundable: 0 };
+            return { lines: [], summary: summarize(0, 0, 0), history, tabby_refundable: 0 };
         }
         // What can still go back through Tabby (0 unless the bill was paid with it).
         const tabbyRefundable = await tabbyRefundableLocal(salonId, appointmentId);
@@ -47,7 +56,6 @@ export const refundsService = {
             lines: lines.map((l) => ({ ...l, restockable: l.item_type === "product" && !!l.item_id && !!stock?.has(l.item_id) })),
             summary,
             history,
-            can_refund_to_ewallet: !!appointment.client_id,
             tabby_refundable: tabbyRefundable,
         };
     },
@@ -63,18 +71,11 @@ export const refundsService = {
         if (blocked) throw new AppError(400, `A refund can't be paid by '${blocked.method}'`, "VALIDATION_ERROR");
 
         // Saved under one name, however it was typed.
-        const methods = body.payment_methods.map((p) => {
-            const name = p.method.trim().toLowerCase();
-            if (EWALLET_METHODS.has(name)) return { ...p, method: "eWallet" };
-            return name === "tabby" ? { ...p, method: "Tabby" } : p;
-        });
+        const methods = body.payment_methods.map((p) =>
+            p.method.trim().toLowerCase() === "tabby" ? { ...p, method: "Tabby" } : p);
         // A Tabby leg is checked against Tabby's own numbers before anything is saved.
         const toTabby = tabbyLegAmount(methods);
         if (toTabby > 0) await assertTabbyRefundAllowed(salonId, appointmentId, methods);
-        const toEwallet = round2(methods.filter((p) => p.method === "eWallet").reduce((s, p) => s + p.amount, 0));
-        if (toEwallet > 0 && !appointment.client_id) {
-            throw new AppError(400, "A walk-in bill has no eWallet. Choose another way to return the money.", "VALIDATION_ERROR");
-        }
 
         let refundId = "";
         const client = await pool.connect();
@@ -94,7 +95,11 @@ export const refundsService = {
 
             await assertCommissionColumn(client);
             const { lines, summary } = await computeState(appointment, sale, client);
-            if (summary.refundable <= 0) throw new AppError(400, "There is nothing left to refund on this bill", "NOTHING_TO_REFUND");
+            if (summary.refundable <= 0) {
+                throw new AppError(400, summary.gift_card_paid > 0
+                    ? "What is left on this bill was paid with a gift card, so it can't be refunded"
+                    : "There is nothing left to refund on this bill", "NOTHING_TO_REFUND");
+            }
 
             const picks = body.items.map((pick) => {
                 const line = lines.find((l) => l.line_key === pick.line_key);
@@ -106,8 +111,20 @@ export const refundsService = {
                 return { line, quantity: pick.quantity, restock: pick.restock === true };
             });
 
-            const priced = priceSelection(picks, summary.refundable);
-            if (priced.total <= 0) throw new AppError(400, "The selected items have nothing to refund", "NOTHING_TO_REFUND");
+            const full = priceSelection(picks, summary.refundable);
+            if (full.total <= 0) throw new AppError(400, "The selected items have nothing to refund", "NOTHING_TO_REFUND");
+            if (body.amount !== undefined && body.amount > full.total + 0.005) {
+                throw new AppError(409, `The selected items can be refunded up to ${full.total.toFixed(2)}`, "AMOUNT_MISMATCH");
+            }
+            // A typed, lower amount is shared across the picked items in proportion to their price.
+            const lowered = body.amount !== undefined && body.amount < full.total - 0.005;
+            const priced = lowered ? priceSelection(picks, body.amount as number) : full;
+            if (lowered) {
+                if (picks.some((p) => p.restock)) {
+                    throw new AppError(400, "A product can't be returned to stock when only part of its price is refunded", "VALIDATION_ERROR");
+                }
+                await assertPartialQuantityColumn(client);
+            }
 
             const paidBack = round2(body.payment_methods.reduce((s, p) => s + p.amount, 0));
             if (Math.abs(paidBack - priced.total) > 0.005) {
@@ -130,6 +147,8 @@ export const refundsService = {
 
             for (const [index, item] of priced.items.entries()) {
                 // priced.items is in the same order as picks.
+                // A very small typed amount can leave an item with no share of it: nothing of that item was refunded.
+                if (lowered && item.amount <= 0) continue;
                 const restock = picks[index].restock;
                 if (restock) {
                     if (item.line.item_type !== "product" || !item.line.item_id) {
@@ -147,19 +166,14 @@ export const refundsService = {
                     item_id: item.line.item_id,
                     name: item.line.name,
                     staff_id: item.line.staff_id,
-                    quantity: item.quantity,
+                    quantity: lowered ? partialQuantity(item.line, item.quantity, item.amount) : item.quantity,
                     amount: item.amount,
                     tax_amount: item.tax,
                 }, client);
             }
 
-            if (toEwallet > 0) {
-                await creditEwallet(client, {
-                    salonId, clientId: appointment.client_id, amount: toEwallet, refundId,
-                    note: `Refund: ${body.reason}`, userId,
-                });
-            }
             await syncRefundCommission(client, appointment, sale);
+            await syncRefundPoints(client, appointment, sale);
 
             await client.query("COMMIT");
             logger.info("refundsService.create success", { refundId, appointmentId, amount: priced.total });
@@ -188,7 +202,7 @@ export const refundsService = {
 
         const state = await this.getForAppointment(salonId, appointmentId);
         // A Spin the Wheel reward goes back to the client only when the whole bill has been refunded.
-        if (state.summary.refundable <= 0) await spinRedemption.releaseForBill(appointmentId);
+        if (round2(state.summary.received - state.summary.refunded) <= 0) await spinRedemption.releaseForBill(appointmentId);
         return tabbyRefund ? { ...state, tabby_refund: tabbyRefund } : state;
     },
 };

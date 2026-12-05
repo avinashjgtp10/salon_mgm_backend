@@ -34,6 +34,11 @@ export const validateCreateRefund = (req: Request, _res: Response, next: NextFun
         }
     }
 
+    const hasAmount = body.amount !== undefined && body.amount !== null;
+    if (hasAmount && (typeof body.amount !== "number" || !Number.isFinite(body.amount) || body.amount < 0.01)) {
+        return next(invalid("The refund amount must be greater than 0"));
+    }
+
     if (!Array.isArray(body.payment_methods) || body.payment_methods.length === 0 || body.payment_methods.length > 10) {
         return next(invalid("Choose how the money is being returned"));
     }
@@ -49,6 +54,7 @@ export const validateCreateRefund = (req: Request, _res: Response, next: NextFun
         request_id: String(body.request_id),
         reason,
         items: body.items.map((i: any) => ({ line_key: i.line_key, quantity: i.quantity, restock: i.restock === true })),
+        ...(hasAmount ? { amount: Math.round(body.amount * 100) / 100 } : {}),
         payment_methods: body.payment_methods.map((p: any) => ({ method: p.method.trim(), amount: p.amount })),
     };
     return next();

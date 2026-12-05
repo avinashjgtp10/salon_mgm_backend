@@ -16,7 +16,7 @@ import {
 import { DEFAULT_PURCHASE_TEMPLATES, isPurchaseEventType } from './wa-automation-defaults'
 import { translationFor } from '../../config/i18n'
 import { DEFAULT_LANGUAGE, getSalonLanguage } from '../../config/language'
-import { applyCurrencyMarker, getSalonCurrency } from '../../config/currency'
+import { applyCurrencyMarker, getSalonCurrency, withSalonCurrencySign } from '../../config/currency'
 
 export const whatsappAutomationRepository = {
 
@@ -88,7 +88,11 @@ export const whatsappAutomationRepository = {
       `SELECT * FROM wa_automation_templates WHERE salon_id = $1 AND event_type = $2`,
       [salonId, eventType]
     )
-    if (rows[0]) return rows[0]
+    if (rows[0]) {
+      // Wording Meta already holds (pending / approved) is shown as it is; only editable wording follows the salon's currency.
+      if (!['DRAFT', 'REJECTED'].includes(rows[0].status)) return rows[0]
+      return { ...rows[0], body_text: await withSalonCurrencySign(salonId, rows[0].body_text) }
+    }
     if (!isPurchaseEventType(eventType)) throw new Error(`Not a purchase event type: ${eventType}`)
 
     const defaults = DEFAULT_PURCHASE_TEMPLATES[eventType]

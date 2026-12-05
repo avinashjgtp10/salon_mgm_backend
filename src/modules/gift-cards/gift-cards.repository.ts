@@ -9,9 +9,10 @@ const SELECT = `
          g.recipient_name, g.recipient_dial_code, g.recipient_phone, g.payment_method,
          TO_CHAR(g.expires_at, 'YYYY-MM-DD') AS expires_at,
          TO_CHAR(g.sold_at AT TIME ZONE ${SALON_TZ}, 'YYYY-MM-DD') AS sold_day,
-         g.status, g.redeemed_at, g.redeemed_client_id
+         g.status, g.redeemed_at, g.redeemed_client_id, g.sale_id, s.invoice_number
     FROM gift_cards g
-    LEFT JOIN clients b ON b.id = g.buyer_client_id`;
+    LEFT JOIN clients b ON b.id = g.buyer_client_id
+    LEFT JOIN sales s ON s.id = g.sale_id`;
 
 export type GiftCardRow = {
     id: string;
@@ -29,6 +30,9 @@ export type GiftCardRow = {
     status: "active" | "redeemed" | "cancelled";
     redeemed_at: string | null;
     redeemed_client_id: string | null;
+    /** The bill the card was sold on; cards sold before bills were made have none. */
+    sale_id: string | null;
+    invoice_number: string | null;
 };
 
 export type NewGiftCard = Pick<GiftCardRow,
@@ -36,6 +40,20 @@ export type NewGiftCard = Pick<GiftCardRow,
     & { created_by: string | null };
 
 export const giftCardsRepository = {
+    /** Fails while a gift card migration is still to be run, before anything is sold. */
+    async assertReady(): Promise<void> {
+        await pool.query(`SELECT sale_id FROM gift_cards LIMIT 0`);
+    },
+
+    async linkSale(id: string, salonId: string, saleId: string): Promise<void> {
+        await pool.query(`UPDATE gift_cards SET sale_id = $3 WHERE id = $1 AND salon_id = $2`, [id, salonId, saleId]);
+    },
+
+    /** Only for a sale whose bill could not be made. */
+    async remove(id: string, salonId: string): Promise<void> {
+        await pool.query(`DELETE FROM gift_cards WHERE id = $1 AND salon_id = $2`, [id, salonId]);
+    },
+
     async insert(c: NewGiftCard): Promise<string> {
         const { rows } = await pool.query(
             `INSERT INTO gift_cards (salon_id, code, amount, buyer_client_id, buyer_name, recipient_name,
@@ -72,11 +90,26 @@ export const giftCardsRepository = {
         return (rowCount ?? 0) > 0;
     },
 
+    /** Cancels an unused card and its bill together. False when the card was no longer active. */
     async cancel(id: string, salonId: string): Promise<boolean> {
-        const { rowCount } = await pool.query(
-            `UPDATE gift_cards SET status = 'cancelled', cancelled_at = NOW() WHERE id = $1 AND salon_id = $2 AND status = 'active'`,
-            [id, salonId],
-        );
-        return (rowCount ?? 0) > 0;
+        const db = await pool.connect();
+        try {
+            await db.query("BEGIN");
+            const { rows } = await db.query(
+                `UPDATE gift_cards SET status = 'cancelled', cancelled_at = NOW()
+                  WHERE id = $1 AND salon_id = $2 AND status = 'active' RETURNING sale_id`,
+                [id, salonId],
+            );
+            if (rows[0]?.sale_id) {
+                await db.query(`UPDATE sales SET status = 'cancelled', updated_at = NOW() WHERE id = $1 AND salon_id = $2`, [rows[0].sale_id, salonId]);
+            }
+            await db.query("COMMIT");
+            return rows.length > 0;
+        } catch (err) {
+            await db.query("ROLLBACK").catch(() => undefined);
+            throw err;
+        } finally {
+            db.release();
+        }
     },
 };

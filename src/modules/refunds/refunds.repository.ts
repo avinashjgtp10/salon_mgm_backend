@@ -26,12 +26,13 @@ export async function withRefundedAmounts<T extends { id: string }>(rows: T[]): 
 }
 
 export const refundsRepository = {
-    /** Money received for the bill (cash-like methods + eWallet), what is still due, and the latest tax breakdown. */
-    async paymentTotals(appointmentId: string, db: Db = pool): Promise<{ received: number; due: number; taxBreakdown: unknown }> {
+    /** Money received for the bill (cash-like methods + eWallet), how much of it was gift card money, what is still due, and the latest tax breakdown. */
+    async paymentTotals(appointmentId: string, db: Db = pool): Promise<{ received: number; giftCardPaid: number; due: number; taxBreakdown: unknown }> {
         // paid_amount never includes the eWallet part, so it is added back: that was the client's own money.
         // Membership wallet, reward points and referral credit are not.
         const { rows } = await db.query(
-            `SELECT paid_amount, ewallet_used, due_amount, tax_breakdown
+            // Read through to_jsonb so refunds keep working before Migration/add_gift_card_total_sale.sql adds the column.
+            `SELECT paid_amount, ewallet_used, due_amount, tax_breakdown, to_jsonb(payments) ->> 'gift_card_used' AS gift_card_used
                FROM payments
               WHERE appointment_id = $1 AND status IN ('partial', 'completed')
               ORDER BY created_at DESC`,
@@ -39,6 +40,7 @@ export const refundsRepository = {
         );
         return {
             received: rows.reduce((s: number, r: any) => s + (Number(r.paid_amount) || 0) + (Number(r.ewallet_used) || 0), 0),
+            giftCardPaid: rows.reduce((s: number, r: any) => s + (Number(r.gift_card_used) || 0), 0),
             due: Number(rows[0]?.due_amount) || 0,
             taxBreakdown: rows.find((r: any) => r.tax_breakdown)?.tax_breakdown ?? null,
         };

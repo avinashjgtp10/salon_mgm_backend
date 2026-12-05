@@ -319,10 +319,11 @@ export const pricingService = {
       clientId: body.client_id,
       entryId: body.spinRewardId,
       bill: {
-        services: toBillLines(serviceRows, ['itemId']),
-        products: toBillLines(productRows, ['itemId']),
-        packages: toBillLines(body.packageRows, []),
-        memberships: toBillLines(body.membershipRows, []),
+        // The catalog id, under whichever name a saved or freshly picked row carries it.
+        services: toBillLines(body.serviceRows, ['service_id', 'serviceId', 'itemId', 'id']),
+        products: toBillLines(body.productRows, ['productId', 'product_id', 'itemId', 'id']),
+        packages: toBillLines(body.packageRows, ['packageId', 'package_id', 'itemId', 'id']),
+        memberships: toBillLines(body.membershipRows, ['membershipId', 'membership_id', 'itemId', 'id']),
       },
     });
     // A reopened bill sends the saved code back as a coupon; it is the same discount.

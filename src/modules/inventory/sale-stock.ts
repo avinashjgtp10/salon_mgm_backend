@@ -73,6 +73,14 @@ export async function assertStockForBill(
     const wanted = unitsPerProduct(lines);
     if (!wanted.size) return;
     const before = previous ? unitsPerProduct(previous) : null;
+    // A payment on an imported past bill takes no stock (see syncSaleStock), so none is required. An edit still is checked.
+    if (!before) {
+        const { rows } = await db.query(
+            `SELECT 1 FROM sales s WHERE s.appointment_id = $1 AND to_jsonb(s) ->> 'import_batch_id' IS NOT NULL LIMIT 1`,
+            [appointmentId],
+        );
+        if (rows.length) return;
+    }
     const taken = new Map<string, number>(
         before ? [] : (await heldRows(db, [appointmentId], salonId)).map((r) => [r.product_id, Number(r.held)]),
     );
@@ -95,8 +103,8 @@ export async function assertStockForBill(
 
 /**
  * "reject" refuses the whole save when there isn't enough stock. "clamp" is for when refusing would lose a record of
- * something that already happened (money already taken, an imported past sale): the sale is saved, stock stops at zero,
- * and the shortfall is logged for someone to check. Neither lets stock go below zero.
+ * something that already happened (money already taken): the sale is saved, stock stops at zero, and the shortfall is
+ * logged for someone to check. Neither lets stock go below zero.
  */
 export type StockShortfall = "reject" | "clamp";
 
@@ -139,7 +147,9 @@ export async function syncSaleStock(client: PoolClient, saleId: string, options:
     const nothing: SaleStockResult = { salonId: null, productIds: [] };
 
     const { rows: saleRows } = await client.query(
-        `SELECT salon_id, invoice_number, status, appointment_id FROM sales WHERE id = $1 FOR UPDATE`,
+        // import_batch_id is read through to_jsonb so every sale still saves on a database without that column.
+        `SELECT salon_id, invoice_number, status, appointment_id, to_jsonb(sales) ->> 'import_batch_id' AS import_batch_id
+           FROM sales WHERE id = $1 FOR UPDATE`,
         [saleId],
     );
     const sale = saleRows[0];
@@ -191,7 +201,9 @@ export async function syncSaleStock(client: PoolClient, saleId: string, options:
         let more = before
             ? stockQty(Math.max(unitChange * perUnit, -Math.max(0, already))) // give back no more than was taken
             : stockQty((units.get(productId) ?? 0) * perUnit - already);
-        if (release) more = Math.min(0, more); // giving stock up can never take more
+        // Giving stock up can never take more. Nor can completing or checking out a Bulk Billing Import bill again: it is
+        // history, its products left the shelf long ago. Only what a later edit ADDS to it is taken.
+        if (release || (sale.import_batch_id && !before)) more = Math.min(0, more);
         if (more === 0) continue;
 
         // Checked with the product locked, so two sales can't both take the last units.

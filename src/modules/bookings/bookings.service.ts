@@ -1131,7 +1131,7 @@ export const bookingsService = {
                     clientId:      full.client_id,
                     phone:         clientPhone,
                     countryCode:   (full as any).client_phone_code ?? null,
-                    email:         (full as any).client_email ?? body.client_email ?? null,
+                    email:         (full as any).client_email || body.client_email || null,
                     extraVariables,
                     variables: {
                         "1": full.client_name                 ?? "Valued Customer",

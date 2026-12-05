@@ -127,7 +127,7 @@ describe("channel email envelope", () => {
     it("mirrors for Arabic and keeps English left-to-right", () => {
         const ar = renderChannelEmailHtml({ subject: "s", bodyText: "b", salonName: "Glow", language: "ar" });
         expect(ar).toContain('lang="ar" dir="rtl"');
-        expect(ar).toContain("إشعار تلقائي");
+        expect(ar).toContain("Notification تلقائي"); // "Notification" is on the Do Not Translate list
         const en = renderChannelEmailHtml({ subject: "s", bodyText: "b", salonName: "Glow" });
         expect(en).toContain('lang="en" dir="ltr"');
         expect(en).toContain("Automated notification.");

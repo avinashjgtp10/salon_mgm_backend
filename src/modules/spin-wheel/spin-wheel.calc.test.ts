@@ -2,32 +2,41 @@ import { addDays, pickReward, quoteReward, toBillLines, type Bill, type RewardRu
 
 const money = (v: number) => String(v);
 const rules = (over: Partial<RewardRules>): RewardRules => ({
-    kind: "percent", value: 10, value_type: null, service_id: null, product_id: null, item_name: null,
-    min_bill: 0, max_discount: null, eligible_service_ids: [], ...over,
+    kind: "percent", value: 10, applies_to: "bill", item_ids: [], item_name: null,
+    min_bill: 0, max_discount: null, ...over,
 });
 const bill: Bill = {
     services: toBillLines([{ service_id: "hair", price: 500, quantity: 2 }, { service_id: "spa", price: 1000 }], ["service_id"]),
     products: toBillLines([{ product_id: "oil", price: 400 }], ["product_id"]),
-    packages: [], memberships: [],
+    packages: toBillLines([{ package_id: "bridal", price: 3000 }], ["package_id"]),
+    memberships: toBillLines([{ membership_id: "gold", price: 2000 }], ["membership_id"]),
 };
 
 describe("quoteReward", () => {
     it("takes a percentage of the whole bill, up to the maximum", () => {
-        expect(quoteReward(rules({}), bill, money)).toEqual({ ok: true, amount: 240 });
+        expect(quoteReward(rules({}), bill, money)).toEqual({ ok: true, amount: 740 });
         expect(quoteReward(rules({ max_discount: 100 }), bill, money)).toEqual({ ok: true, amount: 100 });
     });
-    it("limits a discount to the eligible services", () => {
-        expect(quoteReward(rules({ kind: "flat", value: 5000, eligible_service_ids: ["spa"] }), bill, money)).toEqual({ ok: true, amount: 1000 });
+    it("limits a discount to the chosen items", () => {
+        expect(quoteReward(rules({ kind: "flat", value: 5000, applies_to: "service", item_ids: ["spa"] }), bill, money)).toEqual({ ok: true, amount: 1000 });
+        expect(quoteReward(rules({ value: 50, applies_to: "product", item_ids: ["oil"] }), bill, money)).toEqual({ ok: true, amount: 200 });
+        expect(quoteReward(rules({ value: 10, applies_to: "package", item_ids: ["bridal"] }), bill, money)).toEqual({ ok: true, amount: 300 });
+        expect(quoteReward(rules({ value: 25, applies_to: "membership", item_ids: ["gold"] }), bill, money)).toEqual({ ok: true, amount: 500 });
     });
-    it("frees one unit of the free service, and only when it is on the bill", () => {
-        expect(quoteReward(rules({ kind: "free_service", service_id: "hair" }), bill, money)).toEqual({ ok: true, amount: 500 });
-        expect(quoteReward(rules({ kind: "free_service", service_id: "nails" }), bill, money).ok).toBe(false);
+    it("takes any item of the type when none is chosen", () => {
+        expect(quoteReward(rules({ applies_to: "service" }), bill, money)).toEqual({ ok: true, amount: 200 });
     });
-    it("discounts only the product", () => {
-        expect(quoteReward(rules({ kind: "product_discount", product_id: "oil", value: 50, value_type: "percent" }), bill, money)).toEqual({ ok: true, amount: 200 });
+    it("says what to add when the item is not on the bill", () => {
+        expect(quoteReward(rules({ applies_to: "membership", item_ids: ["silver"], item_name: "Silver" }), bill, money))
+            .toEqual({ ok: false, reason: "Add Silver to the bill to use this reward" });
+    });
+    it("frees one unit of the free item, and only when it is on the bill", () => {
+        expect(quoteReward(rules({ kind: "free_item", applies_to: "service", item_ids: ["hair"] }), bill, money)).toEqual({ ok: true, amount: 500 });
+        expect(quoteReward(rules({ kind: "free_item", applies_to: "package", item_ids: ["bridal"] }), bill, money)).toEqual({ ok: true, amount: 3000 });
+        expect(quoteReward(rules({ kind: "free_item", applies_to: "service", item_ids: ["nails"] }), bill, money).ok).toBe(false);
     });
     it("needs the minimum bill", () => {
-        expect(quoteReward(rules({ min_bill: 5000 }), bill, money).ok).toBe(false);
+        expect(quoteReward(rules({ min_bill: 50000 }), bill, money).ok).toBe(false);
     });
     it("ignores services covered by a package", () => {
         const covered: Bill = { services: [{ itemId: "hair", amount: 500, qty: 1, isPackageService: true }], products: [], packages: [], memberships: [] };

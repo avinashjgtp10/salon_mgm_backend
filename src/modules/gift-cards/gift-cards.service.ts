@@ -1,4 +1,6 @@
-// Gift cards: sold at the counter, sent to the recipient on WhatsApp, and redeemed once into that person's e-wallet.
+// Gift cards: sold at the counter on their own bill, sent to the recipient on WhatsApp, and redeemed once into that
+// person's e-wallet. The bill puts the money in revenue on the sale day; a later bill paid from the wallet doesn't count
+// that part as money received again.
 import pool from "../../config/database";
 import logger from "../../config/logger";
 import { formatSalonMoney } from "../../config/currency";
@@ -9,6 +11,8 @@ import { clientsRepository } from "../clients/clients.repository";
 import { generateUniqueReferralCode } from "../clients/clients.service";
 import { ewalletRepository } from "../ewallet/ewallet.repository";
 import { paymentMethodsService } from "../payment-methods/payment-methods.service";
+import { salesRepository } from "../sales/sales.repository";
+import type { CreateSaleBody } from "../sales/sales.types";
 import { salonsRepository } from "../salons/salons.repository";
 import { salonEventMessage } from "../whatsapp-automation/salon-event-message";
 import { waPurchaseTemplatesService } from "../whatsapp-automation/wa-purchase-templates.service";
@@ -34,7 +38,7 @@ async function needTable<T>(work: () => Promise<T>): Promise<T> {
     try {
         return await work();
     } catch (err: any) {
-        if (err?.code === "42P01") throw new AppError(503, "Gift cards are not set up on this server yet", "GIFT_CARDS_NOT_READY");
+        if (err?.code === "42P01" || err?.code === "42703") throw new AppError(503, "Gift cards are not set up on this server yet", "GIFT_CARDS_NOT_READY");
         throw err;
     }
 }
@@ -45,6 +49,28 @@ async function getCard(id: string, salonId: string): Promise<GiftCardRow> {
     const card = await repo.findById(id, salonId);
     if (!card) throw new AppError(404, "Gift card not found", "NOT_FOUND");
     return card;
+}
+
+/** The sale's bill. No tax on it: that is charged on the bill where the card's value is spent. */
+async function createBill(card: GiftCardRow, userId: string): Promise<void> {
+    let saleId: string | null = null;
+    try {
+        const sale = await salesRepository.create({
+            salon_id: card.salon_id,
+            client_id: card.buyer_client_id ?? undefined,
+            status: "completed",
+            payment_method: card.payment_method as CreateSaleBody["payment_method"],
+            notes: `Gift card ${card.code}${!card.buyer_client_id && card.buyer_name ? `, bought by ${card.buyer_name}` : ""}`,
+            items: [{ item_type: "gift_card", name: `Gift Card for ${card.recipient_name}`, quantity: 1, unit_price: String(card.amount) }],
+        }, userId);
+        saleId = sale.id;
+        await repo.linkSale(card.id, card.salon_id, sale.id);
+    } catch (err) {
+        // No bill, no sale: nothing half-made is left behind.
+        if (saleId) await salesRepository.deleteById(saleId, userId).catch(() => undefined);
+        await repo.remove(card.id, card.salon_id);
+        throw err;
+    }
 }
 
 /** From the salon's own number. Never throws: the card is sold either way, and it can be sent again from the list. */
@@ -100,6 +126,8 @@ async function redeem(card: GiftCardRow, clientId: string, userId: string | null
             delta: card.amount,
             // Not a paid top-up: the money was counted when the card was sold.
             sourceType: "gift_card",
+            // A card sold on a bill is already in Total Sale, so spending it won't be counted there again.
+            giftAmount: card.sale_id ? card.amount : 0,
             sourceId: card.id,
             note: `Gift card ${card.code}`,
             createdBy: userId ?? undefined,
@@ -151,6 +179,7 @@ export const giftCardsService = {
         if (!method) throw bad("Select a valid payment method");
         await paymentMethodsService.assertNotInactive(salonId, method, null, { includeBuiltIns: true });
 
+        await repo.assertReady();
         const today = await salonToday(salonId);
         const expiresAt = text(body?.expires_at, 10);
         if (expiresAt && (!/^\d{4}-\d{2}-\d{2}$/.test(expiresAt) || expiresAt < today)) throw bad("The expiry date must be today or later");
@@ -182,8 +211,9 @@ export const giftCardsService = {
                 if (err?.code !== "23505" || attempt >= 4) throw err;
             }
         }
+        await createBill(await getCard(id, salonId), userId);
         const card = await getCard(id, salonId);
-        logger.info("[gift-cards] sold", { salonId, giftCardId: id, amount });
+        logger.info("[gift-cards] sold", { salonId, giftCardId: id, amount, saleId: card.sale_id });
         return { card: present(card, today), message: await sendCode(card) };
     }),
 
