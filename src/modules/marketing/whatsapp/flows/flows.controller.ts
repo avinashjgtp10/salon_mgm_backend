@@ -67,8 +67,9 @@ export const flowsController = {
       const salonId = req.user?.salonId
       if (!salonId) return res.status(400).json({ error: 'salonId missing from token' })
       const phone = decodeURIComponent(req.params.phone as string)
-      await receptionistService.pauseForStaff(salonId, phone)
-      return sendSuccess(res, 201, await flowsService.sendBookingFlow(salonId, phone), 'Booking form sent')
+      const undoPause = await receptionistService.pauseForStaffUndoable(salonId, phone)
+      const sent = await flowsService.sendBookingFlow(salonId, phone).catch(async (err) => { await undoPause(); throw err })
+      return sendSuccess(res, 201, sent, 'Booking form sent')
     } catch (e) { return next(e) }
   },
 }

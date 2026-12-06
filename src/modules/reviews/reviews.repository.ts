@@ -76,10 +76,22 @@ export const reviewsRepository = {
     return { averageRating: Number(row?.avg_rating ?? 0), totalReviews: row?.total ?? 0 }
   },
 
+  // A submission is complete once its per-service ratings are saved too.
+  async hasSubmittedFeedback(appointmentId: string): Promise<boolean> {
+    const { rows } = await pool.query(
+      `SELECT 1 FROM reviews r
+       WHERE r.booking_id = $1 AND r.overall_rating IS NOT NULL
+         AND EXISTS (SELECT 1 FROM review_service_ratings s WHERE s.review_id = r.id)
+       LIMIT 1`,
+      [appointmentId]
+    )
+    return rows.length > 0
+  },
+
   // Public feedback-form submission — keyed by appointment (booking_id), not
   // a wa_message_id, since this path has no WhatsApp message to anchor to.
-  // Idempotent: re-opening/double-tapping the same link updates the same row
-  // instead of inserting a duplicate (see idx_reviews_booking_id_uq).
+  // One row per appointment (see idx_reviews_booking_id_uq). A completed submission
+  // is never overwritten (returns null); one that failed half way can be sent again.
   // `rating`/`review_text` mirror `overall_rating`/`additional_comments` so
   // existing reporting that reads `rating` directly keeps working unchanged.
   async upsertRatingForAppointment(params: {
@@ -91,7 +103,7 @@ export const reviewsRepository = {
     overallRating:      number
     improvementTags:    string[]
     additionalComments: string | null
-  }): Promise<Review> {
+  }): Promise<Review | null> {
     const { rows } = await pool.query(
       `INSERT INTO reviews
          (salon_id, client_id, phone, staff_id, booking_id, rating, review_text, source,
@@ -101,6 +113,8 @@ export const reviewsRepository = {
        DO UPDATE SET rating = EXCLUDED.rating, review_text = EXCLUDED.review_text, staff_id = EXCLUDED.staff_id,
                       overall_rating = EXCLUDED.overall_rating, improvement_tags = EXCLUDED.improvement_tags,
                       additional_comments = EXCLUDED.additional_comments
+       WHERE reviews.overall_rating IS NULL
+          OR NOT EXISTS (SELECT 1 FROM review_service_ratings s WHERE s.review_id = reviews.id)
        RETURNING *`,
       [
         params.salonId, params.clientId, params.phone, params.staffId, params.appointmentId,
@@ -108,7 +122,7 @@ export const reviewsRepository = {
         params.overallRating, params.improvementTags, params.additionalComments,
       ]
     )
-    return rows[0]
+    return rows[0] ?? null
   },
 
   // Per-service ratings for one appointment's feedback submission. Replaces

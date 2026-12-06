@@ -5,6 +5,19 @@ import { AppError } from "../../middleware/error.middleware"
 import { parseFeedbackSlug, assertFeedbackToken } from "./feedback-token.util"
 import { Review, ReviewStats, ListReviewsFilters, IMPROVEMENT_TAGS, ClientReviewEntry } from "./reviews.types"
 
+// The link is signed from the appointment id alone, so its age is checked against the visit it belongs to.
+const FEEDBACK_LINK_DAYS = 30
+
+function assertLinkNotExpired(appt: { scheduled_at?: unknown }) {
+  const visit = new Date(appt.scheduled_at as string).getTime()
+  if (Number.isFinite(visit) && Date.now() - visit > FEEDBACK_LINK_DAYS * 86_400_000) {
+    throw new AppError(410, "This feedback link has expired", "FEEDBACK_LINK_EXPIRED")
+  }
+}
+
+const alreadySubmitted = () =>
+  new AppError(409, "Feedback for this visit has already been sent. Thank you!", "FEEDBACK_ALREADY_SUBMITTED")
+
 export const reviewsService = {
 
   async getReviews(salonId: string, filters: ListReviewsFilters): Promise<{ data: Review[]; total: number }> {
@@ -45,6 +58,9 @@ export const reviewsService = {
 
     const appt = await appointmentsRepository.findById(appointmentId)
     if (!appt) throw new AppError(404, "Appointment not found", "NOT_FOUND")
+
+    assertLinkNotExpired(appt)
+    if (await reviewsRepository.hasSubmittedFeedback(appointmentId)) throw alreadySubmitted()
 
     const salon = await salonsRepository.findById(appt.salon_id).catch(() => null)
     const services = Array.isArray(appt.services) ? appt.services : []
@@ -91,11 +107,13 @@ export const reviewsService = {
 
     const appt = await appointmentsRepository.findById(appointmentId)
     if (!appt) throw new AppError(404, "Appointment not found", "NOT_FOUND")
+    assertLinkNotExpired(appt)
 
     const services = Array.isArray(appt.services) ? appt.services : []
     const serviceById = new Map(services.filter((s) => s.id).map((s) => [s.id as string, s]))
 
-    if (!Array.isArray(body.serviceRatings) || body.serviceRatings.length !== serviceById.size) {
+    if (!Array.isArray(body.serviceRatings) || body.serviceRatings.length !== serviceById.size
+      || new Set(body.serviceRatings.map((r) => r.serviceRowId)).size !== serviceById.size) {
       throw new AppError(400, "A rating is required for every service on this appointment", "VALIDATION_ERROR")
     }
 
@@ -129,6 +147,7 @@ export const reviewsService = {
       improvementTags,
       additionalComments,
     })
+    if (!review) throw alreadySubmitted()
 
     await reviewsRepository.upsertServiceRatings(review.id, appointmentId, serviceRatings)
 

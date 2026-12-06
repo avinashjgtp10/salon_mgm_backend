@@ -12,9 +12,6 @@ import { platformScheduledMessagesService } from '../platform-scheduled-messages
 let schedulerInterval: NodeJS.Timeout | null = null
 let dueTickInterval: NodeJS.Timeout | null = null
 
-// Track last run date per job group to prevent duplicate runs within same day
-const lastRunDate: Record<string, string> = {}
-
 // Get current hour in IST — safe with NaN fallback
 function getISTHour(): number {
   try {
@@ -32,69 +29,27 @@ function getISTHour(): number {
   }
 }
 
-// Get current minute in IST — safe with NaN fallback
-function getISTMinute(): number {
-  try {
-    const parts = new Intl.DateTimeFormat(dateLocale(), {
-      timeZone: 'Asia/Kolkata',
-      minute: '2-digit',
-    }).formatToParts(new Date())
-    const m = parseInt(parts.find(p => p.type === 'minute')?.value ?? '')
-    if (!Number.isFinite(m)) throw new Error('NaN minute')
-    return m
-  } catch (err) {
-    logger.error('[WA-AUTO-SCHEDULER] getISTMinute failed, defaulting to 99', err)
-    return 99
-  }
-}
-
-// Get today's date string in IST (YYYY-MM-DD)
-function getTodayIST(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
-}
-
 // Package/membership expiry, appointment reminders, and birthday wishes are
 // no longer computed here at all — they're scheduled as real
 // wa_scheduled_messages rows ahead of time, right when their source entity
 // (a package, a membership, an appointment, a client) is created — see
 // wa-scheduled-messages.service.ts's scheduleXxx() methods, called from
 // client-packages/client-memberships/appointments/clients .service.ts. This
-// tick's only remaining job is Group B's 1-day rolling preview (pending
-// payment / we-miss-you — condition-based, no fixed date to commit to ahead
-// of time) plus the New Year per-client seed.
+// hourly tick's only job is seeding the "time to redo this service" reminders.
 async function runScheduledJobs(): Promise<void> {
   const hour   = getISTHour()
-  const minute = getISTMinute()
 
   // Hourly: schedule the "time to redo this service" reminder for newly paid visits.
   await waScheduledMessagesService.seedServiceRedoReminders().catch(err =>
     logger.error('[WA-AUTO-SCHEDULER] service redo seed failed:', err?.message))
 
-  logger.info(`[WA-AUTO-SCHEDULER] Tick — IST ${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`)
-
-  // ── 9:00 AM IST daily jobs ─────────────────────────────────────────────────
-  if (hour === 9 && minute < 5) {
-    const today = getTodayIST()
-    if (lastRunDate['9am'] !== today) {
-      lastRunDate['9am'] = today
-      logger.info('[WA-AUTO-SCHEDULER] Running 9AM IST daily jobs...')
-      await Promise.allSettled([
-        waScheduledMessagesService.upsertGroupBPreview('we_miss_you_30d'),
-        waScheduledMessagesService.upsertGroupBPreview('we_miss_you_60d'),
-        waScheduledMessagesService.upsertGroupBPreview('we_miss_you_90d'),
-        waScheduledMessagesService.seedNewYearRows(), // self-guards to December only
-      ])
-    }
-  }
-
-  // The 10:00 AM IST Pending Payment Reminder job was removed on purpose: it
-  // queued a reminder for every non-completed (draft) sale, paid or not.
+  logger.info(`[WA-AUTO-SCHEDULER] Tick — IST hour ${String(hour).padStart(2,'0')}`)
 }
 
 export function startAutomationScheduler(): void {
   if (schedulerInterval) return
 
-  logger.info('[WA-AUTO-SCHEDULER] ⏰ Started — 60min daily-job poll + 5min due-message poll')
+  logger.info('[WA-AUTO-SCHEDULER] ⏰ Started — 60min redo-reminder poll + 5min due-message poll')
 
   // Run immediately on start — idempotent, dedup guard prevents duplicates
   runScheduledJobs().catch(err =>
@@ -110,7 +65,7 @@ export function startAutomationScheduler(): void {
     logger.error('[WA-AUTO-SCHEDULER] Initial rescheduled-reminder tick error:', err?.message)
   )
 
-  // Daily-job poll — unchanged cadence, only Group B/New Year left in it now.
+  // Hourly poll — only the redo-reminder seed is left in it.
   schedulerInterval = setInterval(() => {
     runScheduledJobs().catch(err =>
       logger.error('[WA-AUTO-SCHEDULER] Job error:', err?.message)

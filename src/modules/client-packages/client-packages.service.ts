@@ -451,8 +451,7 @@ export const clientPackagesService = {
   // id; a no-op if unlinked.
   async rescheduleForAppointment(appointmentId: string, scheduledAt: string): Promise<void> {
     await clientPackagesRepository.updateScheduleTimeByAppointmentId(appointmentId, scheduledAt);
-    const reminderAt = new Date(new Date(scheduledAt).getTime() - 24 * 3600_000);
-    waScheduledMessagesService.rescheduleForReference('appointment', appointmentId, 'package_appointment_reminder_24h', reminderAt)
+    waScheduledMessagesService.movePackageReminder(appointmentId, scheduledAt)
       .catch((err: any) => logger.error("[wa-scheduled] reschedule-on-move failed:", err?.message ?? err));
   },
 

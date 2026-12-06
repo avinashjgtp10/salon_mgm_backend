@@ -7,7 +7,7 @@ import { whatsappAutomationRepository } from "./whatsapp-automation.repository";
 import { whatsappAutomationService } from "./whatsapp-automation.service";
 import { AutomationEventType, PURCHASE_EVENTS, PLATFORM_EVENTS, CAPTION_ONLY_EVENTS } from "./whatsapp-automation.types";
 import { getPlatformSalonId } from "../client-announcements/platform-salon";
-import { isPurchaseEventType, validateNamedPlaceholders, toMetaNumberedBody, daysRemainingValue, DefaultPurchaseEventType, EVENT_VARIABLE_NAMES } from "./wa-automation-defaults";
+import { isPurchaseEventType, validateNamedPlaceholders, toMetaNumberedBody, daysRemainingValue, DefaultPurchaseEventType, EVENT_VARIABLE_NAMES, DEFAULT_PURCHASE_TEMPLATES } from "./wa-automation-defaults";
 import { submitBodyOnlyTemplate, syncBodyOnlyTemplateStatus } from "../marketing/whatsapp/shared/template-submission.helper";
 import { submitBillReceiptTemplate, sendBillReceiptTemplateMessage, buildSampleReceiptPdf } from "./wa-bill-receipt-template.helper";
 import { salonsRepository } from "../salons/salons.repository";
@@ -61,7 +61,14 @@ export const waPurchaseTemplatesService = {
         // Opening Message Settings sends the Spin the Wheel, Gift Card and Coupon Code messages for approval if they haven't gone yet.
         // Done before the list is read, so the page shows the new status straight away.
         await Promise.all((["spin_reward_code", "gift_card_code", "coupon_code"] as const).map((event) => this.autoSubmit(salonId, event).catch(() => undefined)));
-        return whatsappAutomationRepository.findAllSalonPurchaseTemplates(salonId, isPlatformSalon);
+        const rows = await whatsappAutomationRepository.findAllSalonPurchaseTemplates(salonId, isPlatformSalon);
+        // Meta can re-categorize a template we submitted as UTILITY to MARKETING, which is billed higher and limited per
+        // recipient. The category Meta approved (category) is shown next to the one we asked for (expected_category).
+        return rows.map((row) => {
+            const expected = isPurchaseEventType(row.event_type) ? DEFAULT_PURCHASE_TEMPLATES[row.event_type].category : null;
+            const actual = (row as { category?: string | null }).category ?? null;
+            return { ...row, expected_category: expected, category_changed: row.status === "APPROVED" && !!expected && !!actual && actual !== expected };
+        });
     },
 
     // Called once, fire-and-forget, right after a salon finishes WhatsApp

@@ -14,6 +14,8 @@ export type ChainVariableField = (typeof CHAIN_VARIABLE_FIELDS)[number]
 export type RepeatPolicy = 'restart' | 'ignore_until_finished'
 
 export interface ChainStepInput {
+  // The saved step's own id, sent back on edit so its scheduled messages stay with it. Absent for a new step.
+  id?:          string
   service_id:   string | null
   day_offset:   number
   // Skip this step if the client bought its service in the last N days (also counts purchases before they joined). null = off.
@@ -26,6 +28,7 @@ export interface ChainStepInput {
 
 // A sub-step belongs to a step (or to the starting service itself): it waits delay_minutes after its parent, then sends its own template.
 export interface SubStepInput {
+  id?:           string
   delay_minutes: number
   template_id:   string | null
   variable_map:  Record<string, ChainVariableField>

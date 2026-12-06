@@ -3,6 +3,9 @@ import { AppError } from '../../../../middleware/error.middleware'
 import { campaignsRepository } from './campaigns.repository'
 import { campaignQueue } from '../queue/campaign.queue'
 import { CreateCampaignBody } from './campaigns.types'
+import { TEMPLATE_COOLDOWN_HOURS, phoneDigits } from './campaign-cooldown'
+import { configRepository } from '../config/config.repository'
+import { dashboardRepository } from '../dashboard/dashboard.repository'
 import logger from '../../../../config/logger'
 
 function chunk<T>(arr: T[], size: number): T[][] {
@@ -32,12 +35,29 @@ function dedupeContacts<T extends { phone: string }>(contacts: T[]): T[] {
   for (const c of contacts) {
     const phone = String(c.phone ?? '')
     if (phone.length > MAX_PHONE_LENGTH) continue
-    const key = phone.replace(/\D/g, '')
+    // A bare 10-digit number is the same person as its +91 form (how the sender reads it).
+    const digits = phone.replace(/\D/g, '')
+    const key = !phone.trim().startsWith('+') && digits.length === 10 ? `91${digits}` : digits
     if (!key || seen.has(key)) continue
     seen.add(key)
     out.push(c)
   }
   return out
+}
+
+// Meta's messaging limit, enforced here as well as on screen. An immediate send has to fit in what is left of the rolling
+// 24h; a scheduled one only has to fit inside the limit itself.
+async function assertWithinDailyLimit(salonId: string, count: number, sendingNow: boolean) {
+  const config = await configRepository.findBySalonId(salonId)
+  const limit = Number(config?.daily_limit ?? 0)
+  if (!(limit > 0)) return
+  const used = sendingNow ? await dashboardRepository.getSentToday(salonId) : 0
+  const remaining = Math.max(0, limit - used)
+  if (count > remaining) {
+    throw new AppError(400, sendingNow
+      ? `${count} contacts is more than the ${remaining} messages left of your daily limit of ${limit}`
+      : `${count} contacts is more than your daily limit of ${limit}`, 'DAILY_LIMIT_EXCEEDED')
+  }
 }
 
 // ── Queue batches for a campaign ──────────────────────────────────────────────
@@ -87,6 +107,8 @@ export const campaignsService = {
     const isScheduled = scheduledAt && new Date(scheduledAt) > new Date()
 
     const contacts = dedupeContacts(body.contacts)
+    if (contacts.length === 0) throw new AppError(400, 'None of the contacts has a usable phone number', 'NO_CONTACTS')
+    await assertWithinDailyLimit(salonId, contacts.length, !isScheduled)
 
     const client = await pool.connect()
     let campaignId: string | undefined
@@ -150,6 +172,23 @@ export const campaignsService = {
     const contacts = dedupeContacts(await campaignsRepository.getAllContactsForResend(id))
     if (contacts.length === 0) throw new AppError(400, 'This campaign has no contacts to resend', 'NO_CONTACTS')
 
+    // The worker skips anyone sent this template in the last 24h, so say so instead of reporting a full resend.
+    const recent = await campaignsRepository.findRecentlySentDigits(
+      salonId, campaign.template_id, contacts.map(c => phoneDigits(c.phone)), TEMPLATE_COOLDOWN_HOURS,
+    )
+    const cooldownSkipped = contacts.filter(c => recent.has(phoneDigits(c.phone))).length
+    if (cooldownSkipped === contacts.length) {
+      throw new AppError(400, `All ${contacts.length} contacts were sent this template in the last ${TEMPLATE_COOLDOWN_HOURS} hours. Resend after that.`, 'RESEND_COOLDOWN')
+    }
+    await assertWithinDailyLimit(salonId, contacts.length - cooldownSkipped, true)
+
+    // Stored values are keyed var1, var2…; the resend form sends 1, 2…. Blank boxes keep the original value.
+    const overrides: Record<string, string> = {}
+    for (const [key, value] of Object.entries(variables ?? {})) {
+      if (!String(value ?? '').trim()) continue
+      overrides[/^\d+$/.test(key) ? `var${key}` : key] = String(value).trim()
+    }
+
     const client = await pool.connect()
     let newCampaignId: string | undefined
     try {
@@ -171,8 +210,8 @@ export const campaignsService = {
       // Edited variable values (if any) apply uniformly to every contact,
       // overriding whatever was stored on the original — a resend's whole
       // point is a salon-wide offer/discount/coupon change, not per-contact.
-      const contactsToInsert = variables && Object.keys(variables).length > 0
-        ? contacts.map(c => ({ ...c, variables: { ...c.variables, ...variables } }))
+      const contactsToInsert = Object.keys(overrides).length > 0
+        ? contacts.map(c => ({ ...c, variables: { ...c.variables, ...overrides } }))
         : contacts
 
       // Both calls run ON this same client, same reasoning as create() above
@@ -195,7 +234,8 @@ export const campaignsService = {
 
     await queueCampaignBatches(newCampaignId, salonId, campaign.batch_size)
 
-    return campaignsRepository.findById(newCampaignId, salonId)
+    const created = await campaignsRepository.findById(newCampaignId, salonId)
+    return { ...created!, cooldown_skipped: cooldownSkipped }
   },
 
   // ── Resend to ONE failed/blocked contact — never touches any other contact
@@ -238,6 +278,7 @@ export const campaignsService = {
 
     const queued: string[] = []
     const skipped: Array<{ contactId: string; reason: string }> = []
+    await assertWithinDailyLimit(salonId, contactIds.length, true)
 
     for (const contactId of contactIds) {
       const contact = await campaignsRepository.findContactById(contactId, campaignId)
@@ -261,6 +302,8 @@ export const campaignsService = {
     }
 
     if (queued.length > 0) {
+      // A finished campaign has to count as sending again, or contacts whose job is lost stay PENDING for good.
+      await campaignsRepository.updateStatusIf(campaignId, ['COMPLETED', 'FAILED'], 'SENDING')
       const batches = chunk(queued, campaign.batch_size)
       for (let i = 0; i < batches.length; i++) {
         await campaignQueue.add('send-batch', {
@@ -379,7 +422,8 @@ export const campaignsService = {
 
     for (const campaign of due) {
       try {
-        await campaignsRepository.updateStatus(campaign.id, 'SENDING', { started_at: true })
+        // Conditional: a campaign paused since it was listed stays paused.
+        if (!(await campaignsRepository.startScheduled(campaign.id))) continue
         await queueCampaignBatches(campaign.id, campaign.salon_id, campaign.batch_size)
         logger.info(`✅ Scheduled campaign "${campaign.name}" started`)
       } catch (err: any) {

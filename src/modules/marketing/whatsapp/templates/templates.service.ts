@@ -4,6 +4,7 @@ import pool from '../../../../config/database'
 import { AppError } from '../../../../middleware/error.middleware'
 import { sampleFor, textTemplateProblem } from './template-rules'
 import { templatesRepository } from './templates.repository'
+import logger from '../../../../config/logger'
 import { configRepository } from '../config/config.repository'
 import { whatsappMetaApi } from '../shared/whatsapp.api'
 import { CreateTemplateBody } from './templates.types'
@@ -350,6 +351,8 @@ export const templatesService = {
       status         = meta.status ?? 'PENDING'
     } catch (err: any) {
       console.error('Meta submission error:', err?.response?.data ?? err?.message)
+      const m = err?.response?.data?.error?.error_user_msg ?? err?.response?.data?.error?.message
+      throw new AppError(400, `Meta did not accept the template: ${m ?? err.message}`, 'META_REJECTED')
     }
 
     return templatesRepository.create(salonId, {
@@ -490,17 +493,31 @@ export const templatesService = {
   },
 
   async delete(id: string, salonId: string) {
+    const template = await templatesRepository.findById(id, salonId)
+    if (!template) throw new AppError(404, 'Template not found', 'NOT_FOUND')
     const result = await templatesRepository.delete(id, salonId)
 
     if (!result.deleted && result.reason === 'IN_USE') {
-      throw new AppError(
-        409,
-        `Cannot delete — this template is used in ${result.campaignCount} campaign(s). Delete those campaigns first.`,
-        'TEMPLATE_IN_USE'
-      )
+      throw new AppError(409, `Cannot delete — ${result.campaignCount} campaign(s) using this template are still running, scheduled or paused.`, 'TEMPLATE_IN_USE')
+    }
+    if (!result.deleted && result.reason === 'IN_CHAIN') {
+      throw new AppError(409, `Cannot delete — this template is used in the service chain "${result.chainName}". Change that step first.`, 'TEMPLATE_IN_USE')
+    }
+    if (!result.deleted && result.reason === 'HAS_HISTORY') {
+      throw new AppError(409, 'Cannot delete yet — past campaigns use this template. Run Migration/allow_deleting_used_wa_templates.sql first.', 'TEMPLATE_IN_USE')
     }
 
     if (!result.deleted) throw new AppError(404, 'Template not found', 'NOT_FOUND')
+
+    // Remove it from Meta too, unless something else here still points at it. Best effort: it is already gone locally.
+    if (template.meta_template_id && !(await templatesRepository.isMetaTemplateStillUsed(salonId, template.meta_template_id, template.name))) {
+      try {
+        const config = await configRepository.findBySalonId(salonId)
+        if (config) await whatsappMetaApi.deleteTemplate(config.waba_id, config.access_token, template.name, template.meta_template_id)
+      } catch (err: any) {
+        logger.warn('Template deleted here but not on Meta', { salonId, name: template.name, message: err?.response?.data?.error?.message ?? err?.message })
+      }
+    }
     return { message: 'Template deleted successfully' }
   },
 }
