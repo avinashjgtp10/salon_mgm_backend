@@ -60,17 +60,9 @@ export type AutomationEventType =
   | 'cash_counter_closed_updated'
   // SalonOx's OWN message to a salon owner (see PLATFORM_EVENTS below) — sent from the platform salon's Meta number.
   | 'subscription_expiring'
-  // Legacy global (admin-managed, salon_id IS NULL) events, untouched by the
-  // trigger-template rework.
-  | 'pending_payment_reminder'
-  | 'new_year_campaign'
-  | 'we_miss_you_30d'
-  | 'we_miss_you_60d'
-  | 'we_miss_you_90d'
 
 // Salon-owner-editable events — submitted to Meta under the salon's own WABA
-// (see wa-purchase-templates.service.ts), unlike the legacy events below which
-// still use a single global admin-managed row.
+// (see wa-purchase-templates.service.ts).
 export const PURCHASE_EVENTS: AutomationEventType[] = [
   'client_welcome',
   'package_purchased',
@@ -124,7 +116,6 @@ export const CAPTION_ONLY_EVENTS: AutomationEventType[] = []
 
 // Transactional events — controlled by client.whatsapp_notifications
 export const TRANSACTIONAL_EVENTS: AutomationEventType[] = [
-  'pending_payment_reminder',
   ...PURCHASE_EVENTS,
 ]
 
@@ -133,10 +124,6 @@ export const MARKETING_EVENTS: AutomationEventType[] = [
   'birthday_wishes',
   'anniversary_wishes',
   'service_redo_reminder',
-  'new_year_campaign',
-  'we_miss_you_30d',
-  'we_miss_you_60d',
-  'we_miss_you_90d',
 ]
 
 // All event types combined — used for validation
@@ -300,24 +287,10 @@ export const SCHEDULABLE_GROUP_A: AutomationEventType[] = [
   'service_redo_reminder',
   'birthday_wishes',
   'anniversary_wishes',
-  'new_year_campaign',
-]
-
-// Events whose firing depends on an ongoing condition (an unpaid balance, a
-// client's inactivity) that can resolve on any given day — no fixed date to
-// commit to days in advance. Shown as a 1-day-ahead rolling preview,
-// recomputed nightly; a row can vanish before it's ever due if the
-// underlying condition stops being true.
-export const SCHEDULABLE_GROUP_B: AutomationEventType[] = [
-  'pending_payment_reminder',
-  'we_miss_you_30d',
-  'we_miss_you_60d',
-  'we_miss_you_90d',
 ]
 
 export const SCHEDULABLE_EVENTS: AutomationEventType[] = [
   ...SCHEDULABLE_GROUP_A,
-  ...SCHEDULABLE_GROUP_B,
 ]
 
 export type ScheduledMessageStatus =
@@ -367,6 +340,8 @@ export type UpsertScheduledParams = {
 
 export type ListScheduledMessagesFilters = {
   salonId:    string
+  /** 'latest' = newest scheduled time first across every page; otherwise today first, then upcoming, then earlier. */
+  sort?:      'latest'
   status?:    ScheduledMessageStatus | ScheduledMessageStatus[]
   eventType?: AutomationEventType | AutomationEventType[]
   clientId?:  string

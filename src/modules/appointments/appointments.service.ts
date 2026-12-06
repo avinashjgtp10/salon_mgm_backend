@@ -1444,6 +1444,11 @@ export const appointmentsService = {
             });
         }
 
+        if (String(patch.status ?? "") === "cancelled" && String(existing.status) !== "cancelled") {
+            waScheduledMessagesService.cancelForReference('appointment', appointmentId)
+                .catch((err: any) => logger.error("[wa-scheduled] cancel-on-status failed:", err?.message ?? err));
+        }
+
         // ── Package linkage: keep the schedule row's denormalized date in sync ──
         // Same appointment_id, same schedule row — a reschedule never creates a
         // duplicate. No-op for any appointment not created by the package-sale
@@ -1669,6 +1674,8 @@ export const appointmentsService = {
         const deleted = await appointmentsRepository.deleteById(appointmentId, requesterUserId, restoreStock);
         if (!deleted) throw new AppError(500, "Failed to delete appointment", "INTERNAL_ERROR");
         logger.info("appointmentsService.delete success", { appointmentId, restoreStock, requesterUserId });
+        waScheduledMessagesService.cancelForReference('appointment', appointmentId)
+            .catch((err: any) => logger.error("[wa-scheduled] cancel-on-delete failed:", err?.message ?? err));
         await spinRedemption.releaseForBill(appointmentId);
 
         return deleted;

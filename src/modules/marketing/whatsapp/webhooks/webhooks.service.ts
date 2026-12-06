@@ -1,3 +1,4 @@
+import { templatesRepository } from '../templates/templates.repository'
 import { AppError } from '../../../../middleware/error.middleware'
 import { webhooksRepository } from './webhooks.repository'
 import { inboxService } from '../inbox/inbox.service'
@@ -6,6 +7,7 @@ import { inboxRepository } from '../inbox/inbox.repository'
 import { whatsappAutomationService } from '../../../whatsapp-automation/whatsapp-automation.service'
 import { notificationsService } from '../../../notifications/notifications.service'
 import pool from '../../../../config/database'
+import { getIO } from '../../../../config/socket'
 import logger from '../../../../config/logger'
 import { summarizeAccountUpdate } from './webhooks.log'
 import { salonTranslator } from '../../../../config/i18n'
@@ -72,6 +74,12 @@ export const webhooksService = {
       return
     }
 
+    if (field === 'message_template_status_update') {
+      // Only a signed delivery may change a template: this one can stop a salon's campaigns.
+      if (verified) await this.processTemplateStatus(value)
+      return
+    }
+
     if (field === 'phone_number_quality_update') {
       await this.processQualityUpdate(value)
       return
@@ -89,8 +97,13 @@ export const webhooksService = {
 
     if (value?.messages?.length) {
       const phoneNumberId = value?.metadata?.phone_number_id
-      const salonId = routeSalonId
-        ?? (phoneNumberId ? await webhooksRepository.findSalonByPhoneNumberId(phoneNumberId) : null)
+      const ownerOfNumber = phoneNumberId ? await webhooksRepository.findSalonByPhoneNumberId(phoneNumberId) : null
+      // A delivery that arrives on one salon's URL for another salon's number is not stored under the wrong salon.
+      if (routeSalonId && ownerOfNumber && String(ownerOfNumber) !== String(routeSalonId)) {
+        logger.warn("[WEBHOOK] message for another salon's number ignored", { routeSalonId, phoneNumberId })
+        return
+      }
+      const salonId = routeSalonId ?? ownerOfNumber
       if (salonId) {
         for (const msg of value.messages) {
           try {
@@ -150,6 +163,14 @@ export const webhooksService = {
     } catch (err: any) {
       logger.error('❌ processCapabilityUpdate failed:', { error: err?.message })
     }
+  },
+
+  async processTemplateStatus(value: any) {
+    const metaId = String(value?.message_template_id ?? '')
+    const event = String(value?.event ?? '').toUpperCase()
+    if (!metaId || !['APPROVED', 'REJECTED', 'PAUSED', 'DISABLED'].includes(event)) return
+    const reason = value?.reason && value.reason !== 'NONE' ? String(value.reason) : null
+    await templatesRepository.applyMetaStatus(metaId, event, reason)
   },
 
   async processQualityUpdate(value: any) {
@@ -308,9 +329,10 @@ export const webhooksService = {
     // automation logs were updated, so an undeliverable Inbox message sat at a
     // single tick forever.) Best-effort - never blocks the existing handling.
     if (type === 'SENT' || type === 'DELIVERED' || type === 'READ' || type === 'FAILED') {
-      inboxRepository.applyDeliveryStatus(wamid, type, timestamp).catch((err: any) =>
-        logger.warn('Inbox delivery status update failed', { wamid, message: err?.message })
-      )
+      inboxRepository.applyDeliveryStatus(wamid, type, timestamp)
+        // Tells open Inbox screens so the ticks move without a refresh.
+        .then((row) => { if (row) getIO().to(`salon:${row.salon_id}`).emit('inbox:status', { wamid, status: type }) })
+        .catch((err: any) => logger.warn('Inbox delivery status update failed', { wamid, message: err?.message }))
     }
 
     // ── Check campaign contacts first (existing behaviour) ────────────────────

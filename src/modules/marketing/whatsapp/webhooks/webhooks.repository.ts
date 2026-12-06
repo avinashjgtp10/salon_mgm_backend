@@ -52,7 +52,7 @@ export const webhooksRepository = {
   async markDelivered(wamid: string, timestamp: Date): Promise<void> {
     await pool.query(
       `UPDATE wa_campaign_contacts
-       SET status       = 'DELIVERED',
+       SET status       = CASE WHEN status = 'READ' THEN status ELSE 'DELIVERED' END,
            delivered_at = COALESCE(delivered_at, $1),
            updated_at   = NOW()
        WHERE wamid = $2`,

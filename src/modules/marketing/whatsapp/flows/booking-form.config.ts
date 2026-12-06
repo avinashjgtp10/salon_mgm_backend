@@ -96,7 +96,7 @@ export function normalizeBookingConfig(input: any): { config: BookingFormConfig;
   if (!error && config.serviceIds && config.serviceIds.length === 0 && config.fields.service.enabled) {
     error = 'Choose at least one service, or turn off the Service question'
   }
-  if (!error && toMinutes(config.time.end) <= toMinutes(config.time.start)) {
+  if (!error && config.fields.time.enabled && toMinutes(config.time.end) <= toMinutes(config.time.start)) {
     error = 'The last appointment time must be later than the first'
   }
   // A time question with no slots would make Meta reject the form.

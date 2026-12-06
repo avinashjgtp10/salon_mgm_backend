@@ -18,7 +18,7 @@ export const campaignsRepository = {
     const { rows } = await pool.query(`
       SELECT
         c.id, c.status, c.total_contacts, c.started_at, c.completed_at,
-        COUNT(cc.id) FILTER (WHERE cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED'))::int AS sent_count,
+        COUNT(cc.id) FILTER (WHERE cc.status IN ('SENT','DELIVERED','READ'))::int AS sent_count,
         COUNT(cc.id) FILTER (WHERE cc.status IN ('DELIVERED','READ'))::int AS delivered_count,
         COUNT(cc.id) FILTER (WHERE cc.status = 'READ')::int    AS read_count,
         COUNT(cc.id) FILTER (WHERE cc.status = 'FAILED')::int  AS failed_count,
@@ -41,7 +41,7 @@ export const campaignsRepository = {
       c.*,
       COALESCE(t.name, 'Deleted template') AS template_name,
       -- real counts from contacts table
-      COUNT(cc.id) FILTER (WHERE cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED'))::int AS sent_count,
+      COUNT(cc.id) FILTER (WHERE cc.status IN ('SENT','DELIVERED','READ'))::int AS sent_count,
       COUNT(cc.id) FILTER (WHERE cc.status IN ('DELIVERED','READ'))::int AS delivered_count,
       COUNT(cc.id) FILTER (WHERE cc.status = 'READ')::int    AS read_count,
       COUNT(cc.id) FILTER (WHERE cc.status = 'FAILED')::int  AS failed_count,
@@ -122,6 +122,28 @@ export const campaignsRepository = {
         params
       )
     }
+  },
+
+  // Which of these numbers (last 10 digits) already got this template inside the cooldown. Only messages that actually
+  // went out count: an earlier FAILED or BLOCKED attempt never reached the customer.
+  async findRecentlySentDigits(salonId: string, templateId: string, digits: string[], hours: number): Promise<Set<string>> {
+    if (digits.length === 0) return new Set()
+    const { rows } = await pool.query(`
+      SELECT DISTINCT right(regexp_replace(cc.phone, '[^0-9]', '', 'g'), 10) AS digits
+      FROM wa_campaign_contacts cc
+      JOIN wa_campaigns c ON c.id = cc.campaign_id
+      WHERE c.salon_id = $1
+        AND c.template_id = $2
+        AND cc.status IN ('SENT','DELIVERED','READ')
+        AND cc.sent_at > NOW() - make_interval(hours => $3)
+        AND right(regexp_replace(cc.phone, '[^0-9]', '', 'g'), 10) = ANY($4::text[])
+    `, [salonId, templateId, hours, digits])
+    return new Set(rows.map(r => r.digits as string))
+  },
+
+  async getContactStatus(contactId: string): Promise<string | null> {
+    const { rows } = await pool.query(`SELECT status FROM wa_campaign_contacts WHERE id = $1`, [contactId])
+    return rows[0]?.status ?? null
   },
 
   async getContactIds(campaignId: string): Promise<string[]> {
@@ -216,6 +238,14 @@ export const campaignsRepository = {
       [id, status]
     )
     return rows[0]
+  },
+
+  async startScheduled(id: string): Promise<boolean> {
+    const { rowCount } = await pool.query(
+      `UPDATE wa_campaigns SET status='SENDING', started_at=NOW(), updated_at=NOW() WHERE id=$1 AND status='SCHEDULED'`,
+      [id]
+    )
+    return (rowCount ?? 0) > 0
   },
 
   // Moves a campaign to `to` only if it is currently in one of `from`. Returns

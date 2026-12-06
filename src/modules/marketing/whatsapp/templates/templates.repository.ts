@@ -129,10 +129,11 @@ export const templatesRepository = {
     deleted:       boolean
     reason?:       string
     campaignCount?: number
+    chainName?:     string
   }> {
-    // check if template is referenced by any campaigns
+    // Campaigns that still have messages to send need the template; finished ones don't.
     const { rows: [usage] } = await pool.query(
-      `SELECT COUNT(*) AS count FROM wa_campaigns WHERE template_id = $1`,
+      `SELECT COUNT(*) AS count FROM wa_campaigns WHERE template_id = $1 AND status IN ('SENDING','RUNNING','SCHEDULED','PAUSED')`,
       [id]
     )
     const campaignCount = parseInt(usage.count) || 0
@@ -141,10 +142,48 @@ export const templatesRepository = {
       return { deleted: false, reason: 'IN_USE', campaignCount }
     }
 
-    const result = await pool.query(
-      `DELETE FROM wa_templates WHERE id = $1 AND salon_id = $2`,
-      [id, salonId]
+    try {
+      const { rows: [chain] } = await pool.query(
+        `SELECT ch.name FROM service_chain_steps s JOIN service_chains ch ON ch.id = s.chain_id AND ch.deleted_at IS NULL
+         WHERE s.template_id = $1 AND ch.salon_id = $2 LIMIT 1`,
+        [id, salonId]
+      )
+      if (chain) return { deleted: false, reason: 'IN_CHAIN', chainName: chain.name }
+    } catch (err: any) {
+      if (err?.code !== '42P01') throw err // service chain tables not created on this database
+    }
+
+    try {
+      const result = await pool.query(
+        `DELETE FROM wa_templates WHERE id = $1 AND salon_id = $2`,
+        [id, salonId]
+      )
+      return { deleted: (result.rowCount ?? 0) > 0 }
+    } catch (err: any) {
+      // wa_campaigns.template_id is still NOT NULL, so past campaigns block the delete until the migration is run.
+      if (err?.code === '23502' || err?.code === '23503') return { deleted: false, reason: 'HAS_HISTORY' }
+      throw err
+    }
+  },
+
+  // Another saved copy of the same Meta template, or an automatic message that sends it by name.
+  async isMetaTemplateStillUsed(salonId: string, metaTemplateId: string, name: string): Promise<boolean> {
+    const { rows } = await pool.query(
+      `SELECT 1 FROM wa_templates WHERE meta_template_id = $1
+       UNION ALL
+       SELECT 1 FROM wa_automation_templates WHERE template_name = $3 AND (salon_id = $2 OR salon_id IS NULL)
+       LIMIT 1`,
+      [metaTemplateId, salonId, name]
     )
-    return { deleted: (result.rowCount ?? 0) > 0 }
+    return rows.length > 0
+  },
+
+  // Meta paused, disabled or re-approved a template (webhook).
+  async applyMetaStatus(metaTemplateId: string, status: string, reason: string | null): Promise<void> {
+    await pool.query(
+      `UPDATE wa_templates SET status = $2, rejection_reason = $3, updated_at = NOW()
+       WHERE meta_template_id = $1 AND status <> 'DRAFT'`,
+      [metaTemplateId, status, reason]
+    )
   },
 }

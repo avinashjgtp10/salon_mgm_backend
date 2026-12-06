@@ -6,7 +6,7 @@ import { roleMiddleware } from "../../middleware/role.middleware";
 import { protect } from "../../middleware/role.middleware";
 import { uploadMiddleware } from "../../middleware/upload.middleware";
 import { validateBody } from "../../middleware/validation.middleware";
-import { updateUserSchema, changePasswordSchema } from "./users.validator";
+import { updateMeSchema, changePasswordSchema } from "./users.validator";
 
 const router = Router();
 
@@ -19,7 +19,7 @@ router.get("/profile", authMiddleware, usersController.me);
 router.patch(
   "/me",
   authMiddleware,
-  validateBody(updateUserSchema.shape.body),
+  validateBody(updateMeSchema),
   usersController.updateMe,
 );
 

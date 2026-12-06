@@ -27,55 +27,14 @@ export const whatsappAutomationRepository = {
   // never a fallback to a global row (a template approved under one salon's
   // WABA can't be used to send from another salon's phone number).
   async findTemplate(eventType: AutomationEventType, salonId?: string): Promise<AutomationTemplate | null> {
-    if (salonId) {
-      const { rows } = await pool.query(
-        `SELECT * FROM wa_automation_templates
-         WHERE event_type = $1 AND salon_id = $2 AND is_active = TRUE AND status = 'APPROVED'`,
-        [eventType, salonId]
-      )
-      if (rows[0]) return rows[0]
-      if (PURCHASE_EVENTS.includes(eventType) || PLATFORM_EVENTS.includes(eventType)) return null
-    }
+    // Every message is the salon's own approved copy (the shared global rows are gone).
+    if (!salonId) return null
     const { rows } = await pool.query(
       `SELECT * FROM wa_automation_templates
-       WHERE event_type = $1 AND salon_id IS NULL AND is_active = TRUE`,
-      [eventType]
+       WHERE event_type = $1 AND salon_id = $2 AND is_active = TRUE AND status = 'APPROVED'`,
+      [eventType, salonId]
     )
     return rows[0] ?? null
-  },
-
-  // Legacy global rows only (salon_id IS NULL) — admin-managed reminders/
-  // campaigns. Purchase-event salon rows are managed via the methods below,
-  // never through these admin endpoints, now that event_type alone isn't unique.
-  async findAllTemplates(): Promise<AutomationTemplate[]> {
-    const { rows } = await pool.query(
-      `SELECT * FROM wa_automation_templates WHERE salon_id IS NULL ORDER BY event_type`
-    )
-    return rows
-  },
-
-  async updateTemplateName(eventType: AutomationEventType, templateName: string, language: string): Promise<AutomationTemplate> {
-    const { rows } = await pool.query(
-      `UPDATE wa_automation_templates
-       SET template_name = $1, language = $2, updated_at = NOW()
-       WHERE event_type = $3 AND salon_id IS NULL
-       RETURNING *`,
-      [templateName, language, eventType]
-    )
-    if (!rows[0]) throw new Error(`AutomationTemplate not found for eventType=${eventType}`)
-    return rows[0]
-  },
-
-  async toggleTemplate(eventType: AutomationEventType, isActive: boolean): Promise<AutomationTemplate> {
-    const { rows } = await pool.query(
-      `UPDATE wa_automation_templates
-       SET is_active = $1, updated_at = NOW()
-       WHERE event_type = $2 AND salon_id IS NULL
-       RETURNING *`,
-      [isActive, eventType]
-    )
-    if (!rows[0]) throw new Error(`AutomationTemplate not found for eventType=${eventType}`)
-    return rows[0]
   },
 
   // ── Salon Purchase Templates (salon-owner editable, Meta-submitted*) ───────
@@ -448,7 +407,7 @@ export const whatsappAutomationRepository = {
   async markDelivered(wamid: string, timestamp: Date): Promise<void> {
     await pool.query(
       `UPDATE wa_automation_logs
-       SET status       = 'DELIVERED',
+       SET status       = CASE WHEN status = 'READ' THEN status ELSE 'DELIVERED' END,
            delivered_at = COALESCE(delivered_at, $1),
            updated_at   = NOW()
        WHERE meta_message_id = $2`,
@@ -598,42 +557,6 @@ export const whatsappAutomationRepository = {
              )
          AND c.phone_number       IS NOT NULL
          AND c.is_active          = TRUE`
-    )
-    return rows
-  },
-
-  // Unpaid sales past due date or pending for more than 1 day
-  async getOverdueSales(): Promise<Array<{
-    sale_id:                string
-    salon_id:               string
-    client_id:              string | null
-    phone_number:           string | null
-    phone_country_code:     string | null
-    client_name:            string | null
-    total_amount:           string
-    due_date:               string | null
-    whatsapp_notifications: boolean
-  }>> {
-    const { rows } = await pool.query(
-      `SELECT
-         sa.id               AS sale_id,
-         sa.salon_id,
-         sa.client_id,
-         c.phone_number,
-         c.phone_country_code,
-         c.full_name         AS client_name,
-         sa.total_amount,
-         sa.due_date,
-         c.whatsapp_notifications
-       FROM sales sa
-       LEFT JOIN clients c ON c.id = sa.client_id
-       WHERE sa.status NOT IN ('completed')
-         AND c.phone_number       IS NOT NULL
-         AND (
-           (sa.due_date IS NOT NULL AND sa.due_date < NOW())
-           OR
-           (sa.due_date IS NULL AND sa.created_at < NOW() - INTERVAL '1 day')
-         )`
     )
     return rows
   },
@@ -822,72 +745,6 @@ export const whatsappAutomationRepository = {
            WHERE ps.appointment_id = a.id
              AND ps.status = 'Scheduled'
          )`
-    )
-    return rows
-  },
-
-  // Clients inactive for exactly X days (within a 1-day window)
-  async getInactiveClients(days: 30 | 60 | 90): Promise<Array<{
-    client_id:           string
-    salon_id:            string
-    full_name:           string
-    phone_number:        string
-    phone_country_code:  string | null
-    salon_name:          string | null
-    whatsapp_marketing:  boolean
-  }>> {
-    const { rows } = await pool.query(
-      `SELECT
-         c.id                AS client_id,
-         c.salon_id,
-         c.full_name,
-         c.phone_number,
-         c.phone_country_code,
-         s.business_name AS salon_name,
-         c.whatsapp_marketing
-       FROM clients c
-       JOIN salons s ON s.id = c.salon_id
-       WHERE c.phone_number       IS NOT NULL
-         AND c.is_active          = TRUE
-         AND (
-           SELECT MAX(a.scheduled_at)
-           FROM appointments a
-           WHERE a.client_id = c.id
-             AND a.salon_id  = c.salon_id
-             AND a.status    = 'paid'
-             AND a.deleted_at IS NULL
-         ) BETWEEN
-           NOW() - ($1 || ' days')::INTERVAL - INTERVAL '1 day'
-           AND
-           NOW() - ($1 || ' days')::INTERVAL`,
-      [days]
-    )
-    return rows
-  },
-
-  // All active salons (for new year campaign)
-  async getAllActiveSalonClients(): Promise<Array<{
-    client_id:           string
-    salon_id:            string
-    full_name:           string
-    phone_number:        string
-    phone_country_code:  string | null
-    salon_name:          string | null
-    whatsapp_marketing:  boolean
-  }>> {
-    const { rows } = await pool.query(
-      `SELECT
-         c.id                AS client_id,
-         c.salon_id,
-         c.full_name,
-         c.phone_number,
-         c.phone_country_code,
-         s.business_name AS salon_name,
-         c.whatsapp_marketing
-       FROM clients c
-       JOIN salons s ON s.id = c.salon_id
-       WHERE c.phone_number       IS NOT NULL
-         AND c.is_active          = TRUE`
     )
     return rows
   },

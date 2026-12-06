@@ -70,7 +70,7 @@ async function ensureData(): Promise<{ status: Status; published: string[] }> {
 export const pricingService = {
 
   /** The prices that apply when messaging customers in `country` (ISO-2), for the Policy page. */
-  async forCountry(countryRaw: string, requestedCurrency?: string | null) {
+  async forCountry(countryRaw: string, requestedCurrency?: string | null, salonId?: string | null) {
     const country = String(countryRaw ?? '').trim().toUpperCase()
     if (!/^[A-Z]{2}$/.test(country)) throw new AppError(400, 'country must be a 2-letter country code', 'VALIDATION_ERROR')
 
@@ -80,7 +80,9 @@ export const pricingService = {
     const sync = await pricingRepository.getSyncInfo()
     const mapped = await pricingRepository.getMarketForCountry(country)
     const market = mapped?.market ?? OTHER_MARKET
-    const { currency, ownCurrency, fallback } = chooseCurrency(published, country, requestedCurrency)
+    // Same order as the campaign estimate: what was asked for, then the currency Meta bills this WhatsApp account in.
+    const billing = !requestedCurrency && salonId ? await wabaBillingCurrency(salonId) : null
+    const { currency, ownCurrency, fallback } = chooseCurrency(published, country, requestedCurrency || billing)
 
     let rows = await pricingRepository.getRates(currency, market)
     if (!rows.length && market !== OTHER_MARKET) rows = await pricingRepository.getRates(currency, OTHER_MARKET)
@@ -133,6 +135,8 @@ export const pricingService = {
   async syncStatus() {
     if (!(await pricingRepository.isReady())) return { status: 'not_migrated' as Status }
     const [info, currencies] = await Promise.all([pricingRepository.getSyncInfo(), pricingRepository.listCurrencies()])
-    return { status: (currencies.length ? 'ok' : 'no_data') as Status, currencies: currencies.length, ...info }
+    // Older than 3 days = the daily refresh has been failing (Meta's page may have changed).
+    const stale = !info.lastOkAt || Date.now() - new Date(info.lastOkAt).getTime() > 3 * 24 * 3600 * 1000
+    return { status: (currencies.length ? 'ok' : 'no_data') as Status, currencies: currencies.length, stale, ...info }
   },
 }

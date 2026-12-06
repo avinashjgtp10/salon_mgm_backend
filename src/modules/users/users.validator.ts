@@ -74,6 +74,12 @@ export const updateUserSchema = z.object({
 });
 
 /**
+ * Self-update (PATCH /users/me): a user must never change their own role or active state.
+ * zod drops unknown keys, so sending either one is ignored.
+ */
+export const updateMeSchema = updateUserSchema.shape.body.omit({ role: true, isActive: true });
+
+/**
  * Change Password Schema (authenticated user)
  */
 export const changePasswordSchema = z.object({
