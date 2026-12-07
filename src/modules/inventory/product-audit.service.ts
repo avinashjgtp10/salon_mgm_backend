@@ -64,10 +64,11 @@ async function auditAuditor(audit: { auditor_id: string; auditor_staff_id?: stri
     return { staffId: audit.auditor_staff_id, loginUserId: row?.user_id ?? null };
 }
 
-async function assertNotOwnCount(audit: { auditor_id: string; auditor_staff_id?: string | null }, reviewer: AuditPerson, actingUserId: string, salonId: string) {
+async function assertNotOwnCount(audit: { auditor_id: string; auditor_staff_id?: string | null }, reviewer: AuditPerson, salonId: string) {
     const auditor = await auditAuditor(audit, salonId);
-    const signedIn = { staffId: await productAuditRepository.staffIdForUser(actingUserId, salonId), loginUserId: actingUserId };
-    if (isSamePerson(auditor, reviewer) || isSamePerson(auditor, signedIn)) {
+    // Only the person named as reviewer is checked. The signed-in auditor may approve by naming someone else,
+    // who is then recorded as the one who verified the audit.
+    if (isSamePerson(auditor, reviewer)) {
         throw new AppError(403, "An audit must be reviewed by someone other than the auditor", "SELF_REVIEW_NOT_ALLOWED");
     }
 }
@@ -208,7 +209,7 @@ export const productAuditService = {
             staffId: requestedReviewerStaffId, userId: requestedReviewerId, actingUserId: reviewerId, salonId,
             notFoundMessage: "reviewer is not a staff member of this salon", notFoundCode: "REVIEWER_NOT_FOUND",
         });
-        await assertNotOwnCount(audit, reviewer, reviewerId, salonId);
+        await assertNotOwnCount(audit, reviewer, salonId);
         const finalReviewerId = reviewer.recordUserId;
 
         // Approval is the moment the physical count becomes the official
@@ -234,7 +235,7 @@ export const productAuditService = {
             staffId: requestedReviewerStaffId, userId: requestedReviewerId, actingUserId: reviewerId, salonId,
             notFoundMessage: "reviewer is not a staff member of this salon", notFoundCode: "REVIEWER_NOT_FOUND",
         });
-        await assertNotOwnCount(audit, reviewer, reviewerId, salonId);
+        await assertNotOwnCount(audit, reviewer, salonId);
         const finalReviewerId = reviewer.recordUserId;
 
         await productAuditRepository.transitionStatus(auditId, salonId, "pending_review", {

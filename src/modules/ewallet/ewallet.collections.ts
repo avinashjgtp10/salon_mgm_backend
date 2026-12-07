@@ -122,3 +122,26 @@ export async function listTopups(salonId: string, filters: { start_date?: string
         source: r.source as string,
     }));
 }
+
+/**
+ * What e-wallet money does to REVENUE, as (salon_id, client_id, event_at, amount) rows to add to figures built from
+ * bills. A paid top-up is revenue on the day it is collected, so the wallet part of a later bill comes off again
+ * (otherwise the same money counts twice). Free credit (referral, bonus, adjustment) never adds anything.
+ * `salons` is the condition on salon_id, e.g. "= $1". A bill's wallet part is dated like the bill itself.
+ */
+export const walletRevenueRows = async (salons: string) => `
+          SELECT w.salon_id, w.client_id, w.created_at AS event_at, w.amount AS amount
+            FROM ${await paidMoney({ unbilledOnly: true })} w
+           WHERE w.salon_id ${salons}
+          UNION ALL
+          SELECT p.salon_id, a.client_id, COALESCE(a.scheduled_at, p.created_at), -LEAST(p.ewallet_used, p.paid_amount)
+            FROM payments p
+            JOIN appointments a ON a.id = p.appointment_id
+           WHERE p.salon_id ${salons} AND p.ewallet_used > 0 AND p.status IN ('completed', 'partial')
+             AND a.deleted_at IS NULL AND a.status NOT IN ('cancelled', 'no-show')
+             AND (p.status = 'partial' OR EXISTS (SELECT 1 FROM sales s2 WHERE s2.appointment_id = a.id AND s2.status = 'completed'))
+          UNION ALL
+          SELECT s.salon_id, s.client_id, s.created_at, -ROUND(s.total_amount)
+            FROM sales s
+           WHERE s.salon_id ${salons} AND s.appointment_id IS NULL AND s.status = 'completed'
+             AND LOWER(s.payment_method) IN ('ewallet', 'wallet')`;

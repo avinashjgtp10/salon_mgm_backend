@@ -67,6 +67,7 @@ import reportsRoutes from "./modules/reports/reports.routes";
 import legacyReportsRoutes from "./modules/reports/legacyReports.routes";
 import blockedTimesRoutes from "./modules/blocked_times/blocked_times.routes";
 import assetsRoutes from "./modules/assets/assets.routes";
+import bedsRoutes from "./modules/beds/beds.routes";
 import reviewsRoutes from './modules/reviews/reviews.routes'
 import reviewsPublicRoutes from './modules/reviews/reviews.public.routes'
 import botRoutes from "./modules/bot/bot.routes";
@@ -306,6 +307,7 @@ app.use("/api/v1/payment-gateways/tabby", tabbyRoutes);
 app.use("/api/v1/booking-payments/tabby", tabbyPublicRoutes);
 app.use("/api/v1/blocked-times", blockedTimesRoutes);
 app.use("/api/v1/assets", assetsRoutes);
+app.use("/api/v1/beds", bedsRoutes);
 app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/bot", botRoutes);
 app.use("/api/v1/ai-assistant", aiAssistantRoutes);

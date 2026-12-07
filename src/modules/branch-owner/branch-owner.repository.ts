@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { safeQuery } from "../../config/database";
 // Money read for display has refunds already taken off — see refunds.netPool.ts.
 import pool from "../refunds/refunds.netPool";
+import { walletRevenueRows } from "../ewallet/ewallet.collections";
 import { lowStockThresholdSql } from "../inventory/low-stock.sql";
 
 // A branch owner's salons can sit in different timezones, so every "local day"
@@ -17,7 +18,7 @@ const salonTz = (salonIdExpr: string) =>
 // partial deposit with no completed sale yet counts as collected — all dated by
 // the appointment's scheduled visit (sale/payment creation only as a fallback).
 // Expects a `my_salons(salon_id)` CTE in scope.
-const REVENUE_EVENTS_CTES = `
+const revenueEventsCtes = async () => `
       sales_rows AS (
         SELECT s.salon_id, COALESCE(a.scheduled_at, s.created_at) AS event_at,
           CASE
@@ -51,6 +52,8 @@ const REVENUE_EVENTS_CTES = `
         SELECT salon_id, event_at, amount FROM sales_rows
         UNION ALL
         SELECT salon_id, event_at, amount FROM open_partial_rows
+        UNION ALL
+        SELECT salon_id, event_at, amount FROM (${await walletRevenueRows("IN (SELECT salon_id FROM my_salons)")}) wr
       )`;
 
 export const branchOwnerRepository = {
@@ -139,6 +142,8 @@ export const branchOwnerRepository = {
             AND NOT EXISTS (
               SELECT 1 FROM sales s2 WHERE s2.appointment_id = p.appointment_id AND s2.status = 'completed'
             )
+          UNION ALL
+          SELECT salon_id, amount, event_at FROM (${await walletRevenueRows("IN (SELECT salon_id FROM branch_owner_salons WHERE branch_owner_id = $1)")}) wr
         ) revenue_events
         -- Salon's business day is Asia/Kolkata (IST), not the DB session's
         -- UTC — bare DATE(event_at) = CURRENT_DATE rolled over at UTC
@@ -290,6 +295,8 @@ export const branchOwnerRepository = {
           SELECT salon_id, event_at, amount FROM sales_rows
           UNION ALL
           SELECT salon_id, event_at, amount FROM open_partial_rows
+          UNION ALL
+          SELECT salon_id, event_at, amount FROM (${await walletRevenueRows("IN (SELECT salon_id FROM my_salons)")}) wr
         )
         SELECT
           COALESCE((SELECT SUM(amount) FROM revenue_events), 0)::numeric AS total_revenue,
@@ -404,7 +411,7 @@ export const branchOwnerRepository = {
         SELECT salon_id FROM branch_owner_salons
         WHERE branch_owner_id = $1 AND ($3::uuid IS NULL OR salon_id = $3::uuid)
       ),
-      ${REVENUE_EVENTS_CTES},
+      ${await revenueEventsCtes()},
       anchor AS (
         SELECT COALESCE(MAX((NOW() AT TIME ZONE COALESCE(NULLIF(z.timezone, ''), 'Asia/Kolkata'))::date), (NOW() AT TIME ZONE 'Asia/Kolkata')::date) AS today
         FROM my_salons m JOIN salons z ON z.id = m.salon_id
@@ -434,7 +441,7 @@ export const branchOwnerRepository = {
         SELECT salon_id FROM branch_owner_salons
         WHERE branch_owner_id = $1 AND ($3::uuid IS NULL OR salon_id = $3::uuid)
       ),
-      ${REVENUE_EVENTS_CTES},
+      ${await revenueEventsCtes()},
       anchor AS (
         SELECT COALESCE(MAX((NOW() AT TIME ZONE COALESCE(NULLIF(z.timezone, ''), 'Asia/Kolkata'))::date), (NOW() AT TIME ZONE 'Asia/Kolkata')::date) AS today
         FROM my_salons m JOIN salons z ON z.id = m.salon_id

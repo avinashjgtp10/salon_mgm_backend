@@ -1,4 +1,4 @@
-import { topupCollectionRows } from "../ewallet/ewallet.collections";
+import { topupCollectionRows, walletRevenueRows } from "../ewallet/ewallet.collections";
 // Money read for display has refunds already taken off — see refunds.netPool.ts.
 import pool from "../refunds/refunds.netPool";
 import { getSalonTimezone, salonWallClockNow } from "../../config/salonTimezone";
@@ -116,6 +116,9 @@ export const salonDashboardRepository = {
            SELECT event_at, amount FROM sales_rows
            UNION ALL
            SELECT event_at, amount FROM open_partial_rows
+           UNION ALL
+           -- E-wallet: top-ups in, wallet spend out.
+           SELECT event_at, amount FROM (${await walletRevenueRows("= $1")}) wr
          ),
          -- The DB session runs in UTC (see database.ts), but the salon's
          -- business day is Asia/Kolkata (IST, UTC+5:30) — bare CURRENT_DATE/
@@ -313,6 +316,11 @@ export const salonDashboardRepository = {
         SELECT event_at, amount FROM sales_rows
         UNION ALL
         SELECT event_at, amount FROM open_partial_rows
+        UNION ALL
+        SELECT wr.event_at, wr.amount FROM (${await walletRevenueRows("= $1")}) wr
+        LEFT JOIN clients cl ON cl.id = wr.client_id
+        WHERE wr.event_at >= NOW() - INTERVAL '13 months'
+          ${genderClause}
       )`;
 
     let sql: string;
@@ -451,6 +459,11 @@ export const salonDashboardRepository = {
          SELECT event_at, amount, bills FROM sales_rows
          UNION ALL
          SELECT event_at, amount, bills FROM open_partial_rows
+         UNION ALL
+         SELECT wr.event_at, wr.amount, 0 FROM (${await walletRevenueRows("= $1")}) wr
+         LEFT JOIN clients cl ON cl.id = wr.client_id
+         WHERE wr.event_at >= ($2::date - INTERVAL '1 day')
+           ${genderClause}
        )
        SELECT d::text AS day, COALESCE(SUM(amount), 0)::numeric AS sales, COALESCE(SUM(bills), 0)::int AS bills
        FROM (SELECT (event_at AT TIME ZONE '${tz}')::date AS d, amount, bills FROM events) x
