@@ -560,6 +560,27 @@ export const ordersRepository = {
                     : null;
                 stockedIds = purchaseResult?.productIds ?? [];
 
+                // Prices and stock type accepted at delivery, saved with it (one transaction, one request).
+                for (const line of data.items) {
+                    if (!(line.received_qty > 0)) continue;
+                    const orderItem = itemsById.get(line.order_item_id.toLowerCase())!;
+                    const sets: string[] = [];
+                    const vals: unknown[] = [];
+                    if (line.unit_price !== undefined && line.unit_price > 0) { vals.push(line.unit_price); sets.push(`supply_price = $${vals.length}`); }
+                    if (line.retail_price !== undefined && line.retail_price !== null) { vals.push(line.retail_price); sets.push(`retail_price = $${vals.length}`); }
+                    if (line.product_type) { vals.push(line.product_type); sets.push(`product_type = $${vals.length}`); }
+                    if (sets.length) {
+                        vals.push(orderItem.product_id, salonId);
+                        await client.query(`UPDATE products SET ${sets.join(", ")}, updated_at = NOW() WHERE id = $${vals.length - 1} AND salon_id = $${vals.length}`, vals);
+                    }
+                    if (line.unit_price !== undefined && line.unit_price > 0) {
+                        await client.query(
+                            `UPDATE product_suppliers SET price = $1, updated_at = NOW() WHERE product_id = $2 AND supplier_id = $3 AND salon_id = $4`,
+                            [line.unit_price, orderItem.product_id, order.supplier_id, salonId],
+                        );
+                    }
+                }
+
                 // History entry for this delivery (one row per Receive click).
                 await client.query(
                     `INSERT INTO order_receiving_log (id, salon_id, order_id, purchase_id, received_by, notes, created_by)
