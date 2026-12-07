@@ -1,5 +1,5 @@
 // Booking in chat. The model only reads what the client asked for (service, day, time, stylist, name). Everything else
-// is code: it lists real free times from the online-booking engine, shows a summary, and books only after a clear YES.
+// is code: it lists real free times from the online-booking engine and books a NEW appointment as soon as the time is picked (salon rule, 12-01). Cancelling or moving one still waits for a clear YES.
 // The messages here are written by code from database values, so they are not passed through the model's reply checks.
 import logger from "../../config/logger";
 import { formatMoney } from "../../config/currency";

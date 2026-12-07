@@ -41,6 +41,12 @@ interface AlertCandidateRow {
   branch_id: string | null;
 }
 
+// The date that matters: the next batch still to expire, else the latest batch (all gone by), else the product's own.
+const EXPIRY_SQL = `COALESCE(
+              (SELECT MIN(pi.expiry_date) FROM purchase_items pi WHERE pi.product_id = p.id AND pi.expiry_date >= CURRENT_DATE),
+              (SELECT MAX(pi.expiry_date) FROM purchase_items pi WHERE pi.product_id = p.id),
+              p.expiry_date)`;
+
 // One row per candidate product, with the same low_stock/expiry math as
 // the Product Inventory list — plus a best-effort branch_id (most recent
 // stock_movements row for the product, falling back to the salon's main
@@ -52,7 +58,7 @@ async function fetchCandidates(productIds: string[], salonId: string): Promise<A
   const { rows } = await pool.query<AlertCandidateRow>(
     `SELECT p.id, p.salon_id, p.name,
             COALESCE(p.amount, 0)::float8 AS amount,
-            p.qty_alert, ${alertUnitSizeSql("p")}::float8 AS qty_alert_unit_size, p.bottle_size, p.measure_unit, p.expiry_date,
+            p.qty_alert, ${alertUnitSizeSql("p")}::float8 AS qty_alert_unit_size, p.bottle_size, p.measure_unit, (${EXPIRY_SQL})::text AS expiry_date,
             (
               SELECT sm.branch_id FROM stock_movements sm
                WHERE sm.product_id = p.id
@@ -198,7 +204,7 @@ export const inventoryAlertsService = {
     const { rows } = await pool.query<AlertCandidateRow>(
       `SELECT p.id, p.salon_id, p.name,
               COALESCE(p.amount, 0)::float8 AS amount,
-              p.qty_alert, ${alertUnitSizeSql("p")}::float8 AS qty_alert_unit_size, p.bottle_size, p.measure_unit, p.expiry_date,
+              p.qty_alert, ${alertUnitSizeSql("p")}::float8 AS qty_alert_unit_size, p.bottle_size, p.measure_unit, (${EXPIRY_SQL})::text AS expiry_date,
               (
                 SELECT sm.branch_id FROM stock_movements sm
                  WHERE sm.product_id = p.id
@@ -206,8 +212,7 @@ export const inventoryAlertsService = {
               ) AS branch_id
          FROM products p
         WHERE p.is_active = true
-          AND p.expiry_date IS NOT NULL
-          AND p.expiry_date <= CURRENT_DATE + INTERVAL '${EXPIRY_WARNING_DAYS} days'`
+          AND (${EXPIRY_SQL}) <= CURRENT_DATE + INTERVAL '${EXPIRY_WARNING_DAYS} days'`
     );
     for (const row of rows) {
       await checkOne(row).catch((err) =>

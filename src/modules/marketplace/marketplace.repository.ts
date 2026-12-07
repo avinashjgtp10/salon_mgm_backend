@@ -25,46 +25,40 @@ export const marketplaceProfileRepo = {
     try {
       const { rows } = await pool.query(
         `INSERT INTO marketplace_profiles
-           (salon_id, display_name, tagline, website, business_phone, business_phone_country_code, business_email)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
+           (salon_id, display_name, website, business_phone, business_email)
+         VALUES ($1,$2,$3,$4,$5)
          ON CONFLICT (salon_id) DO UPDATE SET
            display_name                = EXCLUDED.display_name,
-           tagline                     = EXCLUDED.tagline,
            website                     = EXCLUDED.website,
            business_phone              = EXCLUDED.business_phone,
-           business_phone_country_code = EXCLUDED.business_phone_country_code,
            business_email              = EXCLUDED.business_email,
            updated_at                  = NOW()
          RETURNING *`,
         [
           salonId, data.display_name,
-          data.tagline                     ?? null,
           data.website                     ?? null,
           data.business_phone              ?? null,
-          data.business_phone_country_code ?? null,
           data.business_email              ?? null,
         ]
       );
       return rows[0];
     } catch (err: any) {
       // Migration/add_marketplace_booking_settings_and_saved_links.sql not run
-      // yet — save everything except the two columns it hasn't added.
+      // yet — save everything except the website column it hasn't added.
       if (err?.code !== UNDEFINED_COLUMN) throw err;
       const { rows } = await pool.query(
         `INSERT INTO marketplace_profiles
-           (salon_id, display_name, business_phone, business_phone_country_code, business_email)
-         VALUES ($1,$2,$3,$4,$5)
+           (salon_id, display_name, business_phone, business_email)
+         VALUES ($1,$2,$3,$4)
          ON CONFLICT (salon_id) DO UPDATE SET
            display_name                = EXCLUDED.display_name,
            business_phone              = EXCLUDED.business_phone,
-           business_phone_country_code = EXCLUDED.business_phone_country_code,
            business_email              = EXCLUDED.business_email,
            updated_at                  = NOW()
          RETURNING *`,
         [
           salonId, data.display_name,
           data.business_phone              ?? null,
-          data.business_phone_country_code ?? null,
           data.business_email              ?? null,
         ]
       );
@@ -141,6 +135,18 @@ export const marketplaceProfileRepo = {
       data.cancellation_notice_hours ?? null,
       data.slot_interval_minutes     ?? null,
     ];
+
+    // Written on its own, so a database without this column still saves every other setting.
+    if (data.show_staff_on_booking_page !== undefined) {
+      try {
+        await pool.query(
+          `UPDATE marketplace_profiles SET show_staff_on_booking_page = $1, updated_at = NOW() WHERE salon_id = $2`,
+          [data.show_staff_on_booking_page, salonId]
+        );
+      } catch (err: any) {
+        if (err?.code !== UNDEFINED_COLUMN) throw err;
+      }
+    }
 
     try {
       const { rows } = await pool.query(
@@ -515,28 +521,3 @@ export const marketplaceFeaturesRepo = {
   },
 };
 
-// ─── Staff Visibility ─────────────────────────────────────────────────────────
-// A per-staff "Show in Online Booking" toggle, edited from Marketplace
-// Profile — lives on the `staff` table itself (not a marketplace_* table)
-// since it's fundamentally a staff attribute, same as allow_calendar_bookings
-// (a separate, independent flag for the internal Calendar).
-
-export const marketplaceStaffVisibilityRepo = {
-  async listActive(salonId: string): Promise<{ id: string; first_name: string; last_name: string | null; show_in_online_booking: boolean }[]> {
-    const { rows } = await pool.query(
-      `SELECT id, first_name, last_name, show_in_online_booking
-       FROM staff
-       WHERE salon_id = $1 AND is_active = true
-       ORDER BY first_name ASC, last_name ASC`,
-      [salonId]
-    );
-    return rows;
-  },
-
-  async setVisibility(salonId: string, staffId: string, visible: boolean): Promise<void> {
-    await pool.query(
-      `UPDATE staff SET show_in_online_booking = $1 WHERE id = $2 AND salon_id = $3`,
-      [visible, staffId, salonId]
-    );
-  },
-};

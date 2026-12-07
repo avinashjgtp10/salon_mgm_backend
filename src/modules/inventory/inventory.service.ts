@@ -11,6 +11,7 @@ import {
     consumableUsageRepository,
 } from "./inventory.repository";
 import { inventoryTransactionsRepository } from "./inventory-transactions.repository";
+import { assertSalonLinks } from "./salon-links";
 import { AppointmentServiceConsumableRow, InventoryTransactionItem } from "./inventory-transactions.types";
 import {
     Supplier,
@@ -219,7 +220,11 @@ export const consumableUsageService = {
     }): Promise<{ recorded: number }> {
         const { requesterUserId, salonId, body } = params;
         if (!body.branch_id) throw new AppError(400, "branch_id is required", "VALIDATION_ERROR");
-        if (!body.items?.length) throw new AppError(400, "items are required", "VALIDATION_ERROR");
+        if (!Array.isArray(body.items) || !body.items.length) throw new AppError(400, "items are required", "VALIDATION_ERROR");
+        if (body.items.some((i) => !(typeof i?.qty === "number" && Number.isFinite(i.qty) && i.qty > 0))) {
+            throw new AppError(400, "Every usage quantity must be a number greater than 0", "VALIDATION_ERROR");
+        }
+        await assertSalonLinks(salonId, { branches: [body.branch_id] });
         logger.info("consumableUsageService.save called", { branchId: body.branch_id, count: body.items.length });
         const recorded = await consumableUsageRepository.create(body, salonId, requesterUserId);
         logger.info("consumableUsageService.save success", { recorded });
@@ -319,7 +324,8 @@ export const appointmentConsumablesService = {
 
         for (const [k, row] of newMap) {
             const priorQty = Number(priorMap.get(k)?.actual_qty ?? 0);
-            const newQty = Number(row.actual_qty);
+            // Never below 0: a negative figure would otherwise "give back" more than was ever used.
+            const newQty = Math.max(0, Number(row.actual_qty) || 0);
             const delta = newQty - priorQty;
             const item: InventoryTransactionItem = {
                 product_id: row.product_id,

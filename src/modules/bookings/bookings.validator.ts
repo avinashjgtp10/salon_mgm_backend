@@ -15,6 +15,7 @@
 import { Request, Response, NextFunction } from "express";
 import { AppError } from "../../middleware/error.middleware";
 import { MIN_ADDRESS_LENGTH, MAX_ADDRESS_LENGTH } from "./homeServiceBooking";
+import { readHomeLocation } from "./homeServiceLocation";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Deliberately permissive: rejects obvious non-addresses, doesn't adjudicate
@@ -128,10 +129,12 @@ export const validateCreateBooking = (req: Request, _res: Response, next: NextFu
       fail("client_phone must contain between 7 and 15 digits");
     }
 
-    // Email is still required and must look like an address; it is no longer verified by a one-time code.
-    if (!isNonEmptyString(b.client_email) || !EMAIL_RE.test(String(b.client_email).trim())) {
-      fail("A valid client_email is required");
+    // Email is optional; one that is given must look like an address. Left out, it is stored as "".
+    const email = typeof b.client_email === "string" ? b.client_email.trim() : b.client_email ?? "";
+    if (email !== "" && (typeof email !== "string" || !EMAIL_RE.test(email))) {
+      fail("client_email must be a valid email address");
     }
+    b.client_email = email;
 
     if (b.notes !== undefined && b.notes !== null) {
       if (typeof b.notes !== "string") fail("notes must be a string");
@@ -147,6 +150,13 @@ export const validateCreateBooking = (req: Request, _res: Response, next: NextFu
       const address = typeof b.home_service_address === "string" ? b.home_service_address.trim() : "";
       if (address.length < MIN_ADDRESS_LENGTH) fail("Please enter your full address for a home service");
       if (address.length > MAX_ADDRESS_LENGTH) fail(`The address must be ${MAX_ADDRESS_LENGTH} characters or fewer`);
+      // Required here, at the public API: WhatsApp bookings have no map and don't pass through this.
+      const pin = readHomeLocation(b.home_location);
+      if ("error" in pin) fail(pin.error);
+      else b.home_location = pin.location;
+    } else {
+      delete b.home_location;
+      delete b.home_service_address;
     }
 
     if (b.client_gender !== undefined && b.client_gender !== null && b.client_gender !== "") {

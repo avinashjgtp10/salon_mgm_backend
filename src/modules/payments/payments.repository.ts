@@ -237,6 +237,21 @@ export const paymentsRepository = {
     return rows.length > 0;
   },
 
+  /** True when the appointment is one of this salon's. */
+  async isSalonAppointment(appointmentId: string, salonId: string): Promise<boolean> {
+    const { rows } = await pool.query(`SELECT 1 FROM appointments WHERE id = $1 AND salon_id = $2`, [appointmentId, salonId]);
+    return rows.length > 0;
+  },
+
+  async findByAppointmentIdForSalon(appointmentId: string, salonId: string): Promise<Payment | null> {
+    const { rows } = await pool.query(
+      `SELECT * FROM payments WHERE appointment_id = $1 AND salon_id = $2 ORDER BY created_at DESC LIMIT 1`,
+      [appointmentId, salonId]
+    );
+    return rows[0] || null;
+  },
+
+  /** Not salon-scoped: only for callers that have already checked the appointment's salon. */
   async findByAppointmentId(appointmentId: string): Promise<Payment | null> {
     const { rows } = await pool.query(
       `SELECT * FROM payments WHERE appointment_id = $1 ORDER BY created_at DESC LIMIT 1`,

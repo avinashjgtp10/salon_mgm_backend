@@ -101,7 +101,7 @@ function buildProductInventoryQuery(whereClause: string): string {
     SELECT p.id, p.name, p.sku, p.barcode,
            sc.name AS category,
            sup.name AS supplier,
-           p.category_id, p.supplier_id,
+           p.category_id, p.supplier_id, p.product_type,
            p.measure_unit, p.bottle_size,
            COALESCE(p.amount, 0)::float8               AS amount,
            (${STOCK_IN_PACKS})::float8                 AS stock,
@@ -127,18 +127,30 @@ function buildProductInventoryQuery(whereClause: string): string {
       LEFT JOIN service_categories sc ON sc.id = p.category_id
       LEFT JOIN suppliers sup ON sup.id = p.supplier_id
       LEFT JOIN (
-        SELECT sm.product_id, SUM(sm.quantity) AS qty
-          FROM stock_movements sm
-          JOIN products p2 ON p2.id = sm.product_id
-         WHERE p2.salon_id = $1 AND sm.movement_type = 'in'
-         GROUP BY sm.product_id
+        -- Purchase lines that moved stock. Returns and adjustments are other kinds of movement (see the Stock Ledger),
+        -- and past bills recorded for the books only never brought anything in.
+        SELECT pi.product_id, SUM(pi.quantity) AS qty
+          FROM purchase_items pi
+          JOIN purchases pu ON pu.id = pi.purchase_id
+         WHERE pu.salon_id = $1 AND pi.stock_movement_id IS NOT NULL
+         GROUP BY pi.product_id
       ) purchased_agg ON purchased_agg.product_id = p.id
       LEFT JOIN (
-        SELECT si.item_id AS product_id, SUM(si.quantity) AS qty
-          FROM sale_items si
-          JOIN sales s ON s.id = si.sale_id
-         WHERE s.salon_id = $1 AND s.status <> 'draft' AND si.item_type = 'product'
-         GROUP BY si.item_id
+        SELECT product_id, GREATEST(SUM(quantity), 0) AS qty
+          FROM (
+            SELECT si.item_id AS product_id, si.quantity
+              FROM sale_items si
+              JOIN sales s ON s.id = si.sale_id
+             WHERE s.salon_id = $1 AND s.status NOT IN ('draft', 'cancelled', 'refunded') AND si.item_type = 'product'
+            UNION ALL
+            -- part refunds of a sale that otherwise stands
+            SELECT ri.item_id, -ri.quantity
+              FROM refund_items ri
+              JOIN refunds r ON r.id = ri.refund_id
+              JOIN sales s ON s.id = r.sale_id
+             WHERE r.salon_id = $1 AND s.status NOT IN ('draft', 'cancelled', 'refunded') AND ri.item_type = 'product'
+          ) lines
+         GROUP BY product_id
       ) sold_agg ON sold_agg.product_id = p.id
       LEFT JOIN (
         SELECT cu.product_id,
@@ -205,14 +217,14 @@ export const productInventoryRepository = {
     /** Fully-recomputed rows for exactly these product ids — used to build the
      *  "updatedProducts" a purchase's save response returns, so the frontend
      *  can patch its table in place without a second GET after saving. */
-    async getRowsByProductIds(productIds: string[], salonId: string): Promise<ProductInventoryRow[]> {
+    async getRowsByProductIds(productIds: string[], salonId: string, options: { anyType?: boolean } = {}): Promise<ProductInventoryRow[]> {
         if (!productIds.length) return [];
         // Same scope as list() (retail/both, active) — a purchased product that
         // isn't actually a Product Inventory item (e.g. consumable-only) has
         // nothing to patch into this table, so it's correctly left out here.
         const { rows } = await pool.query(
             buildProductInventoryQuery(
-                `WHERE p.id = ANY($2) AND p.salon_id = $1 AND ${RETAIL_SCOPE} AND COALESCE(p.is_active, TRUE) = TRUE`,
+                `WHERE p.id = ANY($2) AND p.salon_id = $1 AND ${options.anyType ? "TRUE" : RETAIL_SCOPE} AND COALESCE(p.is_active, TRUE) = TRUE`,
             ),
             [salonId, productIds],
         );
@@ -230,12 +242,13 @@ export const productInventoryRepository = {
         last_purchase_price: number | null;
         suppliers: ProductSupplier[];
     } | null> {
-        const rows = await this.getRowsByProductIds([productId], salonId);
+        // One product asked for by id: a purchase order can hold a salon-use product, so every type is answered.
+        const rows = await this.getRowsByProductIds([productId], salonId, { anyType: true });
         if (!rows.length) return null;
 
         const [onOrderRes, lastPriceRes, suppliers] = await Promise.all([
             pool.query(
-                `SELECT COALESCE(SUM(oi.qty - oi.received_qty - oi.damaged_qty), 0)::float8 AS on_order
+                `SELECT COALESCE(SUM(GREATEST(oi.qty - oi.received_qty - oi.damaged_qty - COALESCE(oi.rejected_qty, 0), 0)), 0)::float8 AS on_order
                    FROM order_items oi
                    JOIN orders o ON o.id = oi.order_id
                   WHERE oi.product_id = $1 AND o.salon_id = $2

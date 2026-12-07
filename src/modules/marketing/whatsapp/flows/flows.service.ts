@@ -13,6 +13,8 @@ import { BookingFormConfig, DEFAULT_BOOKING_CONFIG, MAX_SERVICES as DROPDOWN_CAP
 import { salonTranslator } from '../../../../config/i18n'
 import { bookingsRepository } from '../../../bookings/bookings.repository'
 import { homeAddressLine } from '../../../enquiries/enquiryAddressPrivacy'
+import { splitInternationalNumber } from '../../../../config/phoneRules'
+import { getSalonTimezone } from '../../../../config/salonTimezone'
 
 // Flow JSON schema version. Meta freezes old versions (5.0 can no longer be
 // published as of Sept 2025) and currently recommends 7.3. If Meta rejects this
@@ -30,6 +32,21 @@ function normalizePhone(phone: string): string {
   return '+' + digits
 }
 
+// Meta shows at most 30 characters per option. A longer name is cut with an ellipsis, and two options that would
+// then read the same get a number so the customer can tell them apart.
+function dropdownTitles(services: Array<{ id: string; name: string }>): Array<{ id: string; title: string }> {
+  const cut = (n: string) => (n.length > 30 ? n.slice(0, 29).trimEnd() + '…' : n)
+  const seen = new Map<string, number>()
+  return services.map(s => {
+    const base = cut(s.name)
+    const n = (seen.get(base) ?? 0) + 1
+    seen.set(base, n)
+    if (n === 1) return { id: s.id, title: base }
+    const suffix = ` (${n})`
+    return { id: s.id, title: base.slice(0, 30 - suffix.length).trimEnd() + suffix }
+  })
+}
+
 // Builds the form from the salon's saved choices (a plain request form - staff
 // confirm the real slot, so times are preferences, not live availability). Only
 // enabled questions are emitted, and the submit payload must reference exactly
@@ -43,7 +60,7 @@ function buildBookingFlowJson(services: Array<{ id: string; name: string }>, cfg
   if (f.service.enabled) {
     children.push({
       type: 'Dropdown', name: 'service', label: f.service.label, required: f.service.required,
-      'data-source': services.map(s => ({ id: s.id, title: s.name.slice(0, 30) })),
+      'data-source': dropdownTitles(services),
     })
   }
   if (f.other.enabled) {
@@ -174,7 +191,6 @@ export const flowsService = {
       language: 'en_US',
       header_type: 'none',
       body_text: 'Hi {{1}}, book your next appointment with us in just a few taps — pick a service, date and time.',
-      footer_text: 'Reply STOP to unsubscribe',
       buttons: [{ type: 'flow', text: 'Book now', value: state.flow.flow_id }],
     } as any)
   },
@@ -413,6 +429,15 @@ export const flowsService = {
       serviceName = rows[0]?.name ?? null
     }
 
+    // A date before today (the form's date picker cannot be limited) is passed on as a note, never as a follow-up time.
+    let pastDate = false
+    if (/^d{4}-d{2}-d{2}$/.test(date)) {
+      try {
+        const today = new Date().toLocaleDateString('en-CA', { timeZone: await getSalonTimezone(salonId) })
+        pastDate = date < today
+      } catch { /* unknown timezone: do not judge the date */ }
+    }
+
     const when = [date, time].filter(Boolean).join(' ')
     const serviceLabel = [serviceName, otherService && `other: ${otherService}`].filter(Boolean).join(' + ') || 'service not specified'
     // The address is left out of this line: it is also the staff notification's text.
@@ -421,19 +446,19 @@ export const flowsService = {
     // Thread line (the customer's submission) + unread bump
     await inboxService.handleInboundMessage({ salonId, phone: fromPhone, name: profileName ?? name, body: summary, wamid })
 
-    // Enquiry - its phone must be a 10-digit number, so a non-Indian number
-    // simply skips this step (the thread line + notification still happen).
-    const last10 = fromPhone.replace(/\D/g, '').slice(-10)
+    // Enquiry - it stores the national number, whose length depends on the country (10 in India, 9 in the UAE).
+    // A number the salon's rule rejects skips this step (the thread line + notification still happen).
+    const national = splitInternationalNumber(fromPhone)?.national ?? fromPhone.replace(/\D/g, '').slice(-10)
     try {
       await enquiriesService.create({
         name,
-        phone:        last10,
+        phone:        national,
         service_id:   svcId,
         status:       'New',
         source:       'WhatsApp Flow',
         // The address line has its own format so it can be hidden from staff who may not see it.
-        notes:        `${isHome ? `HOME SERVICE\n${homeAddress ? homeAddressLine(homeAddress) : 'No address given - ask the client'}\n` : ''}Preferred: ${when || 'not given'}${otherService ? `\nOther service: ${otherService}` : ''}${notes ? `\n${notes}` : ''}`,
-        follow_up_at: date && time ? `${date} ${time}` : null,
+        notes:        `${pastDate ? 'The date asked for has already passed - ask the client for a new date.\n' : ''}${isHome ? `HOME SERVICE\n${homeAddress ? homeAddressLine(homeAddress) : 'No address given - ask the client'}\n` : ''}Preferred: ${when || 'not given'}${otherService ? `\nOther service: ${otherService}` : ''}${notes ? `\n${notes}` : ''}`,
+        follow_up_at: date && time && !pastDate ? `${date} ${time}` : null,
       }, salonId)
     } catch (err: any) {
       logger.warn('Booking flow: could not create enquiry', { salonId, message: err?.message })

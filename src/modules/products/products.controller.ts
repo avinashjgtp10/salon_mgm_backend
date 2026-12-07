@@ -4,6 +4,7 @@ import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { productsService, brandsService } from "./products.service";
 import { productsImportService } from "./products.import";
+import { assertSalonLinks } from "../inventory/salon-links";
 import {
     CreateProductBody, UpdateProductBody, ReorderPhotosBody,
     CreateBrandBody, UpdateBrandBody,
@@ -143,6 +144,7 @@ export const productsController = {
             const salonId = await getSalonId(req);
             const files = (req.files as Express.Multer.File[]) ?? [];
             const baseUrl = getBaseUrl(req);
+            await assertSalonLinks(salonId, { suppliers: [req.body.supplier_id] });
             const product = await productsService.create({
                 requesterUserId: userId,
                 requesterRole: role,
@@ -170,6 +172,7 @@ export const productsController = {
             if (!userId) throw new AppError(401, "Unauthorized", "UNAUTHORIZED");
             if (!id) throw new AppError(400, "id is required", "VALIDATION_ERROR");
             const salonId = await getSalonId(req);
+            await assertSalonLinks(salonId, { suppliers: [req.body.supplier_id] });
             const updated = await productsService.update({
                 productId: id, requesterUserId: userId, requesterRole: role,
                 salonId, patch: req.body as UpdateProductBody,

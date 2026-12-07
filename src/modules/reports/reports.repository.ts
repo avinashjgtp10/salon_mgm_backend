@@ -1,3 +1,5 @@
+import { listTopups } from "../ewallet/ewallet.collections";
+import { totalSaleSql } from "../ewallet/ewallet.gift";
 import { safeQuery } from "../../config/database";
 // Reports read bill amounts with refunds already taken off — see refunds.netPool.ts.
 import pool from "../refunds/refunds.netPool";
@@ -2194,7 +2196,7 @@ async getSalesSummaryReportStats(
 ): Promise<{
   total_bill: number; total_sale: number; received_amount: number; total_tip: number;
   total_ewallet: number; total_membership: number; total_package: number; total_rewards: number; total_referral: number;
-  total_discount: number; total_gst: number;
+  total_discount: number; total_gst: number; total_gift_card: number;
 }> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
   const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex, true);
@@ -2206,10 +2208,13 @@ async getSalesSummaryReportStats(
     : "s.total_amount::numeric";
   const unbilledPriceExpr = filters.include_gst === false ? "(u.price - u.tax_amount)" : "u.price";
 
+  // Gift card money spent on a bill was counted by the card's own bill.
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     WITH sales_side AS (
       SELECT
-        ${priceExpr} AS price,
+        ${total.price} AS price,
         CASE
           WHEN s.appointment_id IS NOT NULL THEN pay.paid_from_payments
           WHEN s.status = 'completed' THEN s.total_amount::numeric
@@ -2219,7 +2224,8 @@ async getSalesSummaryReportStats(
         pay.ewallet_used, pay.membership_wallet_used, pay.package_used,
         pay.reward_points_value, pay.referral_credit_used,
         COALESCE(s.discount_amount, 0)::numeric AS discount_amount,
-        COALESCE(s.tax_amount, 0)::numeric AS tax_amount
+        COALESCE(s.tax_amount, 0)::numeric AS tax_amount,
+        ${total.paid}::numeric AS gift_paid
       FROM sales s
       LEFT JOIN clients c ON s.client_id = c.id
       ${this._PAYMENT_LATERAL}
@@ -2232,7 +2238,8 @@ async getSalesSummaryReportStats(
         u.ewallet_used, u.membership_wallet_used, u.package_used,
         u.reward_points_value, u.referral_credit_used,
         COALESCE(u.discount_amount, 0)::numeric AS discount_amount,
-        COALESCE(u.tax_amount, 0)::numeric AS tax_amount
+        COALESCE(u.tax_amount, 0)::numeric AS tax_amount,
+        0::numeric AS gift_paid
       FROM (${unbilled.sql}) u
     ),
     unified AS (
@@ -2251,7 +2258,8 @@ async getSalesSummaryReportStats(
       COALESCE(SUM(reward_points_value), 0) AS total_rewards,
       COALESCE(SUM(referral_credit_used), 0) AS total_referral,
       COALESCE(SUM(discount_amount), 0) AS total_discount,
-      COALESCE(SUM(tax_amount), 0) AS total_gst
+      COALESCE(SUM(tax_amount), 0) AS total_gst,
+      COALESCE(SUM(gift_paid), 0) AS total_gift_card
     FROM unified
   `;
 
@@ -2269,6 +2277,7 @@ async getSalesSummaryReportStats(
     total_referral: Number(r.total_referral ?? 0),
     total_discount: Number(r.total_discount ?? 0),
     total_gst: Number(r.total_gst ?? 0),
+    total_gift_card: Number(r.total_gift_card ?? 0),
   };
 },
 
@@ -2300,11 +2309,13 @@ async getSalesSummaryReportChart(
     ? `TO_CHAR(date_trunc('week', ${istInstant}), 'YYYY-MM-DD')`
     : `TO_CHAR(${istInstant}, 'YYYY-MM-DD')`;
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       ${dayExpr} AS day,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale,
+      COALESCE(SUM(${total.price}), 0) AS total_sale,
       COALESCE(SUM(
         CASE
           WHEN s.appointment_id IS NOT NULL THEN pay.paid_from_payments
@@ -2416,6 +2427,8 @@ async getSalesSummaryByPaymentStatus(
     ? "(s.total_amount::numeric - COALESCE(s.tax_amount, 0))"
     : "s.total_amount::numeric";
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       (CASE
@@ -2426,7 +2439,7 @@ async getSalesSummaryByPaymentStatus(
         ELSE 'booked'
       END) AS payment_status,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale
+      COALESCE(SUM(${total.price}), 0) AS total_sale
     FROM sales s
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}
@@ -2564,6 +2577,8 @@ async getSalesSummaryHeatmap(
     : "s.total_amount::numeric";
   const istInstant = `COALESCE(a.scheduled_at, s.created_at) AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata')`;
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       EXTRACT(ISODOW FROM (${istInstant}))::int AS day_of_week,
@@ -2573,7 +2588,7 @@ async getSalesSummaryHeatmap(
         ELSE 'evening'
       END) AS time_bucket,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale
+      COALESCE(SUM(${total.price}), 0) AS total_sale
     FROM sales s
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}
@@ -10045,6 +10060,25 @@ async getPaymentCollectionReportStats(
     method: m.payment_method,
     amount: Math.round(Number(m.amount ?? 0)),
   }));
+  // E-wallet top-ups are money collected but belong to no bill, so they are listed under their own labels and only
+  // when no bill-level filter (search, staff, status, home service) is narrowing the report.
+  const billFiltered = !!(filters.search?.trim() || filters.staff_ids?.length || filters.payment_statuses?.length || (filters as { home_service?: string }).home_service);
+  if (!billFiltered) {
+    const topups = await listTopups(salonId, {
+      start_date: filters.start_date, end_date: filters.end_date,
+      methods: filters.payment_methods?.map((m) => m.toLowerCase()),
+    });
+    const byMethod = new Map<string, number>();
+    const builtIn: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI" };
+    // Top-ups and gift card sales each get their own line per method.
+    for (const t of topups) {
+      const label = `${t.source} (${builtIn[t.payment_method] ?? t.payment_method})`;
+      byMethod.set(label, (byMethod.get(label) ?? 0) + t.amount);
+    }
+    for (const [method, amount] of byMethod) {
+      collectedByMethod.push({ method, amount: Math.round(amount) });
+    }
+  }
   return {
     total_pending_amount: totalPending,
     total_pending_transactions: pendingTxns,

@@ -4,8 +4,7 @@ import { sendSuccess } from "../utils/response.util";
 import { marketplaceService } from "./marketplace.service";
 import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import {
-    UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
-    UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
+    UpsertEssentialsBody, UpsertAboutBody,     UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
     UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
     UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
 } from "./marketplace.types";
@@ -129,21 +128,6 @@ export const marketplaceController = {
         } catch (err) { return next(err); }
     },
 
-    // ── Location ─────────────────────────────────────────────────────────────────
-    async getLocation(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const data = await marketplaceService.getLocation(await getSalonId(req));
-            return sendSuccess(res, 200, data, "Location fetched");
-        } catch (err) { return next(err); }
-    },
-
-    async upsertLocation(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const data = await marketplaceService.upsertLocation(await getSalonId(req), req.body as UpsertLocationBody);
-            return sendSuccess(res, 200, data, "Location saved");
-        } catch (err) { return next(err); }
-    },
-
     // ── Working Hours ────────────────────────────────────────────────────────────
     async getWorkingHours(req: AuthRequest, res: Response, next: NextFunction) {
         try {
@@ -214,22 +198,6 @@ export const marketplaceController = {
         try {
             const data = await marketplaceService.upsertFeatures(await getSalonId(req), req.body as UpsertFeaturesBody);
             return sendSuccess(res, 200, data, "Amenities and highlights saved");
-        } catch (err) { return next(err); }
-    },
-
-    // ── Staff Visibility ─────────────────────────────────────────────────────────
-    async getStaffVisibility(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const data = await marketplaceService.getStaffVisibility(await getSalonId(req));
-            return sendSuccess(res, 200, data, "Staff visibility fetched");
-        } catch (err) { return next(err); }
-    },
-
-    async setStaffVisibility(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const { staff_id, visible } = req.body as { staff_id: string; visible: boolean };
-            const data = await marketplaceService.setStaffVisibility(await getSalonId(req), staff_id, visible);
-            return sendSuccess(res, 200, data, "Staff visibility updated");
         } catch (err) { return next(err); }
     },
 

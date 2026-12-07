@@ -100,6 +100,10 @@ export function findHomeServiceRows(value: unknown, found: Row[] = []): Row[] {
 
 function hide(row: Row) {
     row.home_service_address = null;
+    // The pin and its details give the address away just as well.
+    for (const key of ["home_service_latitude", "home_service_longitude", "home_service_location"]) {
+        if (key in row) row[key] = null;
+    }
     // Tells the booking window to say it's hidden, and not to save a blank over it.
     row.home_service_address_hidden = true;
 }

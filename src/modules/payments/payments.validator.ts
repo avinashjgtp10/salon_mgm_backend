@@ -30,6 +30,8 @@ export const validateCreatePayment = (req: Request, _res: Response, next: NextFu
             throw new AppError(400, "ewallet_used must be a non-negative number", "VALIDATION_ERROR");
         if (typeof b.payment_method !== "string" || b.payment_method.trim().length === 0)
             throw new AppError(400, "payment_method is required", "VALIDATION_ERROR");
+        if (!isOptionalUUID(b.spin_reward_id))
+            throw new AppError(400, "spin_reward_id must be a UUID", "VALIDATION_ERROR");
         if (!isOptionalString(b.coupon_code))
             throw new AppError(400, "coupon_code must be a string", "VALIDATION_ERROR");
         if (b.status !== undefined && !VALID_STATUSES.includes(b.status))

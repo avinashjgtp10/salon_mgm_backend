@@ -98,7 +98,7 @@ export const platformIntegrationsService = {
 
     // Partial update: a blank field keeps what is already saved (secrets are never sent back to the page to re-submit).
     async set(body: Record<string, unknown>, changedBy: string) {
-        if (!secretBoxConfigured()) throw new AppError(503, "The server has no JWT_SECRET to encrypt secrets with, so they can't be stored safely yet.", "PLATFORM_INTEGRATIONS_NOT_CONFIGURED");
+        if (!secretBoxConfigured()) throw new AppError(503, "The server has no encryption key, so they can't be stored safely yet.", "PLATFORM_INTEGRATIONS_NOT_CONFIGURED");
 
         const v = {} as Record<IntegrationField, string>;
         // Tolerate values pasted straight from an .env file: "NAME=" prefix and straight or curly quotes around the value.

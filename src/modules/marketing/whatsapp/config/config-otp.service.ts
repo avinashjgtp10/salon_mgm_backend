@@ -23,8 +23,15 @@ const COOLDOWN_SECONDS     = 30
 const MAX_ATTEMPTS         = 5
 
 // The mailbox that receives the codes. Override with WA_CONFIG_OTP_EMAIL.
-const approverEmail = () =>
-  (process.env.WA_CONFIG_OTP_EMAIL ?? 'zanzane8777@gmail.com').trim().toLowerCase()
+const DEFAULT_APPROVER = 'zanzane8777@gmail.com'
+let warnedDefaultApprover = false
+const approverEmail = () => {
+  if (!process.env.WA_CONFIG_OTP_EMAIL && !warnedDefaultApprover) {
+    warnedDefaultApprover = true
+    logger.warn('[wa-config-otp] WA_CONFIG_OTP_EMAIL is not set: credential-change codes go to the built-in default mailbox. Set it in the environment.')
+  }
+  return (process.env.WA_CONFIG_OTP_EMAIL ?? DEFAULT_APPROVER).trim().toLowerCase()
+}
 
 const maskEmail = (e: string) => e.replace(/^(.).*(@.*)$/, (_m, a, b) => `${a}***${b}`)
 
@@ -42,12 +49,13 @@ const requireVerifiedFor = (what: string) => async (req: Request, res: Response,
     const adminId = (req as any).user?.userId as string | undefined
     const salonId = String(req.params.salonId ?? '')
     if (!adminId || !salonId) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
-    if (!(await redis.exists(k.ok(adminId, salonId)))) {
+    // One verification = one action. It is taken here in a single step (DEL reports how many keys it removed), so two
+    // requests sent at the same moment cannot both pass on one code; a failed request gives it back.
+    if ((await redis.del(k.ok(adminId, salonId))) < 1) {
       throw new AppError(428, `Email OTP verification is required to ${what}`, 'WA_CONFIG_OTP_REQUIRED')
     }
-    // One verification = one action: used up once the request succeeds.
     res.on('finish', () => {
-      if (res.statusCode < 400) redis.del(k.ok(adminId, salonId)).catch(() => {})
+      if (res.statusCode >= 400) redis.set(k.ok(adminId, salonId), '1', 'EX', VERIFIED_TTL_SECONDS).catch(() => {})
     })
     return next()
   } catch (e) {

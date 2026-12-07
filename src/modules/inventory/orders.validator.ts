@@ -23,6 +23,9 @@ export const validateCreateOrder = (
     try {
         const b = req.body;
 
+        if (b.request_id !== undefined && !isUUID(b.request_id)) {
+            throw new AppError(400, "request_id must be a UUID", "VALIDATION_ERROR");
+        }
         if (!isUUID(b.supplier_id)) {
             throw new AppError(400, "supplier_id is required and must be a UUID", "VALIDATION_ERROR");
         }
@@ -133,6 +136,9 @@ export const validateReceiveOrder = (
             }
             if (!isOptionalDate(item.expiry_date)) {
                 throw new AppError(400, `items[${i}].expiry_date must be in YYYY-MM-DD format`, "VALIDATION_ERROR");
+            }
+            if (item.unit_price !== undefined && (typeof item.unit_price !== "number" || !Number.isFinite(item.unit_price) || item.unit_price < 0)) {
+                throw new AppError(400, `items[${i}].unit_price must be a non-negative number`, "VALIDATION_ERROR");
             }
             if (item.damaged_qty !== undefined && (typeof item.damaged_qty !== "number" || !Number.isFinite(item.damaged_qty) || item.damaged_qty < 0)) {
                 throw new AppError(400, `items[${i}].damaged_qty must be a non-negative number`, "VALIDATION_ERROR");

@@ -35,10 +35,8 @@ export type MarketplaceProfile = {
   salon_id: string;
   // Essentials
   display_name: string;
-  tagline: string | null;
   website: string | null;
   business_phone: string | null;
-  business_phone_country_code: string | null;
   business_email: string | null;
   // About
   venue_description: string | null;
@@ -111,10 +109,8 @@ export type UpsertThemeBody = {
 
 export type UpsertEssentialsBody = {
   display_name: string;
-  tagline?: string | null;
   website?: string | null;
   business_phone?: string | null;
-  business_phone_country_code?: string | null;
   business_email?: string | null;
 };
 
@@ -132,6 +128,7 @@ export type UpsertBookingPolicyBody = {
   slot_interval_minutes?: number;
   allow_same_day_booking?: boolean;
   allow_multiple_services?: boolean;
+  show_staff_on_booking_page?: boolean;
 };
 
 // ─── Business Location ────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import pool from "../../config/database";
+import { splitInternationalNumber } from "../../config/phoneRules";
 
 // The people Client Announcements writes to: the owner of each salon. They are copied into the platform salon's client list
 // (owner-sync.service.ts), which is what the Marketing campaign screens then pick contacts from.
@@ -24,6 +25,9 @@ export function normalizePhone(phone: unknown): string | null {
 // Splits "+919876543210" into the country code and number parts the clients table stores.
 export function splitPhone(e164: string): { code: string; number: string } {
     const digits = e164.replace(/[^0-9]/g, "");
+    // The country decides how many digits are the number (10 in India, 9 in the UAE), so the dial code is looked up, not guessed.
+    const known = splitInternationalNumber(digits);
+    if (known) return { code: known.dialCode, number: known.national };
     return { code: `+${digits.slice(0, digits.length - 10)}`, number: digits.slice(-10) };
 }
 

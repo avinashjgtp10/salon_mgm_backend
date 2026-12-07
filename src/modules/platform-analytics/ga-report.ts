@@ -218,7 +218,7 @@ export const gaReports = {
         const id = cleanPropertyId(raw);
         try {
             const { rowCount } = await pool.query(`UPDATE marketplace_profiles SET ga_property_id = $1, updated_at = NOW() WHERE salon_id = $2`, [id, salonId]);
-            if (!rowCount) throw new AppError(404, "Save your Marketplace Profile first.", "NOT_FOUND");
+            if (!rowCount) throw new AppError(404, "Save your Online Booking Page first.", "NOT_FOUND");
         } catch (err: any) {
             if (MISSING.has(err?.code)) throw notMigrated();
             throw err;
@@ -251,7 +251,7 @@ export const gaReports = {
         let email: string | null = null;
         let keyEnc: string | null = null;
         if (rawKey) {
-            if (!secretBoxConfigured()) throw new AppError(503, "The server has no JWT_SECRET to encrypt the key with.", "FEATURE_UNAVAILABLE");
+            if (!secretBoxConfigured()) throw new AppError(503, "The server has no encryption key, so the key can't be stored safely.", "FEATURE_UNAVAILABLE");
             let parsed: any;
             try { parsed = JSON.parse(rawKey); } catch { throw bad("Paste the whole JSON key file from Google Cloud."); }
             if (typeof parsed?.client_email !== "string" || typeof parsed?.private_key !== "string" || !parsed.private_key.includes("PRIVATE KEY"))

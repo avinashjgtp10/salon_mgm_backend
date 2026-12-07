@@ -1,9 +1,8 @@
 import logger from "../../config/logger";
 import { AppError } from "../../middleware/error.middleware";
 import {
-  marketplaceProfileRepo, marketplaceLocationRepo,
+  marketplaceProfileRepo, 
   marketplaceWorkingHoursRepo, marketplaceImagesRepo, marketplaceFeaturesRepo,
-  marketplaceStaffVisibilityRepo,
 } from "./marketplace.repository";
 import { salonsRepository } from "../salons/salons.repository";
 import { bookingVisitsRepository } from "../bookings/booking-visits.repository";
@@ -11,7 +10,7 @@ import { getSalonTimezone } from "../../config/salonTimezone";
 import {
   Amenity, Highlight, Value,
   MarketplaceProfile, MarketplaceProfileFull, WorkingHoursDay,
-  UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
+  UpsertEssentialsBody, UpsertAboutBody, 
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
   UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
   UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
@@ -23,7 +22,7 @@ const MAX_IMAGES = 10;
 
 async function _ensureProfile(salonId: string): Promise<MarketplaceProfile> {
   const profile = await marketplaceProfileRepo.findBySalonId(salonId);
-  if (!profile) throw new AppError(404, "Marketplace profile not found. Save venue essentials first.", "NOT_FOUND");
+  if (!profile) throw new AppError(404, "Online booking page not found. Save its details first.", "NOT_FOUND");
   return profile;
 }
 
@@ -192,19 +191,6 @@ export const marketplaceService = {
     }
   },
 
-  // ── Location ────────────────────────────────────────────────────────────────
-
-  async getLocation(salonId: string) {
-    const profile = await _ensureProfile(salonId);
-    return marketplaceLocationRepo.findByProfileId(profile.id);
-  },
-
-  async upsertLocation(salonId: string, data: UpsertLocationBody) {
-    logger.info("marketplace.upsertLocation", { salonId });
-    const profile = await _ensureProfile(salonId);
-    return marketplaceLocationRepo.upsert(profile.id, data);
-  },
-
   // ── Working Hours ───────────────────────────────────────────────────────────
 
   async getWorkingHours(salonId: string) {
@@ -283,22 +269,6 @@ export const marketplaceService = {
     const profile = await _ensureProfile(salonId);
     await marketplaceFeaturesRepo.upsert(profile.id, data);
     return this.getFeatures(salonId);
-  },
-
-  // ── Staff Visibility ────────────────────────────────────────────────────────
-  // Independent of allow_calendar_bookings — this only decides whether a
-  // staff member is offered on the public Online Booking page, and must
-  // never affect the internal Calendar or anything else about the staff
-  // member (see bookings.repository.ts's findActiveStaff, the only reader).
-
-  async getStaffVisibility(salonId: string) {
-    return marketplaceStaffVisibilityRepo.listActive(salonId);
-  },
-
-  async setStaffVisibility(salonId: string, staffId: string, visible: boolean) {
-    logger.info("marketplace.setStaffVisibility", { salonId, staffId, visible });
-    await marketplaceStaffVisibilityRepo.setVisibility(salonId, staffId, visible);
-    return this.getStaffVisibility(salonId);
   },
 
   // ── Logo & Cover ────────────────────────────────────────────────────────────

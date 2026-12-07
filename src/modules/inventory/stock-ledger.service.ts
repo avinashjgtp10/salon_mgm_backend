@@ -81,10 +81,10 @@ export const stockLedgerService = {
         return updated;
     },
 
+    // Ledger entries are never removed: removing one doesn't change stock, so the ledger would stop adding up to it.
     async delete(id: string, salonId: string): Promise<void> {
         await getOwned(id, salonId);
-        const deleted = await stockLedgerRepository.delete(id, salonId);
-        if (!deleted) throw new AppError(404, "Stock ledger entry not found", "NOT_FOUND");
+        throw new AppError(409, "Stock Ledger entries can't be deleted. To correct stock, record a Stock Adjustment.", "LEDGER_ENTRY_PERMANENT");
     },
 
     // Called fire-and-forget from every checkout path right where

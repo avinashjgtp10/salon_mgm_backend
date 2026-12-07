@@ -467,6 +467,19 @@ export const clientsService = {
 
         const withRel = await clientsRepository.getByIdWithRelations(updated.id, salonId);
 
+        // A corrected number, or a removed birthday / anniversary, applies to what is already scheduled.
+        const changes = patch as Record<string, unknown>;
+        if (("phone_number" in changes || "phone_country_code" in changes) && withRel?.phone_number) {
+            await waScheduledMessagesService.updateClientPhone(salonId, clientId, withRel.phone_number, withRel.phone_country_code ?? null)
+                .catch((err: any) => logger.error("[wa-scheduled] phone update failed:", err?.message ?? err));
+        }
+        for (const [field, eventType] of [["birthday_day_month", "birthday_wishes"], ["anniversary", "anniversary_wishes"]] as const) {
+            if (field in changes && !changes[field]) {
+                await waScheduledMessagesService.cancelForReference('client', clientId, eventType)
+                    .catch((err: any) => logger.error("[wa-scheduled] cancel-on-clear failed:", err?.message ?? err));
+            }
+        }
+
         // A birthday added/changed after the client's own creation (it wasn't
         // required at signup) needs its own schedule row too — create()'s own
         // hook only fires once, at creation, so without this a client who adds

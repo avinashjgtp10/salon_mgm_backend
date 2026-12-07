@@ -38,6 +38,8 @@ import { computeAppointmentTotals } from "./appointment-totals";
 import { getActiveTaxes, arePackageTaxesInclusive } from "../settings/tax.util";
 import { paymentsRepository } from "../payments/payments.repository";
 import { assertBillNotRefunded, changesBill } from "../refunds/refunds.lock";
+import { spinRedemption } from "../spin-wheel/spin-wheel.redemption";
+import { transferBillToClient } from "../payments/bill-client-transfer";
 import { withRefundedAmounts } from "../refunds/refunds.repository";
 import { clientPackagesService } from "../client-packages/client-packages.service";
 import { clientPackagesRepository } from "../client-packages/client-packages.repository";
@@ -57,6 +59,7 @@ import {
 import { getBillRoundingUnit, formatSalonMoney, getSalonCurrency, getSalonDateLocale } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
 import { describePaymentMethod } from "../payments/payment-method-label";
+import { keptConsumables } from "./appointments.consumables";
 
 // A "Booked" (never paid) appointment has no persisted, tax-inclusive total
 // anywhere — `appointments` only stores the raw inputs (discount, ex_charges,
@@ -965,6 +968,14 @@ export const appointmentsService = {
         await assertNoNewLockedItems(existing.salon_id, patch.package_items, existing.package_items, "packages");
         await assertNoNewLockedItems(existing.salon_id, patch.membership_items, existing.membership_items, "memberships");
 
+        // Changing the client takes the bill with it. Done before anything below
+        // reads existing.client_id, so a reprice in this same save can't write the old one back.
+        if (patch.client_id !== undefined && String(patch.client_id ?? "") !== String(existing.client_id ?? "")
+            && !["cancelled", "deleted"].includes(existing.status)) {
+            const moved = await transferBillToClient({ appointmentId, salonId: existing.salon_id, toClientId: patch.client_id ?? null });
+            if (moved) existing.client_id = patch.client_id!;
+        }
+
         // "no-show" is the one non-terminal terminal state: a reschedule (time,
         // staff, or duration change) brings it back to "booked" instead of being
         // blocked outright, since the whole point of dragging/editing it is to
@@ -1038,7 +1049,7 @@ export const appointmentsService = {
                     const buildItems = (): import("../transactions/transaction.types").TransactionItemInput[] => [
                         ...(merged.services ?? []).filter((s: any) => !s.is_package_service).map((s: any) => ({
                             item_type: "service" as const, item_id: s.service_id ?? undefined,
-                            staff_id: s.staff_id ?? undefined, co_staff_ids: s.co_staff_ids, name: s.name,
+                            staff_id: s.staff_id ?? undefined, co_staff_ids: s.co_staff_ids, staff_shares: s.staff_shares, name: s.name,
                             quantity: Number(s.quantity) || Number(s.qty) || 1, unit_price: Number(s.price) || 0,
                         })),
                         ...(merged.package_items ?? []).map((p: any) => ({
@@ -1220,6 +1231,10 @@ export const appointmentsService = {
                 : null;
             const unitContext = await buildUnitConversionContext(patch.services as IncomingAppointmentServiceItem[], existing.salon_id);
             newConsumableRows = flattenServiceConsumables(patch.services as IncomingAppointmentServiceItem[], branchId, unitContext);
+            if ((patch.services as IncomingAppointmentServiceItem[]).some((s) => s.consumables === undefined)) {
+                newConsumableRows.push(...keptConsumables(
+                    patch.services as IncomingAppointmentServiceItem[], await appointmentsRepository.getServiceConsumables(appointmentId), branchId));
+            }
             patch = { ...patch, services: stripConsumables(patch.services as IncomingAppointmentServiceItem[]) as typeof patch.services };
 
             if (wasFirstTimePaid && branchId) {
@@ -1304,6 +1319,8 @@ export const appointmentsService = {
             ...(a?.services ?? []).map((i: any) => i?.staff_id),
             // Extra staff on shared services: adding or removing one changes the split.
             ...(a?.services ?? []).map((i: any) => (i?.co_staff_ids ?? []).join(",")),
+            // Their percentages (sorted, as the database doesn't keep key order).
+            ...(a?.services ?? []).map((i: any) => Object.entries(i?.staff_shares ?? {}).sort().join(";")),
             ...(a?.package_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.product_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.membership_items ?? []).map((i: any) => i?.staff_id),
@@ -1425,6 +1442,11 @@ export const appointmentsService = {
                     error: err,
                 });
             });
+        }
+
+        if (String(patch.status ?? "") === "cancelled" && String(existing.status) !== "cancelled") {
+            waScheduledMessagesService.cancelForReference('appointment', appointmentId)
+                .catch((err: any) => logger.error("[wa-scheduled] cancel-on-status failed:", err?.message ?? err));
         }
 
         // ── Package linkage: keep the schedule row's denormalized date in sync ──
@@ -1559,6 +1581,8 @@ export const appointmentsService = {
             params.restoreStock ?? true
         );
 
+        await spinRedemption.releaseForBill(params.appointmentId);
+
         // ── Package linkage: cancel never deducts the reserved session — the
         // service becomes reschedulable again. No-op for any appointment not
         // created by the package-sale scheduling flow.
@@ -1650,6 +1674,9 @@ export const appointmentsService = {
         const deleted = await appointmentsRepository.deleteById(appointmentId, requesterUserId, restoreStock);
         if (!deleted) throw new AppError(500, "Failed to delete appointment", "INTERNAL_ERROR");
         logger.info("appointmentsService.delete success", { appointmentId, restoreStock, requesterUserId });
+        waScheduledMessagesService.cancelForReference('appointment', appointmentId)
+            .catch((err: any) => logger.error("[wa-scheduled] cancel-on-delete failed:", err?.message ?? err));
+        await spinRedemption.releaseForBill(appointmentId);
 
         return deleted;
     },
@@ -1936,6 +1963,7 @@ export const appointmentsService = {
                     item_id: s.service_id,
                     staff_id: s.staff_id ?? undefined,
                     co_staff_ids: (s as any).co_staff_ids,
+                    staff_shares: (s as any).staff_shares,
                     name: s.name,
                     quantity: Number(s.quantity) || Number((s as any).qty) || 1,
                     unit_price: s.price,

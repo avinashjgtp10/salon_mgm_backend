@@ -5,11 +5,12 @@
 import { Router } from "express"
 import { authMiddleware } from "../../middleware/auth.middleware"
 import { roleMiddleware } from "../../middleware/role.middleware"
+import { requireModule } from "../../middleware/moduleLock.middleware"
 import { notificationChannelsController } from "./notification-channels.controller"
 
 const router = Router()
 
-router.use(authMiddleware)
+router.use(authMiddleware, requireModule("marketing"))
 router.use(roleMiddleware("salon_owner", "admin"))
 
 // GET /api/v1/notification-channels/:salonId

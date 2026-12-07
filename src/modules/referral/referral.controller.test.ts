@@ -1,0 +1,39 @@
+import { clientsRepository } from '../clients/clients.repository';
+import { referralController } from './referral.controller';
+import { referralRepository } from './referral.repository';
+
+jest.mock('../clients/clients.repository', () => ({ clientsRepository: { findById: jest.fn() } }));
+jest.mock('./referral.repository', () => ({ referralRepository: { listLedger: jest.fn() } }));
+jest.mock('../utils/response.util', () => ({ sendSuccess: jest.fn() }));
+jest.mock('../../middleware/error.middleware', () => ({
+  AppError: class extends Error { constructor(public statusCode: number, message: string) { super(message); } },
+}));
+
+const findClient = clientsRepository.findById as jest.Mock;
+const listLedger = referralRepository.listLedger as jest.Mock;
+
+const call = async () => {
+  const next = jest.fn();
+  await referralController.listLedger({ user: { userId: 'u1', salonId: 'salon-1' }, params: { clientId: 'client-1' }, query: {} } as any, {} as any, next);
+  return next;
+};
+
+describe('referral credit history', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("refuses a client who isn't this salon's", async () => {
+    findClient.mockResolvedValue(null);
+    const next = await call();
+    expect(findClient).toHaveBeenCalledWith('client-1', 'salon-1');
+    expect(next.mock.calls[0][0]).toMatchObject({ statusCode: 404 });
+    expect(listLedger).not.toHaveBeenCalled();
+  });
+
+  it("returns the history of the salon's own client", async () => {
+    findClient.mockResolvedValue({ id: 'client-1' });
+    listLedger.mockResolvedValue([]);
+    const next = await call();
+    expect(next).not.toHaveBeenCalled();
+    expect(listLedger).toHaveBeenCalledWith('client-1', undefined);
+  });
+});

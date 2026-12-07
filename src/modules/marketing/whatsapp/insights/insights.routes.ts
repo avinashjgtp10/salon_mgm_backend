@@ -3,6 +3,7 @@ import { authMiddleware } from '../../../../middleware/auth.middleware'
 import { roleMiddleware } from '../../../../middleware/role.middleware'
 import { requirePermission } from '../../../../middleware/permission.middleware'
 import { sendSuccess } from '../../../utils/response.util'
+import { requireModule } from '../../../../middleware/moduleLock.middleware'
 import { insightsService } from './insights.service'
 
 const router = Router()
@@ -11,6 +12,7 @@ const router = Router()
 router.get('/',
   authMiddleware,
   roleMiddleware('salon_owner', 'admin', 'staff'),
+  requireModule('marketing'),
   requirePermission('view_marketing_analytics'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {

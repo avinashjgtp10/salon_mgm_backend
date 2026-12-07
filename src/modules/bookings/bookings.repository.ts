@@ -2,6 +2,7 @@ import pool from "../../config/database";
 import { getSalonTimezone, DEFAULT_SALON_TIMEZONE } from "../../config/salonTimezone";
 import { digitalMenuRepository } from "../digital-menu/digital-menu.repository";
 import { parseHomeServiceConfig, type HomeServiceConfig } from "./homeServiceBooking";
+import type { HomeLocation } from "./homeServiceLocation";
 import { bookingHoldsRepository } from "./booking-holds.repository";
 
 // Postgres "undefined_column" — thrown if Migration/add_marketplace_booking_
@@ -45,6 +46,8 @@ const DEFAULT_BOOKING_POLICY = {
     website: null as string | null,
     // Multi-service booking has always been possible, so it stays on by default.
     allow_multiple_services: true,
+    // Staff have always been shown on the booking page.
+    show_staff_on_booking_page: true,
 };
 
 // Which of the optional marketplace_profiles settings columns this database
@@ -161,6 +164,17 @@ export const bookingsRepository = {
     // the salon's own ordering — the same order the Marketplace Profile
     // editor shows. Tolerant of a missing table so an un-migrated environment
     // renders the page without a hero photo rather than 500ing the booking flow.
+    async findOpeningHours(marketplaceProfileId: string) {
+        const { rows } = await pool.query<{ day_of_week: number; is_open: boolean; open_time: string | null; close_time: string | null }>(
+            `SELECT day_of_week, is_open, open_time, close_time
+             FROM marketplace_working_hours
+             WHERE profile_id = $1
+             ORDER BY day_of_week, slot_index`,
+            [marketplaceProfileId]
+        );
+        return rows;
+    },
+
     async findGalleryImages(marketplaceProfileId: string) {
         try {
             const { rows } = await pool.query(
@@ -616,7 +630,7 @@ export const bookingsRepository = {
         notes?: string | null;
         services: unknown[];
         /** Set for a Home Service. */
-        homeService?: { address: string; travelMinutes: number } | null;
+        homeService?: { address: string; travelMinutes: number; location?: HomeLocation } | null;
     }, client?: import("pg").PoolClient) {
         // Online booking passes its locking transaction, so the new appointment is committed as the lock is released.
         const { rows } = await (client ?? pool).query(
@@ -663,6 +677,17 @@ export const bookingsRepository = {
                 params.homeService?.travelMinutes ?? null,
             ]
         );
-        return rows[0];
+        // A separate write, so only bookings that carry a pin depend on its columns.
+        const pin = params.homeService?.location;
+        if (!pin) return rows[0];
+        const { rows: pinned } = await (client ?? pool).query(
+            `UPDATE appointments
+             SET home_service_latitude = $2, home_service_longitude = $3, home_service_location = $4::jsonb,
+                 home_service_location_confirmed_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [rows[0].id, pin.latitude, pin.longitude, JSON.stringify(pin.details)]
+        );
+        return pinned[0];
     },
 };

@@ -146,6 +146,24 @@ export function applyCurrencyMarker(text: string, currency?: string | null, opts
     return text.split(CURRENCY_MARKER).join(signWithSpacing(sign));
 }
 
+const RUPEE_BEFORE_VARIABLE = /(?:₹|(?<![A-Za-z])Rs\.)\s?(?=\{\{)/g;
+
+/**
+ * A salon's saved template wording keeps the sign it was created with, so a salon that has since moved off rupees
+ * still holds "₹{{amount}}". Swaps a rupee sign written right before a {{variable}} for the salon's own.
+ */
+export function replaceStaleRupeeSign(text: string, currency?: string | null, opts: { sms?: boolean } = {}): string {
+    if (normalizeCurrency(currency) === "INR") return text;
+    const sign = signWithSpacing(opts.sms ? asciiCurrencyLabel(currency) : currencySymbol(currency));
+    return text.replace(RUPEE_BEFORE_VARIABLE, () => sign);
+}
+
+/** replaceStaleRupeeSign for a salon's saved wording; the salon is only looked up when there is a rupee sign to check. */
+export async function withSalonCurrencySign(salonId: string, text: string, opts: { sms?: boolean } = {}): Promise<string> {
+    if (!text || text.search(RUPEE_BEFORE_VARIABLE) < 0) return text;
+    return replaceStaleRupeeSign(text, await getSalonCurrency(salonId), opts);
+}
+
 // ── Per-salon lookups ──────────────────────────────────────────────────────────────────────────────
 const CACHE_TTL_MS = 60_000;
 const salonCache = new Map<string, { currency: string; at: number }>();

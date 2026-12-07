@@ -679,15 +679,22 @@ export const branchOwnerRepository = {
     return rows[0] ?? null;
   },
 
-  async createProductInSalon(salonId: string, template: {
+  async createProductInSalon(salonId: string, sourceProductId: string, template: {
     name: string; barcode: string | null; measure_unit: string; category_id: string | null;
     supplier_id: string | null; supply_price: number; retail_price: number | null; markup_percentage: number | null;
   }): Promise<{ id: string }> {
+    // Category, supplier and brand ids belong to one salon: the destination's record of the same name is linked, or none.
+    const sameName = (table: string, column: string) =>
+      `(SELECT d.id FROM ${table} d JOIN ${table} s ON LOWER(TRIM(d.name)) = LOWER(TRIM(s.name))
+          WHERE s.id = src.${column} AND d.salon_id = $1 LIMIT 1)`;
     const { rows } = await pool.query(
-      `INSERT INTO products (salon_id, name, barcode, measure_unit, category_id, supplier_id, supply_price, retail_price, markup_percentage, amount, is_active, product_type, tax_type, retail_sales_enabled)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, true, 'retail', 'no_tax', true)
+      `INSERT INTO products (salon_id, name, barcode, measure_unit, category_id, supplier_id, brand_id, supply_price, retail_price, markup_percentage,
+                             bottle_size, amount, is_active, product_type, tax_type, retail_sales_enabled)
+       SELECT $1, $2, $3, $4, ${sameName("service_categories", "category_id")}, ${sameName("suppliers", "supplier_id")}, ${sameName("product_brands", "brand_id")},
+              $5, $6, $7, src.bottle_size, 0, true, 'retail', 'no_tax', true
+         FROM products src WHERE src.id = $8
        RETURNING id`,
-      [salonId, template.name, template.barcode, template.measure_unit, template.category_id, template.supplier_id, template.supply_price, template.retail_price, template.markup_percentage]
+      [salonId, template.name, template.barcode, template.measure_unit, template.supply_price, template.retail_price, template.markup_percentage, sourceProductId]
     );
     return rows[0];
   },

@@ -93,13 +93,14 @@ export const receptionistAdmin = {
         if (body.enabled && (await lunoxAccessState(salonId)) !== "ready") {
             throw new AppError(409, "LUNOX must be set up for this salon before the AI receptionist can be turned on.", "LUNOX_NOT_CONFIGURED");
         }
-        // Left out = off: nothing starts booking appointments unless it was asked for.
-        const bookingEnabled = body.booking_enabled === true;
+        // Left out = keep what is saved, so a partial save can't switch booking or follow-up off.
+        const current = await repo.settingsOverview(salonId);
+        const bookingEnabled = body.booking_enabled === undefined ? current.booking_enabled === true : body.booking_enabled === true;
         if (bookingEnabled && !(await repo.bookingDraftsReady())) {
             throw new AppError(409, "Booking in chat isn't set up on this server yet.", "NOT_MIGRATED");
         }
         // A follow-up is about a booking made in chat, so it can't be on without it.
-        const followUpEnabled = bookingEnabled && body.followup_enabled === true;
+        const followUpEnabled = bookingEnabled && (body.followup_enabled === undefined ? current.followup_enabled === true : body.followup_enabled === true);
         const followUpReady = await followUpRepository.ready();
         if (followUpEnabled && !followUpReady) {
             throw new AppError(409, "Follow-up messages aren't set up on this server yet.", "NOT_MIGRATED");

@@ -63,7 +63,12 @@ export const configRepository = {
                                  ELSE EXCLUDED.access_token
                                END,
         webhook_verify_token = EXCLUDED.webhook_verify_token,
-        display_phone        = EXCLUDED.display_phone,
+        -- A save that does not carry the number keeps the saved one, unless the phone number itself changed.
+        display_phone        = CASE
+                                 WHEN EXCLUDED.display_phone IS NOT NULL AND EXCLUDED.display_phone <> '' THEN EXCLUDED.display_phone
+                                 WHEN EXCLUDED.phone_number_id = whatsapp_configs.phone_number_id THEN whatsapp_configs.display_phone
+                                 ELSE NULL
+                               END,
         updated_at           = NOW()
       RETURNING *
     `, [
@@ -77,6 +82,11 @@ export const configRepository = {
       body.display_phone       ?? null,
     ])
     return rows[0]
+  },
+
+  // The connection now points at a different phone number / WABA: the old "verified" tick and limits no longer apply.
+  async markUnverified(salonId: string): Promise<void> {
+    await pool.query(`UPDATE whatsapp_configs SET is_verified = false, display_phone = NULL, updated_at = NOW() WHERE salon_id = $1`, [salonId])
   },
 
   async delete(salonId: string): Promise<void> {

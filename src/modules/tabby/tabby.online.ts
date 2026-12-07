@@ -1,3 +1,4 @@
+import { withoutHiddenStaffChoice } from '../bookings/bookings.staffVisibility';
 import config from '../../config/env';
 import pool from '../../config/database';
 import logger from '../../config/logger';
@@ -66,7 +67,8 @@ async function releaseHold(holdId: string, reason: string) {
  * Holds the slot and opens a Tabby checkout. Returns the Tabby page to send the client to.
  * Nothing is booked yet. A refusal or failure releases the slot straight away.
  */
-export async function startOnlineCheckout(body: PublicBookingRequest, lang: 'en' | 'ar' = 'en') {
+export async function startOnlineCheckout(request: PublicBookingRequest, lang: 'en' | 'ar' = 'en') {
+  const body = await withoutHiddenStaffChoice(request);
   const row = await activeOnlineConfig(body.salon_id);
   if (!row) throw new AppError(400, 'Paying with Tabby is not available for this salon.', 'TABBY_NOT_AVAILABLE');
 

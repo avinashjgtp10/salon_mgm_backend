@@ -10,6 +10,7 @@ import { linkBuilderService } from "../link-builder/link-builder.service";
 import { flowsService } from "../marketing/whatsapp/flows/flows.service";
 import { inboxService } from "../marketing/whatsapp/inbox/inbox.service";
 import { chatPhone } from "../marketing/whatsapp/inbox/inbox.repository";
+import { isModuleLocked } from "../../middleware/moduleLock.middleware";
 import { notificationsService } from "../notifications/notifications.service";
 import { salonsRepository } from "../salons/salons.repository";
 import { arePackageTaxesInclusive } from "../settings/tax.util";
@@ -519,6 +520,8 @@ export const receptionistService = {
     async onInbound(salonId: string, msg: InboundMessage): Promise<void> {
         const timer = stepTimer(msg.receivedAt ?? Date.now());
         try {
+            // A salon whose Marketing module is locked gets no automatic replies.
+            if (await isModuleLocked(salonId, "marketing")) return;
             await handle(salonId, msg, timer);
         } catch (err: any) {
             timer.silent("an error");
@@ -534,5 +537,22 @@ export const receptionistService = {
         } catch (err: any) {
             if (err?.code !== "42P01") logger.warn("[receptionist] could not pause chat", { salonId, message: err?.message });
         }
+    },
+
+    /**
+     * Pauses like pauseForStaff, and returns a function that puts the chat back if it was not paused before. Call it when
+     * the staff send then FAILS: a message that never went out must not silence the assistant. Never throws.
+     */
+    async pauseForStaffUndoable(salonId: string, phone: string): Promise<() => Promise<void>> {
+        const key = chatPhone(phone);
+        let wasPaused = true;
+        try {
+            wasPaused = !!(await repo.getChat(salonId, key)).paused;
+        } catch { /* unknown: leave it paused */ }
+        await this.pauseForStaff(salonId, phone);
+        return async () => {
+            if (wasPaused) return;
+            try { await repo.resumeChat(salonId, key); } catch { /* best effort */ }
+        };
     },
 };

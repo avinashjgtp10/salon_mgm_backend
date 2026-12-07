@@ -435,7 +435,7 @@ export const brandsRepository = {
     },
 
     async update(id: string, patch: UpdateBrandBody, salonId: string): Promise<Brand> {
-        const keys = Object.keys(patch) as (keyof UpdateBrandBody)[];
+        const keys = (Object.keys(patch) as (keyof UpdateBrandBody)[]).filter((k) => k === "name");
         if (keys.length === 0) {
             const { rows } = await pool.query(
                 `SELECT * FROM product_brands WHERE id = $1 AND salon_id = $2`, [id, salonId]

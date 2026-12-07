@@ -9,9 +9,11 @@ import { paymentMethodsService } from '../payment-methods/payment-methods.servic
 import { membershipsRepository } from '../memberships/memberships.repository';
 import { clientMembershipsService } from '../client-memberships/client-memberships.service';
 import { redemptionOtpService } from '../redemption-otp/redemption-otp.service';
+import { spinRedemption } from '../spin-wheel/spin-wheel.redemption';
 import { clientMembershipsRepository } from '../client-memberships/client-memberships.repository';
 import { autoCreatePackagesForBill } from '../transactions/package-autocreate.helper';
 import { rewardPointsRepository } from '../reward-points/reward-points.repository';
+import { reapplyRefundPoints } from '../refunds/refunds.points';
 import { ewalletRepository } from '../ewallet/ewallet.repository';
 import { referralRepository } from '../referral/referral.repository';
 import { CreatePaymentBody, Payment } from './payments.types';
@@ -248,9 +250,12 @@ export const paymentsService = {
         if (already) return already;
       }
       await assertNoBlockingPosPayment(body.appointment_id, body.salon_id, { excludeRequestId: posPaymentRequestId });
+      // Spin the Wheel: marks the reward used on this bill and sets its discount, under the same lock.
+      const undoSpin = await spinRedemption.applyToPayment(body, !!posPaymentRequestId);
       try {
         return await paymentsService.recordPayment(body, requesterUserId, lock.release);
       } catch (err: any) {
+        await undoSpin().catch(() => undefined);
         // Belt-and-braces: the unique index refused a second row for the same
         // machine transaction (e.g. another server process) — return the one that exists.
         if (posPaymentRequestId && err?.code === '23505' && err?.constraint === 'payments_pos_payment_request_id_key') {
@@ -1206,6 +1211,15 @@ export const paymentsService = {
       } catch (err: any) {
         logger.warn('[payments] reward earn ledger write failed:', err?.message ?? err);
       }
+      // The rest of a part-paid bill that already has a refund: take back the
+      // refunded share of what was just earned.
+      if (data.appointment_id) {
+        try {
+          await reapplyRefundPoints(data.appointment_id);
+        } catch (err: any) {
+          logger.warn('[payments] reward take-back for refunded bill failed:', err?.message ?? err);
+        }
+      }
     }
 
     // ── Refer & Earn: credit the referrer's wallet once the referred client's
@@ -1373,12 +1387,13 @@ export const paymentsService = {
           return Math.max(0, unitPrice * q - lineTotal);
         };
 
-        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; co_staff_ids?: string[]; name: string; quantity: number; unit_price: number; discount_amount: number; tax_amount?: number; taxable_amount?: number }> = [
+        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; co_staff_ids?: string[]; staff_shares?: Record<string, number>; name: string; quantity: number; unit_price: number; discount_amount: number; tax_amount?: number; taxable_amount?: number }> = [
           ...(appt.services || []).map((s, i) => ({
             item_type: 'service' as const,
             item_id: s.service_id,
             staff_id: s.staff_id || undefined,
             co_staff_ids: (s as any).co_staff_ids,
+            staff_shares: (s as any).staff_shares,
             name: s.name || 'Service',
             quantity: itemQty(s),
             unit_price: Number(s.price) || 0,
@@ -1435,6 +1450,7 @@ export const paymentsService = {
 
         const { sale, items: saleItemsForEvents, wasIdempotentReuse } = await recordTransaction({
           stock_shortfall: 'clamp', // the payment is already saved
+          created_by: requesterUserId ?? null,
           salon_id: data.salon_id,
           client_id: data.client_id,
           appointment_id: data.appointment_id,
@@ -1600,12 +1616,13 @@ export const paymentsService = {
     // change), just for package sessions instead.
     if (data.appointment_id && data.status === 'completed' && appt && isPackagePayment) {
       try {
-        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; co_staff_ids?: string[]; name: string; quantity: number; unit_price: number; discount_amount: number }> = [
+        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; co_staff_ids?: string[]; staff_shares?: Record<string, number>; name: string; quantity: number; unit_price: number; discount_amount: number }> = [
           ...(appt.services || []).map((s) => ({
             item_type: 'service' as const,
             item_id: s.service_id,
             staff_id: s.staff_id || undefined,
             co_staff_ids: (s as any).co_staff_ids,
+            staff_shares: (s as any).staff_shares,
             name: s.name || 'Service',
             quantity: Number(s.quantity) || Number((s as any).qty) || 1,
             unit_price: Number(s.price) || 0,
@@ -1625,6 +1642,7 @@ export const paymentsService = {
         if (items.length > 0) {
           const { sale } = await recordTransaction({
             stock_shortfall: 'clamp',
+            created_by: requesterUserId ?? null,
             salon_id: data.salon_id,
             client_id: data.client_id,
             appointment_id: data.appointment_id,
@@ -1784,8 +1802,12 @@ export const paymentsService = {
     return Object.keys(extras).length ? { ...payment, ...extras } : payment;
   },
 
-  async getByAppointmentId(appointmentId: string): Promise<Payment | null> {
-    return paymentsRepository.findByAppointmentId(appointmentId);
+  /** Latest payment on this salon's appointment; null if the bill has none yet. */
+  async getByAppointmentId(appointmentId: string, salonId: string): Promise<Payment | null> {
+    // 404 rather than 403, so another salon can't learn that the record exists
+    if (!(await paymentsRepository.isSalonAppointment(appointmentId, salonId)))
+      throw new AppError(404, 'Appointment not found', 'NOT_FOUND');
+    return paymentsRepository.findByAppointmentIdForSalon(appointmentId, salonId);
   },
 
   async listBySalon(salonId: string): Promise<Payment[]> {

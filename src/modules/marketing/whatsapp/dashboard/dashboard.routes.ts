@@ -2,9 +2,11 @@ import { Router } from 'express'
 import { authMiddleware } from '../../../../middleware/auth.middleware'
 import { roleMiddleware } from '../../../../middleware/role.middleware'
 import { requirePermission } from '../../../../middleware/permission.middleware'
+import { requireModule } from '../../../../middleware/moduleLock.middleware'
 import { dashboardController } from './dashboard.controller'
 
 const router = Router()
+router.use(authMiddleware, requireModule('marketing'))
 
 router.get(
   '/stats',

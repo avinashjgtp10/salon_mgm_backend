@@ -14,7 +14,6 @@ const URL_RE  = /^https?:\/\/.+/;
 
 const isNonEmpty      = (v: unknown) => typeof v === "string" && v.trim().length > 0;
 const isOptStr        = (v: unknown) => v === undefined || v === null || typeof v === "string";
-const isOptNum        = (v: unknown) => v === undefined || v === null || (typeof v === "number" && isFinite(v));
 const isValidTime     = (v: unknown) => typeof v === "string" && TIME_RE.test(v);
 
 // ─── Booking page counts ──────────────────────────────────────────────────────
@@ -41,17 +40,11 @@ export const validateUpsertEssentials = (req: Request, _res: Response, next: Nex
     if (!isNonEmpty(b.display_name))
       throw new AppError(400, "display_name is required", "VALIDATION_ERROR");
 
-    if (!isOptStr(b.tagline) || (typeof b.tagline === "string" && b.tagline.length > 80))
-      throw new AppError(400, "tagline must be a string of 80 characters or fewer", "VALIDATION_ERROR");
-
     if (!isOptStr(b.website) || (typeof b.website === "string" && b.website.length > 0 && !URL_RE.test(b.website)))
       throw new AppError(400, "website must be a valid URL", "VALIDATION_ERROR");
 
     if (!isOptStr(b.business_phone))
       throw new AppError(400, "business_phone must be a string", "VALIDATION_ERROR");
-
-    if (!isOptStr(b.business_phone_country_code))
-      throw new AppError(400, "business_phone_country_code must be a string", "VALIDATION_ERROR");
 
     if (b.business_email != null && (typeof b.business_email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.business_email)))
       throw new AppError(400, "business_email must be a valid email", "VALIDATION_ERROR");
@@ -121,6 +114,8 @@ export const validateUpsertBookingPolicy = (req: Request, _res: Response, next: 
       throw new AppError(400, "slot_interval_minutes must be a non-negative integer", "VALIDATION_ERROR");
     if (b.allow_same_day_booking !== undefined && typeof b.allow_same_day_booking !== "boolean")
       throw new AppError(400, "allow_same_day_booking must be a boolean", "VALIDATION_ERROR");
+    if (b.show_staff_on_booking_page !== undefined && typeof b.show_staff_on_booking_page !== "boolean")
+      throw new AppError(400, "show_staff_on_booking_page must be a boolean", "VALIDATION_ERROR");
     if (b.allow_multiple_services !== undefined && typeof b.allow_multiple_services !== "boolean")
       throw new AppError(400, "allow_multiple_services must be a boolean", "VALIDATION_ERROR");
 
@@ -257,36 +252,6 @@ export const validateUpsertGoogleAnalytics = (req: Request, _res: Response, next
   } catch (err) { return next(err); }
 };
 
-// ─── Location ─────────────────────────────────────────────────────────────────
-
-export const validateUpsertLocation = (req: Request, _res: Response, next: NextFunction) => {
-  try {
-    const b = req.body;
-
-    if (!isNonEmpty(b.address_line))
-      throw new AppError(400, "address_line is required", "VALIDATION_ERROR");
-
-    for (const f of ["city","state","country","postal_code"]) {
-      if (!isOptStr(b[f]))
-        throw new AppError(400, `${f} must be a string`, "VALIDATION_ERROR");
-    }
-
-    if (!isOptNum(b.latitude))
-      throw new AppError(400, "latitude must be a number", "VALIDATION_ERROR");
-
-    if (!isOptNum(b.longitude))
-      throw new AppError(400, "longitude must be a number", "VALIDATION_ERROR");
-
-    if (b.latitude != null && (b.latitude < -90 || b.latitude > 90))
-      throw new AppError(400, "latitude must be between -90 and 90", "VALIDATION_ERROR");
-
-    if (b.longitude != null && (b.longitude < -180 || b.longitude > 180))
-      throw new AppError(400, "longitude must be between -180 and 180", "VALIDATION_ERROR");
-
-    return next();
-  } catch (err) { return next(err); }
-};
-
 // ─── Working Hours ────────────────────────────────────────────────────────────
 
 export const validateUpsertWorkingHours = (req: Request, _res: Response, next: NextFunction) => {
@@ -387,23 +352,6 @@ export const validateUpsertFeatures = (req: Request, _res: Response, next: NextF
       b[field] = clean;
     }
 
-    return next();
-  } catch (err) { return next(err); }
-};
-
-// ─── Staff Visibility ─────────────────────────────────────────────────────────
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export const validateSetStaffVisibility = (req: Request, _res: Response, next: NextFunction) => {
-  try {
-    const { staff_id, visible } = req.body ?? {};
-    if (!isNonEmpty(staff_id) || !UUID_RE.test(staff_id.trim())) {
-      throw new AppError(400, "staff_id must be a valid UUID", "VALIDATION_ERROR");
-    }
-    if (typeof visible !== "boolean") {
-      throw new AppError(400, "visible must be a boolean", "VALIDATION_ERROR");
-    }
     return next();
   } catch (err) { return next(err); }
 };

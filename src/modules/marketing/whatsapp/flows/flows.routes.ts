@@ -2,10 +2,11 @@ import { Router } from 'express'
 import { authMiddleware } from '../../../../middleware/auth.middleware'
 import { roleMiddleware } from '../../../../middleware/role.middleware'
 import { requirePermission, requireAnyPermission } from '../../../../middleware/permission.middleware'
+import { requireModule } from '../../../../middleware/moduleLock.middleware'
 import { flowsController } from './flows.controller'
 
 const router = Router()
-const ownerAdminStaff = roleMiddleware('salon_owner', 'admin', 'staff')
+const ownerAdminStaff = [roleMiddleware('salon_owner', 'admin', 'staff'), requireModule('marketing')]
 
 // GET  /api/v1/wa-flows/booking - has this salon published a booking form?
 router.get('/booking',

@@ -3,6 +3,7 @@ import multer from 'multer'
 import { authMiddleware } from '../../../../middleware/auth.middleware'
 import { roleMiddleware } from '../../../../middleware/role.middleware'
 import { requirePermission, requireAnyPermission } from '../../../../middleware/permission.middleware'
+import { requireModule } from '../../../../middleware/moduleLock.middleware'
 import { templatesController } from './templates.controller'
 import { validateCreateTemplate } from './templates.validator'
 
@@ -10,7 +11,7 @@ const router = Router()
 // 16MB — Meta's largest template-header media cap (video); per-type caps
 // (image 5MB, document 10MB) are enforced in validateCreateTemplate.
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } })
-const ownerAdminStaff = roleMiddleware('salon_owner', 'admin', 'staff')
+const ownerAdminStaff = [roleMiddleware('salon_owner', 'admin', 'staff'), requireModule('marketing')]
 const viewTemplates = requirePermission('view_templates')
 const addTemplate = requirePermission('add_template')
 const editTemplate = requirePermission('edit_template')

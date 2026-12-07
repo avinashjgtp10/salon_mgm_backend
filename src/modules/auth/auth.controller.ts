@@ -11,6 +11,7 @@ import {
 } from "../../middleware/rate-limit.middleware";
 import logger from "../../config/logger";
 import { googleStartQuerySchema } from "./auth.validator";
+import { clearBrowserBinding, createLoginCode, isSameBrowser, redeemLoginCode, startBrowserBinding } from "./auth.oauth";
 
 /** The language the caller's screen is showing (optional `language` in the body). Only used to write the e-mail in it; unknown values mean English. */
 const readLanguage = (req: Request): string | undefined =>
@@ -25,20 +26,12 @@ function resolveClientType(req: Request): "mobile" | "web" {
   return /okhttp|cfnetwork|darwin|expo|react-?native/i.test(ua) ? "mobile" : "web";
 }
 
-function redirectToFrontend(
-  res: Response,
-  accessToken: string,
-  refreshToken: string,
-  isOnboardingComplete: boolean,
-  returnTo?: string,
-) {
+// The code goes in the URL fragment, which browsers never send to a server, so it stays out of access logs.
+function redirectToFrontend(res: Response, code: string) {
   const frontendUrl = process.env.APP_BASE_URL || process.env.FRONTEND_URL || "http://localhost:5173";
   const base = new URL(frontendUrl);
   base.pathname = "/oauth/success";
-  base.searchParams.set("token", accessToken);
-  base.searchParams.set("refreshToken", refreshToken);
-  base.searchParams.set("isOnboardingComplete", String(isOnboardingComplete));
-  if (returnTo) base.searchParams.set("returnTo", returnTo);
+  base.hash = new URLSearchParams({ code }).toString();
   res.redirect(base.toString());
 }
 
@@ -56,7 +49,11 @@ export const authController = {
 
       // ✅ Validate required fields (NEW STRUCTURE)
       if (!body?.email || !body?.password || !body?.fullName) {
-        logger.warn("Register validation failed", { body });
+        // Field names only: the body holds the password.
+        logger.warn("Register validation failed", {
+          requestId: (req as any).requestId,
+          missingFields: ["email", "password", "fullName"].filter((field) => !body?.[field]),
+        });
         throw new AppError(400, "Missing required fields", "VALIDATION_ERROR");
       }
 
@@ -325,7 +322,8 @@ export const authController = {
 
       const { codeVerifier, codeChallenge } = authService.googleMakePkce();
 
-      const state = await authService.googleCreateState({ codeVerifier, returnTo });
+      const bindingHash = startBrowserBinding(req, res);
+      const state = await authService.googleCreateState({ codeVerifier, returnTo, bindingHash });
 
       const url = await authService.googleAuthUrl({ state, codeChallenge });
       return res.redirect(url);
@@ -352,13 +350,19 @@ export const authController = {
         return res.status(400).json({ message: "Invalid/expired state. Try logging in again." });
       }
 
+      // The callback must arrive in the browser that started the sign-in.
+      if (!isSameBrowser(req, st.bindingHash)) {
+        logger.warn("Google callback refused: not the browser that started the sign-in");
+        return res.status(400).json({ message: "This sign-in was started elsewhere or has expired. Try logging in again." });
+      }
+
       const tokens = await authService.googleExchangeCode(code, st.codeVerifier);
       const profile = await authService.googleGetProfile(tokens.access_token);
 
       const { accessToken, refreshToken, isOnboardingComplete } = await authService.signInWithGoogle(profile);
 
-      // Redirect to frontend with tokens + onboarding flag in query string
-      return redirectToFrontend(res, accessToken, refreshToken, isOnboardingComplete, st.returnTo);
+      const loginCode = await createLoginCode({ accessToken, refreshToken, isOnboardingComplete, returnTo: st.returnTo }, st.bindingHash!);
+      return redirectToFrontend(res, loginCode);
     } catch (err: any) {
       logger.error("GOOGLE CALLBACK ERROR:", err?.response?.data || err?.message || err);
       // Send JSON so the browser shows exactly what went wrong
@@ -366,6 +370,19 @@ export const authController = {
         message: "Google callback failed",
         detail: err?.response?.data || err?.message || String(err)
       });
+    }
+  },
+
+  // POST /api/v1/auth/google/exchange { code } — swaps the one-time code from the redirect for the session tokens.
+  async googleExchange(req: Request, res: Response, next: NextFunction) {
+    try {
+      const session = await redeemLoginCode(req, String(req.body?.code || ""));
+      if (!session) throw new AppError(400, "This sign-in link is invalid or has expired. Please sign in again.", "OAUTH_CODE_INVALID");
+      clearBrowserBinding(req, res);
+      res.setHeader("Cache-Control", "no-store");
+      return sendSuccess(res, 200, session, "Signed in");
+    } catch (e) {
+      return next(e);
     }
   },
 

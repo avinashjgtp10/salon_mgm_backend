@@ -69,6 +69,8 @@ export type SaleItem = {
     staff_id: string | null;
     // Extra staff sharing a service line (see commission/sharedService.ts).
     co_staff_ids?: string[] | null;
+    // Percentage per staff member on a shared line; empty means an equal split.
+    staff_shares?: Record<string, number> | null;
     name: string;
     quantity: number;
     unit_price: string;
@@ -114,6 +116,7 @@ export type CreateSaleBody = {
         item_id?: string;
         staff_id?: string;
         co_staff_ids?: string[];
+        staff_shares?: Record<string, number> | null;
         name: string;
         quantity: number;
         unit_price: string;

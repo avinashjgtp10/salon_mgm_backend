@@ -4,6 +4,8 @@ import { whatsappMetaApi } from '../shared/whatsapp.api'
 import { configRepository } from '../config/config.repository'
 import { templatesRepository } from '../templates/templates.repository'
 import { buildOfferComponents } from '../shared/offer-components'
+import { templateBodySlots } from '../shared/template-components'
+import { ensureTemplateMediaFresh, MediaRefreshError } from '../shared/template-media-refresh'
 import { getIO } from '../../../../config/socket'
 
 
@@ -70,6 +72,7 @@ export const inboxService = {
 
   async sendReply(salonId: string, phone: string, message: string) {
     const normalizedPhone = normalizePhone(phone)
+    await this.assertWindowOpen(salonId, normalizedPhone)
 
     const config = await configRepository.findBySalonId(salonId)
     if (!config) throw new AppError(400, 'WhatsApp not configured', 'WA_NOT_CONFIGURED')
@@ -116,10 +119,19 @@ export const inboxService = {
     }
 
     const bodyText = template.body_text ?? ''
-    const slots    = bodyText.match(/\{\{(\d+)\}\}/g) ?? []
+    const slotNumbers = templateBodySlots(bodyText)
     const hasMediaHeader = !!template.header_type && template.header_type !== 'none' && template.header_type !== 'text'
     if (hasMediaHeader && !template.header_media_id) {
       throw new AppError(400, 'Template has a media header but no media is stored — re-create it with a file upload', 'MISSING_MEDIA_ID')
+    }
+
+    try {
+      const fresh = await ensureTemplateMediaFresh(template as any, config)
+      template.header_media_id = fresh.header_media_id as any
+      ;(template as any).carousel = fresh.carousel
+    } catch (e: any) {
+      if (e instanceof MediaRefreshError) throw new AppError(400, e.message, 'TEMPLATE_MEDIA_EXPIRED')
+      // The check itself failed (network): try the stored id; Meta reports a genuinely dead one.
     }
 
     const components: any[] = []
@@ -130,15 +142,14 @@ export const inboxService = {
 
     // Body slots are positional; a blank value would be rejected by Meta, so
     // fail early with a clear message instead.
-    const slotNumbers = Array.from(new Set(slots.map(s => parseInt(s.replace(/[{}]/g, ''), 10)))).sort((a, b) => a - b)
     const values: Record<number, string> = {}
     for (const n of slotNumbers) {
       const v = (variables[String(n)] ?? '').trim()
       if (!v) throw new AppError(400, `Please fill in value for {{${n}}}`, 'TEMPLATE_VARIABLE_MISSING')
       values[n] = v
     }
-    if (slots.length > 0) {
-      const params = slots.map(s => ({ type: 'text', text: values[parseInt(s.replace(/[{}]/g, ''), 10)] }))
+    if (slotNumbers.length > 0) {
+      const params = slotNumbers.map(n => ({ type: 'text', text: values[n] }))
       components.push({ type: 'body', parameters: params })
     }
 

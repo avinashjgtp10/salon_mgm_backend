@@ -4,6 +4,7 @@ import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import pool from "../../config/database";
 import { purchasesRepository } from "./purchases.repository";
+import { assertSalonLinks } from "./salon-links";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
 
@@ -42,6 +43,7 @@ export const purchasesController = {
             const salonId = getSalonId(req);
             const userId = req.user?.userId;
             if (!userId) throw new AppError(401, "Authentication required", "NO_USER");
+            await assertSalonLinks(salonId, { suppliers: [req.body.supplier_id], products: (Array.isArray(req.body.items) ? req.body.items : []).map((i: any) => i?.product_id) });
 
             const result = await purchasesRepository.create(
                 {

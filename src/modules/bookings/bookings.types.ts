@@ -1,3 +1,4 @@
+import type { HomeLocation } from "./homeServiceLocation";
 // One selected service plus, optionally, the specific stylist the customer
 // picked for it — absent/undefined means "any available stylist" for that
 // service alone, same meaning as an absent top-level staff_id has always had
@@ -25,4 +26,6 @@ export interface PublicBookingRequest {
     /** Staff visit the client. Every service must offer it. */
     home_service?: boolean;
     home_service_address?: string;
+    /** The confirmed map pin. The public API requires it for a Home Service. */
+    home_location?: HomeLocation;
 }

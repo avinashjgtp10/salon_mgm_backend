@@ -12,6 +12,8 @@ import { clientMembershipsRepository, resolveCategoryRestriction, resolveItemRes
 import { clientsRepository } from '../clients/clients.repository';
 import { paymentsRepository } from '../payments/payments.repository';
 import { couponsService } from '../coupons/coupons.service';
+import { spinRedemption } from '../spin-wheel/spin-wheel.redemption';
+import { toBillLines } from '../spin-wheel/spin-wheel.calc';
 import { AppError } from '../../middleware/error.middleware';
 import { CalculateTotalsBody, CalculateTotalsResponse } from './pricing.types';
 import { getBillRoundingUnit } from "../../config/currency";
@@ -311,6 +313,24 @@ export const pricingService = {
       }
     }
 
+    // Spin the Wheel reward: worked out server-side and added to the coupon channel (pre-tax).
+    const spin = await spinRedemption.preview(salonId, {
+      appointmentId: body.appointment_id,
+      clientId: body.client_id,
+      entryId: body.spinRewardId,
+      bill: {
+        // The catalog id, under whichever name a saved or freshly picked row carries it.
+        services: toBillLines(body.serviceRows, ['service_id', 'serviceId', 'itemId', 'id']),
+        products: toBillLines(body.productRows, ['productId', 'product_id', 'itemId', 'id']),
+        packages: toBillLines(body.packageRows, ['packageId', 'package_id', 'itemId', 'id']),
+        memberships: toBillLines(body.membershipRows, ['membershipId', 'membership_id', 'itemId', 'id']),
+      },
+    });
+    // A reopened bill sends the saved code back as a coupon; it is the same discount.
+    if (spin.locked && body.couponCode === spin.code) { couponDiscount = 0; couponRejectedReason = undefined; }
+    const spinDiscount = Math.min(spin.amount, Math.max(0, rawSubtotal - couponDiscount));
+    couponDiscount += spinDiscount;
+
     // ── Sequential benefit preview ───────────────────────────────────────────
     // Membership wallet / eWallet / reward points / referral credit used to
     // each be previewed independently, capped only against their OWN balance
@@ -601,6 +621,10 @@ export const pricingService = {
       appliedMembershipDiscount,
       referralDiscountPreview,
       couponRejectedReason,
+      spinDiscount,
+      spinRewardCode: spin.code,
+      spinRewardLocked: spin.locked,
+      spinRejectedReason: spin.reason,
       referralCreditRejectedReason,
       alreadyAppliedThisAppointment,
     };
