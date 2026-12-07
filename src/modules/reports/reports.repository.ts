@@ -1,4 +1,4 @@
-import { listTopups } from "../ewallet/ewallet.collections";
+import { listTopups, walletRevenueRows } from "../ewallet/ewallet.collections";
 import { totalSaleSql } from "../ewallet/ewallet.gift";
 import { safeQuery } from "../../config/database";
 // Reports read bill amounts with refunds already taken off — see refunds.netPool.ts.
@@ -2265,10 +2265,11 @@ async getSalesSummaryReportStats(
 
   const { rows } = await safeQuery(() => pool.query(query, [...values, ...unbilled.values]));
   const r = rows[0] ?? {};
+  const wallet = (await this._walletRevenueByDay(salonId, filters)).reduce((sum, d) => sum + d.amount, 0);
   return {
     total_bill: Number(r.total_bill ?? 0),
     total_sale: Number(r.total_sale ?? 0),
-    received_amount: Number(r.received_amount ?? 0),
+    received_amount: Number(r.received_amount ?? 0) + wallet,
     total_tip: Number(r.total_tip ?? 0),
     total_ewallet: Number(r.total_ewallet ?? 0),
     total_membership: Number(r.total_membership ?? 0),
@@ -2334,13 +2335,47 @@ async getSalesSummaryReportChart(
   `;
 
   const { rows } = await safeQuery(() => pool.query(query, values));
-  return rows.map((r: any) => ({
+  const points = new Map(rows.map((r: any) => [String(r.day), {
     date: String(r.day),
     total_bill: Number(r.total_bill ?? 0),
     total_sale: Number(r.total_sale ?? 0),
     received_amount: Number(r.received_amount ?? 0),
     due_amount: Number(r.due_amount ?? 0),
-  }));
+  }]));
+  // E-wallet money by day, in the same buckets. A day with only a top-up has no bill row yet.
+  for (const w of await this._walletRevenueByDay(salonId, filters, granularity)) {
+    const point = points.get(w.date) ?? { date: w.date, total_bill: 0, total_sale: 0, received_amount: 0, due_amount: 0 };
+    point.received_amount += w.amount;
+    points.set(w.date, point);
+  }
+  return [...points.values()].sort((x, y) => x.date.localeCompare(y.date));
+},
+
+// Top-ups in, wallet spend out, per salon-local day/week/month, for the Received Amount figures. Money that is not tied
+// to a bill cannot be narrowed by bill filters (staff, service, method...), so any such filter leaves it out.
+async _walletRevenueByDay(
+  salonId: string,
+  filters: Record<string, any>,
+  granularity: "day" | "week" | "month" = "day"
+): Promise<{ date: string; amount: number }[]> {
+  const billFilters = ["staff_id", "staff_ids", "search", "status", "category_id", "category_ids", "payment_mode", "payment_modes",
+    "item_type", "item_types", "service_id", "service_ids", "home_service"];
+  const narrowed = billFilters.some((k) => { const v = filters[k]; return v !== "all" && (Array.isArray(v) ? v.length > 0 : !!v); });
+  if (narrowed) return [];
+  const tz = `COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata')`;
+  const values: unknown[] = [salonId];
+  const where: string[] = [];
+  if (filters.start_date) { values.push(filters.start_date); where.push(`(wr.event_at AT TIME ZONE ${tz})::date >= $${values.length}::date`); }
+  if (filters.end_date) { values.push(filters.end_date); where.push(`(wr.event_at AT TIME ZONE ${tz})::date <= $${values.length}::date`); }
+  const source = await walletRevenueRows("= $1");
+  const { rows } = await safeQuery(() => pool.query(
+    `SELECT TO_CHAR(date_trunc('${granularity}', wr.event_at AT TIME ZONE ${tz}), 'YYYY-MM-DD') AS day, SUM(wr.amount) AS amount
+       FROM (${source}) wr
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      GROUP BY 1`,
+    values,
+  ));
+  return rows.map((r: any) => ({ date: String(r.day), amount: Number(r.amount) || 0 }));
 },
 
 // Payment-mode split for the Sales Summary graph page's pie chart — same
