@@ -127,12 +127,4 @@ export const stockLedgerController = {
             sendSuccess(res, 200, updated, "Stock ledger entry updated successfully");
         } catch (err) { next(err); }
     },
-
-    async delete(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
-        try {
-            const salonId = getSalonId(req);
-            await stockLedgerService.delete(String(req.params.id), salonId);
-            sendSuccess(res, 200, null, "Stock ledger entry deleted successfully");
-        } catch (err) { next(err); }
-    },
 };

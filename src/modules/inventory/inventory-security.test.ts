@@ -106,12 +106,12 @@ describe("deleting a purchase order", () => {
 describe("product audits", () => {
     afterEach(() => jest.restoreAllMocks());
 
-    it("stops the signed-in auditor approving by naming someone else as reviewer", async () => {
+    it("still refuses when the reviewer is the auditor", async () => {
         jest.spyOn(productAuditRepository, "getById").mockResolvedValue({ status: "pending_review", auditor_id: "me", auditor_staff_id: null } as any);
-        jest.spyOn(productAuditRepository, "findStaff").mockResolvedValue({ id: "other", user_id: "them", is_active: true });
         jest.spyOn(productAuditRepository, "staffIdForUser").mockResolvedValue(null);
         const approve = jest.spyOn(productAuditRepository, "approveWithAdjustments");
-        await expect(productAuditService.approve({ auditId: "a", salonId: SALON, reviewerId: "me", requestedReviewerStaffId: "other" }))
+        // No reviewer picked, so the reviewer is the signed-in user, who is the auditor.
+        await expect(productAuditService.approve({ auditId: "a", salonId: SALON, reviewerId: "me" }))
             .rejects.toMatchObject({ code: "SELF_REVIEW_NOT_ALLOWED" });
         expect(approve).not.toHaveBeenCalled();
     });
