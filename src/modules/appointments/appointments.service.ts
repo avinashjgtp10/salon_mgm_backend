@@ -20,6 +20,7 @@ import { resolveConversionRatio, FAMILY_MESSAGE } from "../inventory/unit-famili
 import type { UnitConversion } from "../inventory/consumable-inventory.types";
 import { commissionCalculationService } from "../commission/commissionCalculation.service";
 import { blockedTimesRepository } from "../blocked_times/blocked_times.repository";
+import { bedsAppointments } from "../beds/beds.service";
 import { recordTransaction } from "../transactions/transaction-recorder.service";
 import { whatsappAutomationService } from "../whatsapp-automation/whatsapp-automation.service";
 import { whatsappAutomationRepository } from "../whatsapp-automation/whatsapp-automation.repository";
@@ -639,7 +640,13 @@ export const appointmentsService = {
         }
         body.services = stripConsumables(body.services) as typeof body.services;
 
+        // Beds: hard-block a double-booked / inactive / under-maintenance bed before writing.
+        await bedsAppointments.validate(body.salon_id, body.services, body.scheduled_at, body.duration_minutes);
         const appointment = await appointmentsRepository.create(body, requesterUserId);
+        if (body.services?.some((s: any) => s.bed_id)) {
+            try { await bedsAppointments.sync(body.salon_id, appointment); }
+            catch (e) { await appointmentsRepository.update(appointment.id, { status: "deleted" } as any).catch(() => {}); throw e; }
+        }
         logger.info("appointmentsService.create success", { appointmentId: appointment.id });
         if (body.is_home_service) await saveHomeServiceAddress(body.client_id, body.home_service_address);
 
@@ -844,6 +851,7 @@ export const appointmentsService = {
         });
 
         await appointmentsRepository.update(appointmentId, { [arrayKey]: items } as UpdateAppointmentBody);
+        if (arrayKey === "services") await bedsAppointments.setProgress(appointmentId, itemId, status).catch((e: any) => logger.error("bed progress sync failed", { appointmentId, itemId, message: e?.message }));
 
         if (status === "completed") {
             notifyNewlyReadyStaff(existing, { ...existing, [arrayKey]: items }, salonId).catch((err: any) => {
@@ -1258,7 +1266,16 @@ export const appointmentsService = {
         // Overlapping appointments for the same staff are allowed (e.g. hair color
         // processing time) — no conflict check on reschedule/staff/duration changes.
 
+        const bedsTouched = "services" in patch || "scheduled_at" in patch || "duration_minutes" in patch;
+        // A move/resize that does not resend the rows (drag and drop) leaves their saved row times stale,
+        // so their beds follow the appointment window instead.
+        const bedRows = (rows: any[] | undefined) => "services" in patch ? rows : (rows ?? []).map((r: any) => ({ ...r, start_time: undefined, end_time: undefined }));
+        if (bedsTouched) {
+            await bedsAppointments.validate(existing.salon_id, bedRows(patch.services ?? existing.services),
+                patch.scheduled_at ?? existing.scheduled_at, patch.duration_minutes ?? existing.duration_minutes, appointmentId);
+        }
         const updated = await appointmentsRepository.update(appointmentId, patch);
+        if (bedsTouched) await bedsAppointments.sync(existing.salon_id, { ...updated, services: bedRows(updated.services ?? patch.services ?? existing.services) });
         if (existing.is_home_service) await saveHomeServiceAddress(patch.client_id ?? existing.client_id, patch.home_service_address);
 
         // Apply the pre-validated consumable deduction/return now that the
