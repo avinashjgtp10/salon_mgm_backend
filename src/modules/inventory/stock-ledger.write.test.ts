@@ -21,7 +21,7 @@ describe("stock ledger entries", () => {
         expect(query.mock.calls[1][1]).toEqual(expect.arrayContaining(["Sale"]));
     });
 
-    it("refuses to delete an entry", async () => {
-        await expect(stockLedgerService.delete("e1", "s")).rejects.toMatchObject({ statusCode: 409, code: "LEDGER_ENTRY_PERMANENT" });
+    it("has no way to delete an entry", () => {
+        expect((stockLedgerService as any).delete).toBeUndefined();
     });
 });

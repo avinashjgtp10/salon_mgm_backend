@@ -81,11 +81,8 @@ export const stockLedgerService = {
         return updated;
     },
 
-    // Ledger entries are never removed: removing one doesn't change stock, so the ledger would stop adding up to it.
-    async delete(id: string, salonId: string): Promise<void> {
-        await getOwned(id, salonId);
-        throw new AppError(409, "Stock Ledger entries can't be deleted. To correct stock, record a Stock Adjustment.", "LEDGER_ENTRY_PERMANENT");
-    },
+    // There is deliberately no delete: removing an entry doesn't change stock, so the ledger would stop adding up to it.
+    // A mistake is corrected with a Stock Adjustment.
 
     // Called fire-and-forget from every checkout path right where
     // commissionCalculationService.calculateForSale already is (see
