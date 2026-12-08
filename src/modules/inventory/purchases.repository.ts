@@ -5,19 +5,16 @@ import { productInventoryRepository, ProductInventoryRow } from "./product-inven
 import { CreatePurchaseDTO, CreateHistoricalPurchaseDTO, AddHistoricalItemsDTO, ListPurchaseFilters, Purchase, PurchaseItem, PurchaseChartFilters } from "./purchases.types";
 import { inventoryAlertsService } from "./inventory-alerts.service";
 import { AppError } from "../../middleware/error.middleware";
+import { allocatePayments, loadAllocations } from "./payment-allocation";
 
 // Schema (purchases, purchase_items, salons.next_purchase_seq) is NOT
 // self-migrated from here — per project policy, schema changes are never
 // auto-run. See Migration/create_purchases_tables.sql; run it by hand
 // against each environment before using this module.
 
-// Payouts are always general balance payments against a supplier (see
-// supplier_payments — no per-order linkage), but the Orders tab still wants
-// to show each order as paid/due/overdue. Allocate the supplier's total
-// payments across their orders oldest-first (FIFO) purely for that display —
-// this is a read-time projection, not a stored allocation, so it always
-// reflects the current total regardless of which orders happen to be on the
-// current page.
+// The Orders tab shows each bill as paid / due / overdue. Payments are split over the supplier's bills by allocatePayments
+// (payment-allocation.ts): money paid FOR particular bills goes to those bills, the rest clears the oldest bills first. Worked out at
+// read time from the whole supplier, so it is right regardless of which bills happen to be on the current page.
 async function withPaymentStatus(rows: any[], supplierId: string, salonId: string): Promise<any[]> {
     const { rows: paidRows } = await pool.query(
         `SELECT COALESCE(SUM(amount), 0)::float8 AS total_paid
@@ -25,7 +22,7 @@ async function withPaymentStatus(rows: any[], supplierId: string, salonId: strin
           WHERE supplier_id = $1 AND salon_id = $2`,
         [supplierId, salonId],
     );
-    let remainingCredit = Number(paidRows[0].total_paid) || 0;
+    const totalPaid = Number(paidRows[0].total_paid) || 0;
 
     const { rows: allOrders } = await pool.query(
         `SELECT p.id, p.total_amount, p.purchase_date,
@@ -39,12 +36,15 @@ async function withPaymentStatus(rows: any[], supplierId: string, salonId: strin
     );
     const dueDateById = new Map<string, string>(allOrders.map((o: any) => [o.id, o.due_date]));
 
+    const paidById = allocatePayments(
+        allOrders.map((o: any) => ({ id: o.id, total: Number(o.total_amount) || 0 })),
+        totalPaid,
+        await loadAllocations(pool, salonId, [supplierId]),
+    );
     const amountDueById = new Map<string, number>();
     for (const order of allOrders) {
         const total = Number(order.total_amount) || 0;
-        const applied = Math.min(remainingCredit, total);
-        remainingCredit -= applied;
-        amountDueById.set(order.id, Math.max(0, total - applied));
+        amountDueById.set(order.id, Math.max(0, total - (paidById.get(order.id) ?? 0)));
     }
 
     const today = new Date().toISOString().slice(0, 10);
@@ -863,8 +863,6 @@ export const purchasesRepository = {
               WHERE supplier_id = $1 AND salon_id = $2`,
             [supplierId, salonId],
         );
-        let remainingCredit = Number(paidRows[0].total_paid) || 0;
-
         const { rows: allPurchases } = await pool.query(
             `SELECT id, total_amount FROM purchases
               WHERE supplier_id = $1 AND salon_id = $2
@@ -872,13 +870,15 @@ export const purchasesRepository = {
             [supplierId, salonId],
         );
 
+        const paidById = allocatePayments(
+            allPurchases.map((p) => ({ id: p.id, total: Number(p.total_amount) || 0 })),
+            Number(paidRows[0].total_paid) || 0,
+            await loadAllocations(pool, salonId, [supplierId]),
+        );
         let amountPaid = 0;
         let billedTotal = 0;
         for (const p of allPurchases) {
-            const total = Number(p.total_amount) || 0;
-            const applied = Math.min(remainingCredit, total);
-            remainingCredit -= applied;
-            if (linkedIds.has(p.id)) { amountPaid += applied; billedTotal += total; }
+            if (linkedIds.has(p.id)) { amountPaid += paidById.get(p.id) ?? 0; billedTotal += Number(p.total_amount) || 0; }
         }
         return { amount_paid: amountPaid, billed_total: Math.round(billedTotal * 100) / 100 };
     },

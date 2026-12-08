@@ -7,9 +7,11 @@ import { upload } from "./sales.upload";
 import {
     validateCreateSale, validateUpdateSale, validateCheckoutSale,
 } from "./sales.validator";
+import { requireOwnRecord } from "../../middleware/salon-record";
 
 const router = Router();
 const ownerAdminStaff = roleMiddleware("salon_owner", "admin", "staff");
+const ownSale = requireOwnRecord("sales");
 
 router.post("/", authMiddleware, ownerAdminStaff, requirePermission("create_sales"), validateCreateSale, salesController.create);
 router.get("/", authMiddleware, ownerAdminStaff, requirePermission("view_sales"), salesController.list);
@@ -30,9 +32,9 @@ router.post("/import", authMiddleware, ownerAdminStaff,
     upload.single("file"), salesController.import);
 router.get("/init", authMiddleware, ownerAdminStaff, requirePermission("create_sales"), salesController.getInit);
 router.get("/staff/:staffId/items", authMiddleware, ownerAdminStaff, requirePermission("view_sales"), salesController.listItemsByStaff);
-router.get("/:id", authMiddleware, roleMiddleware("salon_owner", "admin", "staff", "client"), requirePermission("view_sales"), salesController.getById);
-router.patch("/:id", authMiddleware, ownerAdminStaff, requirePermission("create_sales"), validateUpdateSale, salesController.update);
-router.post("/:id/checkout", authMiddleware, ownerAdminStaff, requirePermission("create_sales"), validateCheckoutSale, salesController.checkout);
-router.delete("/:id", authMiddleware, ownerAdminStaff, requirePermission("create_sales"), salesController.delete);
+router.get("/:id", authMiddleware, ownSale, roleMiddleware("salon_owner", "admin", "staff", "client"), requirePermission("view_sales"), salesController.getById);
+router.patch("/:id", authMiddleware, ownSale, ownerAdminStaff, requirePermission("create_sales"), validateUpdateSale, salesController.update);
+router.post("/:id/checkout", authMiddleware, ownSale, ownerAdminStaff, requirePermission("create_sales"), validateCheckoutSale, salesController.checkout);
+router.delete("/:id", authMiddleware, ownSale, ownerAdminStaff, requirePermission("create_sales"), salesController.delete);
 
 export default router;

@@ -26,11 +26,12 @@ import subscriptionInvoiceRoutes from "../subscription-invoices/subscription-inv
 import clientAnnouncementsRoutes from "../client-announcements/client-announcements.routes";
 import marketingLogsRoutes from "../marketing-logs/marketing-logs.routes";
 import platformScheduledMessagesRoutes from "../platform-scheduled-messages/platform-scheduled-messages.routes";
+import { loginRateLimitCheck, countLoginOutcome } from "../../middleware/rate-limit.middleware";
 
 const router = Router();
 
 // ── Public: dedicated super-admin login (no JWT required) ────────────────────
-router.post("/login", superAdminController.login);
+router.post("/login", loginRateLimitCheck, countLoginOutcome, superAdminController.login);
 
 // ── All routes below require valid JWT + super_admin role ─────────────────────
 router.use(authMiddleware, superAdminMiddleware);
