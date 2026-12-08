@@ -1310,6 +1310,7 @@ export const paymentsService = {
                 await appointmentConsumablesService.completeAppointment({
                   rows: pendingConsumableRows, salonId: data.salon_id, branchId,
                   bookingId: data.appointment_id, userId: requesterUserId,
+                  scheduledAt: appt?.scheduled_at,
                 }, txClient);
                 await txClient.query('COMMIT');
                 // The stock change is only visible to the alert check now that it has

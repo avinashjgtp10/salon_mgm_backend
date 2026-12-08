@@ -248,6 +248,13 @@ export const consumableUsageService = {
 // inventoryTransactionsRepository above. This layer just knows how to turn
 // appointment_service_consumables rows into inventory-engine calls.
 
+/** The sale's date when it is in the past, so usage is recorded on that day; nothing for today or a future booking (those are "now"). */
+export function pastDateOrUndefined(scheduledAt?: Date | string | null): Date | undefined {
+    if (!scheduledAt) return undefined;
+    const when = new Date(scheduledAt);
+    return Number.isNaN(when.getTime()) || when.getTime() >= Date.now() ? undefined : when;
+}
+
 export const appointmentConsumablesService = {
     // Resolves which branch to attribute a stock movement to when the caller
     // doesn't already have one on hand — mirrors the "main branch, else
@@ -289,7 +296,7 @@ export const appointmentConsumablesService = {
     // own first-time-paid edge case has no shared transaction to join; see
     // its call site for why that's an accepted, logged-not-silent tradeoff).
     async completeAppointment(
-        params: { rows: AppointmentServiceConsumableRow[]; salonId: string; branchId: string; bookingId: string; userId: string },
+        params: { rows: AppointmentServiceConsumableRow[]; salonId: string; branchId: string; bookingId: string; userId: string; scheduledAt?: Date | string | null },
         txClient?: PoolClient
     ): Promise<void> {
         const items = appointmentConsumablesService.collectServiceRowItems(params.rows);
@@ -297,6 +304,8 @@ export const appointmentConsumablesService = {
         await inventoryTransactionsRepository.deduct(
             {
                 reason: "consumable_usage",
+                // A sale dated in the past (Quick Sale on an earlier date) uses stock on THAT date, not today.
+                occurredAt: pastDateOrUndefined(params.scheduledAt),
                 items,
                 salonId: params.salonId,
                 branchId: params.branchId,
