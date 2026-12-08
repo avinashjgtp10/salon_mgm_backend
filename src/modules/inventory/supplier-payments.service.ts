@@ -6,9 +6,11 @@ import { supplierPaymentsRepository } from "./supplier-payments.repository";
 import {
     CreateSupplierPaymentBody,
     ListSupplierPaymentsFilters,
+    PaymentAllocation,
     PayoutMethod,
     SupplierPayment,
 } from "./inventory.types";
+import { allocatePayments, hasAllocationTable, loadAllocations, splitOverBills } from "./payment-allocation";
 
 const PAYOUT_METHODS: PayoutMethod[] = ["cash", "upi", "bank_transfer", "cheque", "card", "other"];
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -65,16 +67,54 @@ export const supplierPaymentsService = {
             throw new AppError(400, `payment_method must be one of: ${PAYOUT_METHODS.join(", ")}`, "VALIDATION_ERROR");
         }
 
-        logger.info("supplierPaymentsService.create called", { supplierId, requesterUserId, amount });
+        // Paying particular bills: the money goes to those bills only, so it can't be more than they still owe.
+        const allocations = await supplierPaymentsService.allocationsFor(body.purchase_ids, amount, supplierId, salonId);
+
+        logger.info("supplierPaymentsService.create called", { supplierId, requesterUserId, amount, bills: allocations.length });
         const created = await supplierPaymentsRepository.create(
             supplierId,
             { ...body, amount, note: body.note?.trim() || undefined },
             salonId,
             requesterUserId,
             Math.round((supplier.due_amount - amount) * 100) / 100,
+            allocations,
         );
         logger.info("supplierPaymentsService.create success", { paymentId: created.id, supplierId });
         return created;
+    },
+
+    /** What each chosen bill takes of this payment. No bills chosen = no allocations (the payment clears the oldest bills first). */
+    async allocationsFor(purchaseIds: string[] | undefined, amount: number, supplierId: string, salonId: string): Promise<PaymentAllocation[]> {
+        const chosen = [...new Set(purchaseIds ?? [])];
+        if (!chosen.length) return [];
+        if (!(await hasAllocationTable(pool))) {
+            throw new AppError(409, "Paying chosen purchase orders needs a database update first (Migration/add_supplier_payment_allocations.sql).", "PAYMENT_MIGRATION_NEEDED");
+        }
+
+        // Every bill of the supplier, oldest first, so what each chosen bill still owes is worked out the same way every screen does it.
+        const { rows: bills } = await pool.query(
+            `SELECT id, total_amount::float8 AS total FROM purchases WHERE supplier_id = $1 AND salon_id = $2 ORDER BY purchase_date ASC, created_at ASC`,
+            [supplierId, salonId],
+        );
+        const known = new Set(bills.map((b) => b.id));
+        if (chosen.some((id) => !known.has(id))) {
+            throw new AppError(400, "One of the chosen purchase orders does not belong to this supplier", "VALIDATION_ERROR");
+        }
+        const { rows: paidRows } = await pool.query(
+            `SELECT COALESCE(SUM(amount), 0)::float8 AS total_paid FROM supplier_payments WHERE supplier_id = $1 AND salon_id = $2`,
+            [supplierId, salonId],
+        );
+        const paid = allocatePayments(bills, Number(paidRows[0].total_paid) || 0, await loadAllocations(pool, salonId, [supplierId]));
+        const owing = bills
+            .filter((b) => chosen.includes(b.id))
+            .map((b) => ({ id: b.id as string, due: Math.max(0, b.total - (paid.get(b.id) ?? 0)) }));
+
+        const { allocations, left } = splitOverBills(amount, owing);
+        if (left > 0.005) {
+            const owed = owing.reduce((sum, b) => sum + b.due, 0);
+            throw new AppError(400, `Amount cannot be greater than the balance of the chosen purchase orders (${owed.toFixed(2)})`, "VALIDATION_ERROR");
+        }
+        return allocations;
     },
 
     /** `body` = the new details, or null to delete. */
