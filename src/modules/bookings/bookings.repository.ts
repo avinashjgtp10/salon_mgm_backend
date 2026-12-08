@@ -315,6 +315,26 @@ export const bookingsRepository = {
         }
     },
 
+    // The salon's Google Ads booking conversion for its public booking page; null when off, incomplete,
+    // or not migrated (Migration/add_google_ads.sql).
+    async findGoogleAds(salonId: string): Promise<{ tag_id: string; label: string } | null> {
+        try {
+            const { rows } = await pool.query(
+                `SELECT google_ads_tag_id, google_ads_conversion_label, google_ads_enabled
+                 FROM marketplace_profiles WHERE salon_id = $1`,
+                [salonId]
+            );
+            const row = rows[0];
+            const tagId = String(row?.google_ads_tag_id ?? "");
+            const label = String(row?.google_ads_conversion_label ?? "");
+            if (!row?.google_ads_enabled || !/^AW-\d{6,15}$/.test(tagId) || !/^[A-Za-z0-9_-]{4,64}$/.test(label)) return null;
+            return { tag_id: tagId, label };
+        } catch (err: any) {
+            if (err?.code === UNDEFINED_TABLE || err?.code === UNDEFINED_COLUMN) return null;
+            throw err;
+        }
+    },
+
     // Custom title/subtitle for the public booking page's first step (Online
     // Booking > Page Heading); nulls mean "use the built-in wording". Tolerates
     // the columns not existing yet (Migration/add_marketplace_booking_headline.sql).

@@ -36,7 +36,7 @@ import { loadPublicProfile } from "./publicSalonProfile";
 // (publicSalonProfile.ts).
 async function attachPublicExtras(salon: any) {
     const aboutEnabled = salon?.about_enabled !== false;
-    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics] = await Promise.all([
+    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics, googleAds] = await Promise.all([
         bookingsRepository.findBookingPolicy(salon.id),
         bookingsRepository.findBrandKit(salon.id),
         bookingsRepository.findThemeColor(salon.id),
@@ -49,6 +49,7 @@ async function attachPublicExtras(salon: any) {
             : Promise.resolve({ amenities: [] as string[], highlights: [] as string[], values: [] as string[] }),
         bookingsRepository.findMetaPixel(salon.id),
         bookingsRepository.findGoogleAnalytics(salon.id),
+        bookingsRepository.findGoogleAds(salon.id),
     ]);
     const homeService = await bookingsRepository.findHomeServiceConfig(salon.id);
     const profile = await loadPublicProfile(salon);
@@ -70,6 +71,7 @@ async function attachPublicExtras(salon: any) {
         // This salon's own Meta Pixel, or null when it has none switched on.
         meta_pixel: metaPixel,
         google_analytics: googleAnalytics,
+        google_ads: googleAds,
         gallery,
         amenities: features.amenities,
         highlights: features.highlights,

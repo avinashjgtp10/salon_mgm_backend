@@ -10,7 +10,7 @@ import {
   validateUpsertWorkingHours,
   validateAddImage, validateReorderImages, validateUpsertFeatures,
   validateUpsertBookingPolicy, validateUpsertTheme, validateUpsertHeadline,
-  validateUpsertBookingUrl, validateUpsertMetaPixel, validateUpsertGoogleAnalytics, validateStatsRange,
+  validateUpsertBookingUrl, validateUpsertMetaPixel, validateUpsertGoogleAnalytics, validateUpsertGoogleAds, validateStatsRange,
 } from "./marketplace.validator";
 
 const router  = Router();
@@ -42,6 +42,7 @@ router.get("/google-analytics/connection", auth, ownerAdminStaff, viewMarketplac
 router.get("/google-analytics/realtime",   auth, ownerAdminStaff, viewMarketplace,   marketplaceController.getGoogleAnalyticsRealtime);
 router.get("/google-analytics/report",     auth, ownerAdminStaff, viewMarketplace,   marketplaceController.getGoogleAnalyticsReport);
 router.put("/google-analytics/property",   auth, ownerAdminStaff, manageMarketplace, marketplaceController.setGoogleAnalyticsProperty);
+router.put("/google-ads",       auth, ownerAdminStaff, manageMarketplace, validateUpsertGoogleAds,       marketplaceController.upsertGoogleAds);
 router.put("/meta-pixel",       auth, ownerAdminStaff, manageMarketplace, validateUpsertMetaPixel,       marketplaceController.upsertMetaPixel);
 router.put("/theme",            auth, ownerAdminStaff, manageMarketplace, validateUpsertTheme,         marketplaceController.upsertTheme);
 router.put("/headline",         auth, ownerAdminStaff, manageMarketplace, validateUpsertHeadline,      marketplaceController.upsertHeadline);

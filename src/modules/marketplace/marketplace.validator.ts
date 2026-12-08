@@ -252,6 +252,30 @@ export const validateUpsertGoogleAnalytics = (req: Request, _res: Response, next
   } catch (err) { return next(err); }
 };
 
+// ─── Google Ads ───────────────────────────────────────────────────────────────
+
+export const validateUpsertGoogleAds = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const b = req.body ?? {};
+    for (const key of ["google_ads_tag_id", "google_ads_conversion_label"]) {
+      if (b[key] !== undefined && b[key] !== null && typeof b[key] !== "string")
+        throw new AppError(400, `${key} must be text`, "VALIDATION_ERROR");
+    }
+    const tagId: string | null = (b.google_ads_tag_id ?? "").trim().toUpperCase() || null;
+    const label: string | null = (b.google_ads_conversion_label ?? "").trim() || null;
+    if (tagId && !/^AW-\d{6,15}$/.test(tagId))
+      throw new AppError(400, "Enter only the tag ID, which looks like AW-123456789", "VALIDATION_ERROR");
+    if (label && !/^[A-Za-z0-9_-]{4,64}$/.test(label))
+      throw new AppError(400, "Enter only the conversion label, which is the part after the slash", "VALIDATION_ERROR");
+    if (typeof b.google_ads_enabled !== "boolean")
+      throw new AppError(400, "google_ads_enabled must be a boolean", "VALIDATION_ERROR");
+    if (b.google_ads_enabled && (!tagId || !label))
+      throw new AppError(400, "Add the tag ID and conversion label before turning tracking on", "VALIDATION_ERROR");
+    req.body = { google_ads_tag_id: tagId, google_ads_conversion_label: label, google_ads_enabled: b.google_ads_enabled };
+    return next();
+  } catch (err) { return next(err); }
+};
+
 // ─── Working Hours ────────────────────────────────────────────────────────────
 
 export const validateUpsertWorkingHours = (req: Request, _res: Response, next: NextFunction) => {

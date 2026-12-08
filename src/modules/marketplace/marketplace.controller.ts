@@ -6,7 +6,7 @@ import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import {
     UpsertEssentialsBody, UpsertAboutBody,     UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
     UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
-    UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
+    UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
@@ -83,6 +83,14 @@ export const marketplaceController = {
         try {
             const data = await marketplaceService.upsertMetaPixel(getSalonId(req), req.body as UpsertMetaPixelBody);
             return sendSuccess(res, 200, data, "Meta Pixel settings saved");
+        } catch (err) { return next(err); }
+    },
+
+    // ── Google Ads ───────────────────────────────────────────────────────────────
+    async upsertGoogleAds(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const data = await marketplaceService.upsertGoogleAds(getSalonId(req), req.body as UpsertGoogleAdsBody);
+            return sendSuccess(res, 200, data, "Google Ads settings saved");
         } catch (err) { return next(err); }
     },
 
