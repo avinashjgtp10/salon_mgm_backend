@@ -30,6 +30,7 @@ export const SALON_TIMEZONE = DEFAULT_SALON_TIMEZONE;
 const DEFAULT_BOOKING_POLICY = {
     max_advance_days: 30,
     min_notice_hours: 0,
+    min_notice_minutes: 0,
     cancellation_notice_hours: 0,
     slot_interval_minutes: 15,
     // Same-day booking is allowed unless a salon turns it off — the permissive
@@ -183,7 +184,7 @@ export const bookingsRepository = {
                  WHERE profile_id = $1
                    AND NULLIF(TRIM(COALESCE(image_url, '')), '') IS NOT NULL
                  ORDER BY is_cover DESC, sort_order ASC NULLS LAST, created_at ASC
-                 LIMIT 12`,
+                 LIMIT 15`, // 10 photos + 5 videos
                 [marketplaceProfileId]
             );
             return rows.map((r) => r.image_url as string);

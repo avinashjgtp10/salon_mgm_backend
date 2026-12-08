@@ -173,6 +173,17 @@ export const marketplaceController = {
         } catch (err) { return next(err); }
     },
 
+    async addVideo(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const file = (req as any).file as Express.Multer.File | undefined;
+            if (!file) throw new AppError(400, "No video provided", "VALIDATION_ERROR");
+            const salonId = await getSalonId(req);
+            const url = await uploadAvatarToS3(file.path, `${salonId}-gallery-${Date.now()}`, file.mimetype, "gallery");
+            const data = await marketplaceService.addImage(salonId, { image_url: url });
+            return sendSuccess(res, 201, data, "Video added");
+        } catch (err) { return next(err); }
+    },
+
     async setCoverImage(req: AuthRequest, res: Response, next: NextFunction) {
         try {
             const data = await marketplaceService.setCoverImage(await getSalonId(req), String(req.params.imageId));

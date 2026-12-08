@@ -3,8 +3,9 @@ import { authMiddleware } from "../../middleware/auth.middleware";
 import { requireModule } from "../../middleware/moduleLock.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
 import { requirePermission } from "../../middleware/permission.middleware";
-import { uploadMiddleware } from "../../middleware/upload.middleware";
+import { uploadMiddleware, videoUploadMiddleware } from "../../middleware/upload.middleware";
 import { marketplaceController } from "./marketplace.controller";
+import { offersController } from "./offers";
 import {
   validateUpsertEssentials, validateUpsertAbout,
   validateUpsertWorkingHours,
@@ -55,9 +56,16 @@ router.put("/working-hours",    auth, ownerAdminStaff, manageMarketplace, valida
 // ── Venue Images ──────────────────────────────────────────────────────────────
 router.get("/images",                  auth, ownerAdminStaff, viewMarketplace, marketplaceController.getImages);
 router.post("/images",                 auth, ownerAdminStaff, manageMarketplace, uploadMiddleware.single("image"), validateAddImage, marketplaceController.addImage);
+router.post("/videos",                 auth, ownerAdminStaff, manageMarketplace, videoUploadMiddleware.single("video"), marketplaceController.addVideo);
 router.patch("/images/reorder",        auth, ownerAdminStaff, manageMarketplace, validateReorderImages,  marketplaceController.reorderImages);
 router.patch("/images/:imageId/cover", auth, ownerAdminStaff, manageMarketplace, marketplaceController.setCoverImage);
 router.delete("/images/:imageId",      auth, ownerAdminStaff, manageMarketplace, marketplaceController.deleteImage);
+
+// ── Offers on the booking page ───────────────────────────────────────────────
+router.get("/offers",             auth, ownerAdminStaff, viewMarketplace, offersController.list);
+router.post("/offers",            auth, ownerAdminStaff, manageMarketplace, uploadMiddleware.single("image"), offersController.create);
+router.put("/offers/:offerId",    auth, ownerAdminStaff, manageMarketplace, uploadMiddleware.single("image"), offersController.update);
+router.delete("/offers/:offerId", auth, ownerAdminStaff, manageMarketplace, offersController.remove);
 
 // ── Logo & Cover ─────────────────────────────────────────────────────────────
 router.post("/logo",  auth, ownerAdminStaff, manageMarketplace, uploadMiddleware.single("image"), marketplaceController.uploadLogo);

@@ -147,6 +147,18 @@ export const marketplaceProfileRepo = {
       data.slot_interval_minutes     ?? null,
     ];
 
+    // Also on its own, for the same reason.
+    if (data.min_notice_minutes !== undefined) {
+      try {
+        await pool.query(
+          `UPDATE marketplace_profiles SET min_notice_minutes = $1, updated_at = NOW() WHERE salon_id = $2`,
+          [data.min_notice_minutes, salonId]
+        );
+      } catch (err: any) {
+        if (err?.code !== UNDEFINED_COLUMN) throw err;
+      }
+    }
+
     // Written on its own, so a database without this column still saves every other setting.
     if (data.show_staff_on_booking_page !== undefined) {
       try {

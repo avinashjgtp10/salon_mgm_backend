@@ -108,6 +108,8 @@ export const validateUpsertBookingPolicy = (req: Request, _res: Response, next: 
       throw new AppError(400, "min_notice_hours must be a non-negative integer", "VALIDATION_ERROR");
     if (b.min_notice_hours !== undefined && b.min_notice_hours > 720)
       throw new AppError(400, "min_notice_hours cannot exceed 720 (30 days)", "VALIDATION_ERROR");
+    if (!isOptPosInt(b.min_notice_minutes) || (b.min_notice_minutes !== undefined && b.min_notice_minutes > 59))
+      throw new AppError(400, "min_notice_minutes must be a whole number from 0 to 59", "VALIDATION_ERROR");
     if (!isOptPosInt(b.cancellation_notice_hours))
       throw new AppError(400, "cancellation_notice_hours must be a non-negative integer", "VALIDATION_ERROR");
     if (!isOptPosInt(b.slot_interval_minutes))
