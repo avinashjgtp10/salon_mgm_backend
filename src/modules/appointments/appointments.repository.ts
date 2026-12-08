@@ -1,4 +1,5 @@
 import pool from "../../config/database";
+import { safeColumns } from "../../config/sql-columns";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { reverseBillLoyalty } from "../payments/bill-loyalty-reversal";
 import { withRefundedAmounts } from "../refunds/refunds.repository";
@@ -426,6 +427,7 @@ export const appointmentsRepository = {
             delete patch.ends_at;
         }
 
+        patch = safeColumns(patch, { block: ["id", "salon_id"] });
         const keys = Object.keys(patch) as (keyof UpdateAppointmentBody)[];
 
         if (keys.length === 0) {

@@ -963,7 +963,14 @@ export const authService = {
       await authRepository.attachGoogleIdentity(user.id, profile);
     }
 
+    // Same deactivation checks as password login.
+    if (user.is_active === false) {
+      throw new AppError(403, "User is inactive", "USER_INACTIVE");
+    }
     const salonId = await authRepository.findSalonIdByUserId(user.id);
+    if (salonId && (await salonsRepository.findById(salonId))?.is_active === false) {
+      throw new AppError(403, "Your account is deactivated. Kindly contact the Salonox team.", "SALON_INACTIVE");
+    }
     const { accessToken, refreshToken } = await issueSessionTokens({
       userId: user.id, role: user.role, salonId, kickOthers: true,
     });

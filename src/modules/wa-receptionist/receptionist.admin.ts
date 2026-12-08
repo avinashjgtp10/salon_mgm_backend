@@ -3,7 +3,6 @@ import { AppError } from "../../middleware/error.middleware";
 import { isModuleLocked } from "../../middleware/moduleLock.middleware";
 import { bookingsRepository } from "../bookings/bookings.repository";
 import { lunoxAccessState } from "../ai-credentials/ai-credentials.service";
-import { flowsService } from "../marketing/whatsapp/flows/flows.service";
 import { chatPhone } from "../marketing/whatsapp/inbox/inbox.repository";
 import { configRepository } from "../marketing/whatsapp/config/config.repository";
 import { receptionistRepository as repo, type ReceptionistSettings } from "./receptionist.repository";
@@ -14,7 +13,6 @@ export type SettingsView = ReceptionistSettings & {
     lunox: "ready" | "not_configured" | "plan_locked";
     // Things that change how it behaves; shown as warnings.
     has_hours: boolean;
-    has_booking_form: boolean;
     has_app_secret: boolean;
     // Booking in chat needs its own migration, and online booking switched on for the salon.
     booking_enabled: boolean;
@@ -48,11 +46,10 @@ async function requireTables(salonId: string): Promise<void> {
 
 export const receptionistAdmin = {
     async getSettings(salonId: string): Promise<SettingsView> {
-        const [overview, lunox, hours, flow, config, bookingReady, published, onlineLocked, followUpReady, faqReady] = await Promise.all([
+        const [overview, lunox, hours, config, bookingReady, published, onlineLocked, followUpReady, faqReady] = await Promise.all([
             repo.settingsOverview(salonId),
             lunoxAccessState(salonId),
             repo.weeklyHours(salonId).catch(() => []),
-            flowsService.getBookingFlow(salonId).catch(() => ({ flow: null })),
             configRepository.findBySalonId(salonId).catch(() => null),
             repo.bookingDraftsReady().catch(() => false),
             bookingsRepository.findSalonById(salonId).catch(() => null),
@@ -71,7 +68,6 @@ export const receptionistAdmin = {
             has_online_booking: !!published && !onlineLocked,
             lunox,
             has_hours: hours.length > 0,
-            has_booking_form: !!flow.flow,
             has_app_secret: !!(config as any)?.app_secret,
         };
     },

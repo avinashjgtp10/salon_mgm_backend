@@ -365,11 +365,9 @@ export const authController = {
       return redirectToFrontend(res, loginCode);
     } catch (err: any) {
       logger.error("GOOGLE CALLBACK ERROR:", err?.response?.data || err?.message || err);
-      // Send JSON so the browser shows exactly what went wrong
-      return res.status(500).json({
-        message: "Google callback failed",
-        detail: err?.response?.data || err?.message || String(err)
-      });
+      // Only our own messages (e.g. "account deactivated") are shown; other details stay in the log.
+      if (err instanceof AppError) return res.status(err.statusCode).json({ message: err.message });
+      return res.status(500).json({ message: "Google callback failed" });
     }
   },
 

@@ -26,7 +26,9 @@ const fileFilter = (
     file: Express.Multer.File,
     cb: multer.FileFilterCallback
 ) => {
-    if (file.mimetype.startsWith("image/")) {
+    // SVG and web pages can carry script, and the saved file keeps the original extension.
+    const unsafe = file.mimetype.includes("svg") || /\.(svgz?|x?html?|xml|js)$/i.test(file.originalname);
+    if (file.mimetype.startsWith("image/") && !unsafe) {
         cb(null, true);
     } else {
         cb(new AppError(400, "Only image files are allowed", "VALIDATION_ERROR"));

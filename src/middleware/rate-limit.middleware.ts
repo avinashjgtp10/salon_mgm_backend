@@ -63,3 +63,15 @@ export async function resetLoginFails(email: string, ip: string) {
   const key = makeLoginLimitKey(email, ip);
   return loginFailLimiter.delete(key);
 }
+
+/** For a login route with no failure counting of its own: counts 401/403 answers, resets on success. */
+export function countLoginOutcome(req: any, res: any, next: any) {
+  const email = String(req.body?.email || "");
+  if (email) {
+    res.on("finish", () => {
+      if (res.statusCode === 401 || res.statusCode === 403) recordLoginFail(email, req.ip).catch(() => {});
+      else if (res.statusCode < 300) resetLoginFails(email, req.ip).catch(() => {});
+    });
+  }
+  next();
+}

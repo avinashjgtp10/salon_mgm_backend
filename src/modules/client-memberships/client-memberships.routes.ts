@@ -24,7 +24,6 @@ router.post('/',             ...auth, clientMembershipsController.purchase);
 // Bulk import of complimentary assignments: same access as the single POST above.
 router.post('/bulk-assign',   ...auth, clientMembershipsController.bulkAssign);
 router.post('/sync',         ...auth, clientMembershipsController.sync);
-router.get('/debug',         ...auth, clientMembershipsController.debug);
 router.get('/:id',           ...auth, readPurchaseHistory, clientMembershipsController.getById);
 router.patch('/:id/consume', ...auth, clientMembershipsController.consume);
 router.patch('/:id/cancel',  ...auth, clientMembershipsController.cancel);

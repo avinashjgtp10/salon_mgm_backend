@@ -110,6 +110,9 @@ router.get(
     clientsController.getHistory
 );
 
+// Coupons of one client (Client History > Coupons)
+router.get("/:clientId/coupons", authMiddleware, ownerAdminStaff, viewClientHistory, clientsController.getCoupons);
+
 // Referral-code lookup (for the "Referred by" field) — must be BEFORE /:clientId
 router.get("/referral/:code", authMiddleware, ownerAdminStaff, requirePermission("view_clients"), clientsController.lookupReferralCode);
 
