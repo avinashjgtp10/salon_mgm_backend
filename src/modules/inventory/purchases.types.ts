@@ -74,7 +74,10 @@ export interface CreatePurchaseDTO {
     branch_id?: string | null;
     // Staff member who received the stock — must belong to this salon.
     received_by_staff_id?: string | null;
-    items: CreatePurchaseItemDTO[];
+    // Delivery charge owed on this bill, on top of the lines.
+    shipping_amount?: number;
+    // line_total (what is owed after discount and tax) is set when receiving an order; left out, it is quantity x price.
+    items: (CreatePurchaseItemDTO & { tax_percent?: number; line_total?: number })[];
 }
 
 // A past supplier bill recorded for the books only: no stock change, no expiry (an old expiry date would trip the

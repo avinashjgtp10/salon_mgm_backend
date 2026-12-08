@@ -28,7 +28,7 @@ const TEST_SAMPLE_VALUES: Record<string, string> = {
     feedback_line: "We'd love your feedback: https://feedback.salonox.com/f/abc123",
     amount_used: "500", points_earned: "50", total_points: "320",
     referred_customer_name: "Rahul Verma", reward: "100", points_used: "50", remaining_points: "270",
-    referral_code: "SAMPLE10", opening_date: "25 Sep 2026", opening_time: "9:00 AM", opening_amount: "500",
+    referral_code: "SAMPLE10", offer: "10% off", coupon_code: "DIWALI7KQ2", opening_date: "25 Sep 2026", opening_time: "9:00 AM", opening_amount: "500",
     closing_date: "25 Sep 2026", closing_time: "9:00 PM",
     collection_breakdown: "Cash: 500.00 | Card: 300.00 | UPI: 200.00",
     total_collection: "1,000", expenses: "100", in_store_cash: "400",
@@ -58,10 +58,17 @@ export const waPurchaseTemplatesService = {
     async list(salonId: string) {
         // SalonOx's own owner-facing messages are listed (and seeded) for the platform salon only.
         const isPlatformSalon = (await getPlatformSalonId().catch(() => null)) === salonId;
-        // Opening Message Settings sends the Spin the Wheel and Gift Card messages for approval if they haven't gone yet.
+        // Opening Message Settings sends the Spin the Wheel, Gift Card and Coupon Code messages for approval if they haven't gone yet.
         // Done before the list is read, so the page shows the new status straight away.
-        await Promise.all((["spin_reward_code", "gift_card_code"] as const).map((event) => this.autoSubmit(salonId, event).catch(() => undefined)));
-        return whatsappAutomationRepository.findAllSalonPurchaseTemplates(salonId, isPlatformSalon);
+        await Promise.all((["spin_reward_code", "gift_card_code", "coupon_code"] as const).map((event) => this.autoSubmit(salonId, event).catch(() => undefined)));
+        const rows = await whatsappAutomationRepository.findAllSalonPurchaseTemplates(salonId, isPlatformSalon);
+        // Meta can re-categorize a template we submitted as UTILITY to MARKETING, which is billed higher and limited per
+        // recipient. The category Meta approved (category) is shown next to the one we asked for (expected_category).
+        return rows.map((row) => {
+            const expected = isPurchaseEventType(row.event_type) ? DEFAULT_PURCHASE_TEMPLATES[row.event_type].category : null;
+            const actual = (row as { category?: string | null }).category ?? null;
+            return { ...row, expected_category: expected, category_changed: row.status === "APPROVED" && !!expected && !!actual && actual !== expected };
+        });
     },
 
     // Called once, fire-and-forget, right after a salon finishes WhatsApp

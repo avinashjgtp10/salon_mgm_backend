@@ -5,7 +5,7 @@ import { getSalonTimezone, salonWallClockNow } from "../../config/salonTimezone"
 import { AppError } from "../../middleware/error.middleware";
 import { waPurchaseTemplatesService } from "../whatsapp-automation/wa-purchase-templates.service";
 import { salonEventMessage } from "../whatsapp-automation/salon-event-message";
-import { MAX_SLICES, MIN_SLICES, REWARD_KINDS, type RewardKind } from "./spin-wheel.calc";
+import { ITEM_TYPES, MAX_SLICES, MIN_SLICES, REWARD_KINDS, type AppliesTo, type RewardKind } from "./spin-wheel.calc";
 import { spinWheelRepository as repo } from "./spin-wheel.repository";
 
 export const salonToday = async (salonId: string): Promise<string> =>
@@ -41,14 +41,19 @@ function parseReward(raw: any, index: number) {
     const stock = raw.stock === null || raw.stock === undefined || raw.stock === "" ? null : Number(raw.stock);
     if (stock !== null && (!Number.isInteger(stock) || stock < 0)) throw bad(`${label}: stock must be a whole number`);
 
-    const valueType = kind === "product_discount" ? (raw.value_type === "flat" ? "flat" : "percent") : null;
-    const needsValue = kind === "percent" || kind === "flat" || kind === "product_discount";
+    const needsValue = kind === "percent" || kind === "flat";
     const value = needsValue ? Number(raw.value) : 0;
     if (needsValue && (!isFinite(value) || value <= 0)) throw bad(`${label}: enter the discount value`);
-    if ((kind === "percent" || valueType === "percent") && value > 100) throw bad(`${label}: a percentage can't be above 100`);
+    if (kind === "percent" && value > 100) throw bad(`${label}: a percentage can't be above 100`);
 
-    const serviceId = kind === "free_service" ? uuid(raw.service_id) : null;
-    if (kind === "free_service" && !serviceId) throw bad(`${label}: choose the free service`);
+    const appliesTo: AppliesTo = kind !== "no_prize" && ITEM_TYPES.includes(raw.applies_to) ? raw.applies_to : "bill";
+    const itemIds: string[] = appliesTo === "bill" || !Array.isArray(raw.item_ids)
+        ? []
+        : [...new Set<string>(raw.item_ids.filter(uuid))].slice(0, 100);
+    if (kind === "free_item") {
+        if (appliesTo === "bill") throw bad(`${label}: choose what is free`);
+        if (itemIds.length !== 1) throw bad(`${label}: choose the free ${appliesTo}`);
+    }
 
     const minBill = Number(raw.min_bill) || 0;
     const maxDiscount = raw.max_discount === null || raw.max_discount === undefined || raw.max_discount === "" ? null : Number(raw.max_discount);
@@ -59,17 +64,14 @@ function parseReward(raw: any, index: number) {
         label,
         kind,
         value,
-        value_type: valueType,
-        service_id: serviceId,
-        product_id: kind === "product_discount" ? uuid(raw.product_id) : null,
-        item_name: kind === "free_service" || kind === "product_discount" ? text(raw.item_name, 200) : null,
+        applies_to: appliesTo,
+        item_ids: itemIds,
+        // The chosen items' names, shown to the winner and in "add this to the bill" messages.
+        item_name: itemIds.length ? text(raw.item_name, 200) : null,
         probability,
         stock,
         min_bill: kind === "no_prize" ? 0 : minBill,
         max_discount: kind === "no_prize" || kind === "flat" ? null : maxDiscount,
-        eligible_service_ids: kind === "percent" || kind === "flat"
-            ? (Array.isArray(raw.eligible_service_ids) ? raw.eligible_service_ids.filter(uuid) : [])
-            : [],
         color: /^#[0-9a-f]{6}$/i.test(raw.color) ? raw.color : "#111827",
         sort_order: index,
         is_active: true,
@@ -241,6 +243,31 @@ export const spinWheelService = {
     async analytics(id: string, salonId: string) {
         if (!(await repo.findById(id, salonId))) throw new AppError(404, "Campaign not found", "NOT_FOUND");
         return repo.analytics(id, salonId, await salonToday(salonId));
+    },
+
+    /** Spin the Wheel report: every spin in a date range, across all campaigns. */
+    async report(salonId: string, query: Record<string, unknown>) {
+        const { startDate, endDate } = query;
+        if (!isDate(startDate) || !isDate(endDate) || endDate < startDate) throw bad("Choose a valid date range");
+        const today = await salonToday(salonId);
+        return (await repo.report(salonId, startDate, endDate, await getSalonTimezone(salonId))).map((e) => ({
+            id: e.id,
+            campaign_name: e.campaign_name,
+            spun_at: e.spun_at,
+            name: e.name,
+            mobile: `${e.phone_country_code ?? ""} ${e.phone_number}`.trim(),
+            is_new_client: e.is_new_client,
+            reward: e.label,
+            applies_to: e.applies_to,
+            item_name: e.item_name,
+            code: e.code,
+            status: e.status === "available" ? (e.expires_at < today ? "expired" : "unused") : e.status,
+            expires_at: e.expires_at,
+            redeemed_on: e.redeemed_on,
+            invoice_number: e.invoice_number,
+            discount: e.redeemed_amount ?? 0,
+            bill_amount: e.bill_amount ?? 0,
+        }));
     },
 
     async entries(id: string, salonId: string, query: Record<string, unknown>) {

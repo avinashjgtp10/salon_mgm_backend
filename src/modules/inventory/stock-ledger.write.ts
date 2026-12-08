@@ -56,7 +56,7 @@ export async function writeStockLedger(db: Db, entry: LedgerWrite): Promise<void
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12${t ? ",$13,$14,$15,clock_timestamp()" : ""})`,
         [
             entry.salonId, branchId, entry.productId, entry.type, entry.reference?.slice(0, 100) ?? null, quantity, entry.unitCost ?? null,
-            stockQty(entry.balanceAfter), entry.reason ?? null, entry.notes ?? null, entry.createdBy ?? null, entry.supplierId ?? null,
+            stockQty(entry.balanceAfter), ledgerReason(entry.type, entry.reason), entry.notes ?? null, entry.createdBy ?? null, entry.supplierId ?? null,
             ...(t ? [t.groupId, t.sourceBranchId, t.destinationBranchId] : []),
         ],
     );

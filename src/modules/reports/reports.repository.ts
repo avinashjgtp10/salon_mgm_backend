@@ -1,4 +1,5 @@
-import { listTopups } from "../ewallet/ewallet.collections";
+import { listTopups, walletRevenueRows } from "../ewallet/ewallet.collections";
+import { totalSaleSql } from "../ewallet/ewallet.gift";
 import { safeQuery } from "../../config/database";
 // Reports read bill amounts with refunds already taken off — see refunds.netPool.ts.
 import pool from "../refunds/refunds.netPool";
@@ -2195,7 +2196,7 @@ async getSalesSummaryReportStats(
 ): Promise<{
   total_bill: number; total_sale: number; received_amount: number; total_tip: number;
   total_ewallet: number; total_membership: number; total_package: number; total_rewards: number; total_referral: number;
-  total_discount: number; total_gst: number;
+  total_discount: number; total_gst: number; total_gift_card: number;
 }> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
   const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex, true);
@@ -2207,10 +2208,13 @@ async getSalesSummaryReportStats(
     : "s.total_amount::numeric";
   const unbilledPriceExpr = filters.include_gst === false ? "(u.price - u.tax_amount)" : "u.price";
 
+  // Gift card money spent on a bill was counted by the card's own bill.
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     WITH sales_side AS (
       SELECT
-        ${priceExpr} AS price,
+        ${total.price} AS price,
         CASE
           WHEN s.appointment_id IS NOT NULL THEN pay.paid_from_payments
           WHEN s.status = 'completed' THEN s.total_amount::numeric
@@ -2220,7 +2224,8 @@ async getSalesSummaryReportStats(
         pay.ewallet_used, pay.membership_wallet_used, pay.package_used,
         pay.reward_points_value, pay.referral_credit_used,
         COALESCE(s.discount_amount, 0)::numeric AS discount_amount,
-        COALESCE(s.tax_amount, 0)::numeric AS tax_amount
+        COALESCE(s.tax_amount, 0)::numeric AS tax_amount,
+        ${total.paid}::numeric AS gift_paid
       FROM sales s
       LEFT JOIN clients c ON s.client_id = c.id
       ${this._PAYMENT_LATERAL}
@@ -2233,7 +2238,8 @@ async getSalesSummaryReportStats(
         u.ewallet_used, u.membership_wallet_used, u.package_used,
         u.reward_points_value, u.referral_credit_used,
         COALESCE(u.discount_amount, 0)::numeric AS discount_amount,
-        COALESCE(u.tax_amount, 0)::numeric AS tax_amount
+        COALESCE(u.tax_amount, 0)::numeric AS tax_amount,
+        0::numeric AS gift_paid
       FROM (${unbilled.sql}) u
     ),
     unified AS (
@@ -2252,16 +2258,18 @@ async getSalesSummaryReportStats(
       COALESCE(SUM(reward_points_value), 0) AS total_rewards,
       COALESCE(SUM(referral_credit_used), 0) AS total_referral,
       COALESCE(SUM(discount_amount), 0) AS total_discount,
-      COALESCE(SUM(tax_amount), 0) AS total_gst
+      COALESCE(SUM(tax_amount), 0) AS total_gst,
+      COALESCE(SUM(gift_paid), 0) AS total_gift_card
     FROM unified
   `;
 
   const { rows } = await safeQuery(() => pool.query(query, [...values, ...unbilled.values]));
   const r = rows[0] ?? {};
+  const wallet = (await this._walletRevenueByDay(salonId, filters)).reduce((sum, d) => sum + d.amount, 0);
   return {
     total_bill: Number(r.total_bill ?? 0),
     total_sale: Number(r.total_sale ?? 0),
-    received_amount: Number(r.received_amount ?? 0),
+    received_amount: Number(r.received_amount ?? 0) + wallet,
     total_tip: Number(r.total_tip ?? 0),
     total_ewallet: Number(r.total_ewallet ?? 0),
     total_membership: Number(r.total_membership ?? 0),
@@ -2270,6 +2278,7 @@ async getSalesSummaryReportStats(
     total_referral: Number(r.total_referral ?? 0),
     total_discount: Number(r.total_discount ?? 0),
     total_gst: Number(r.total_gst ?? 0),
+    total_gift_card: Number(r.total_gift_card ?? 0),
   };
 },
 
@@ -2301,11 +2310,13 @@ async getSalesSummaryReportChart(
     ? `TO_CHAR(date_trunc('week', ${istInstant}), 'YYYY-MM-DD')`
     : `TO_CHAR(${istInstant}, 'YYYY-MM-DD')`;
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       ${dayExpr} AS day,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale,
+      COALESCE(SUM(${total.price}), 0) AS total_sale,
       COALESCE(SUM(
         CASE
           WHEN s.appointment_id IS NOT NULL THEN pay.paid_from_payments
@@ -2324,13 +2335,47 @@ async getSalesSummaryReportChart(
   `;
 
   const { rows } = await safeQuery(() => pool.query(query, values));
-  return rows.map((r: any) => ({
+  const points = new Map(rows.map((r: any) => [String(r.day), {
     date: String(r.day),
     total_bill: Number(r.total_bill ?? 0),
     total_sale: Number(r.total_sale ?? 0),
     received_amount: Number(r.received_amount ?? 0),
     due_amount: Number(r.due_amount ?? 0),
-  }));
+  }]));
+  // E-wallet money by day, in the same buckets. A day with only a top-up has no bill row yet.
+  for (const w of await this._walletRevenueByDay(salonId, filters, granularity)) {
+    const point = points.get(w.date) ?? { date: w.date, total_bill: 0, total_sale: 0, received_amount: 0, due_amount: 0 };
+    point.received_amount += w.amount;
+    points.set(w.date, point);
+  }
+  return [...points.values()].sort((x, y) => x.date.localeCompare(y.date));
+},
+
+// Top-ups in, wallet spend out, per salon-local day/week/month, for the Received Amount figures. Money that is not tied
+// to a bill cannot be narrowed by bill filters (staff, service, method...), so any such filter leaves it out.
+async _walletRevenueByDay(
+  salonId: string,
+  filters: Record<string, any>,
+  granularity: "day" | "week" | "month" = "day"
+): Promise<{ date: string; amount: number }[]> {
+  const billFilters = ["staff_id", "staff_ids", "search", "status", "category_id", "category_ids", "payment_mode", "payment_modes",
+    "item_type", "item_types", "service_id", "service_ids", "home_service"];
+  const narrowed = billFilters.some((k) => { const v = filters[k]; return v !== "all" && (Array.isArray(v) ? v.length > 0 : !!v); });
+  if (narrowed) return [];
+  const tz = `COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata')`;
+  const values: unknown[] = [salonId];
+  const where: string[] = [];
+  if (filters.start_date) { values.push(filters.start_date); where.push(`(wr.event_at AT TIME ZONE ${tz})::date >= $${values.length}::date`); }
+  if (filters.end_date) { values.push(filters.end_date); where.push(`(wr.event_at AT TIME ZONE ${tz})::date <= $${values.length}::date`); }
+  const source = await walletRevenueRows("= $1");
+  const { rows } = await safeQuery(() => pool.query(
+    `SELECT TO_CHAR(date_trunc('${granularity}', wr.event_at AT TIME ZONE ${tz}), 'YYYY-MM-DD') AS day, SUM(wr.amount) AS amount
+       FROM (${source}) wr
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      GROUP BY 1`,
+    values,
+  ));
+  return rows.map((r: any) => ({ date: String(r.day), amount: Number(r.amount) || 0 }));
 },
 
 // Payment-mode split for the Sales Summary graph page's pie chart — same
@@ -2417,6 +2462,8 @@ async getSalesSummaryByPaymentStatus(
     ? "(s.total_amount::numeric - COALESCE(s.tax_amount, 0))"
     : "s.total_amount::numeric";
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       (CASE
@@ -2427,7 +2474,7 @@ async getSalesSummaryByPaymentStatus(
         ELSE 'booked'
       END) AS payment_status,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale
+      COALESCE(SUM(${total.price}), 0) AS total_sale
     FROM sales s
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}
@@ -2565,6 +2612,8 @@ async getSalesSummaryHeatmap(
     : "s.total_amount::numeric";
   const istInstant = `COALESCE(a.scheduled_at, s.created_at) AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata')`;
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       EXTRACT(ISODOW FROM (${istInstant}))::int AS day_of_week,
@@ -2574,7 +2623,7 @@ async getSalesSummaryHeatmap(
         ELSE 'evening'
       END) AS time_bucket,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale
+      COALESCE(SUM(${total.price}), 0) AS total_sale
     FROM sales s
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}

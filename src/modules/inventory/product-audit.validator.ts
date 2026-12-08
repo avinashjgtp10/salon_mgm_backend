@@ -58,6 +58,9 @@ export const validateUpdateAuditItem = (
         if (b.physical_qty !== null && b.physical_qty !== undefined && typeof b.physical_qty !== "number") {
             throw new AppError(400, "physical_qty must be a number or null", "VALIDATION_ERROR");
         }
+        if (typeof b.physical_qty === "number" && !(b.physical_qty >= 0)) {
+            throw new AppError(400, "physical_qty can't be negative", "VALIDATION_ERROR");
+        }
         if (!isOptionalString(b.reason)) {
             throw new AppError(400, "reason must be a string", "VALIDATION_ERROR");
         }
@@ -82,8 +85,14 @@ export const validateSubmitAudit = (
                 if (item.physical_qty !== null && item.physical_qty !== undefined && typeof item.physical_qty !== "number") {
                     throw new AppError(400, `items[${i}].physical_qty must be a number or null`, "VALIDATION_ERROR");
                 }
+                if (typeof item.physical_qty === "number" && !(item.physical_qty >= 0)) {
+                    throw new AppError(400, `items[${i}].physical_qty can't be negative`, "VALIDATION_ERROR");
+                }
                 if (!isOptionalString(item.reason)) {
                     throw new AppError(400, `items[${i}].reason must be a string`, "VALIDATION_ERROR");
+                }
+                if (item.counted_ago_ms !== undefined && !(typeof item.counted_ago_ms === "number" && Number.isFinite(item.counted_ago_ms) && item.counted_ago_ms >= 0)) {
+                    throw new AppError(400, `items[${i}].counted_ago_ms must be zero or more`, "VALIDATION_ERROR");
                 }
             }
         }

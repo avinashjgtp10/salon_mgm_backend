@@ -6,9 +6,9 @@ export type HandoffTopic = "complaint" | "payment" | "human" | "stop";
 
 const TOPICS: Array<[HandoffTopic, RegExp]> = [
     ["stop", /^\s*(stop|unsubscribe)\s*[.!]*\s*$/i],
-    ["complaint", /\b(complain\w*|refund\w*|money back|worst|terrible|horrible|pathetic|rude|unhappy|disappoint\w*|not happy|bad (service|experience|job)|ruined|(you|they|he|she) (have )?(damaged|burn(t|ed))|(got|is|was) (damaged|burn(t|ed)) (after|because|by)|burning (sensation|feeling|skin|scalp)|(skin|scalp|face) (is )?burning|allerg\w*|rash\w*|bleed\w*|injur\w*|infection|swelling|legal|police|consumer court)\b|शिकायत|रिफंड|पैसे वापस|شكوى|استرداد/i],
-    ["human", /\b(talk|speak|chat|connect)\b.{0,30}\b(human|person|someone|somebody|staff|manager|owner|team|agent|reception\w*)\b|\b(real|actual) (person|human)\b|\bcall me\b|\bhuman\b/i],
-    ["payment", /\b(payments?|paid|charged|overcharged|transaction|deducted|invoice|receipt|upi|gpay|phonepe|paytm)\b/i],
+    ["complaint", /\b(complain\w*|refund(?:s|ed|ing)?(?!\w)(?!\s+polic)|money back|worst|terrible|horrible|pathetic|rude|unhappy|disappoint\w*|not happy|bad (service|experience|job)|ruined|(you|they|he|she) (have )?(damaged|burn(t|ed))|(got|is|was) (damaged|burn(t|ed)) (after|because|by)|burning (sensation|feeling|skin|scalp)|(skin|scalp|face) (is )?burning|allerg\w*|rash\w*|bleed\w*|injur\w*|infection|swelling|legal|police|consumer court)\b|शिकायत|रिफंड|पैसे वापस|شكوى|استرداد/i],
+    ["human", /\b(talk|speak|chat|connect)\b.{0,30}\b(human|person|someone|somebody|staff|manager|owner|team|agent|reception\w*)\b|\b(real|actual) (person|human)\b|\bcall me\b|\bhuman\b(?!\s+(?:hair|extensions?|wigs?))/i],
+    ["payment", /\b(paid|charged|overcharged|double charged|transaction|deducted|invoice|receipt|payments? (?:failed|issue|problem|pending|not|done|made|was|got))\b/i],
 ];
 
 export const handoffTopic = (message: string): HandoffTopic | null => TOPICS.find(([, re]) => re.test(message))?.[0] ?? null;
@@ -143,7 +143,7 @@ export function replyProblem(text: string, facts: string, bookingUrl: string | n
     // "We offer an offer" style deals: the article gives it away.
     if (/\boffer\s+(?:a|an)\s+(?:special\s+)?(?:deal|price|rate)\b/i.test(withoutBookingLink)) return "offer";
     if (ADVICE.test(withoutBookingLink) && !ADVICE.test(faq)) return "advice";
-    if (/\b(booked|confirmed|reserved|scheduled)\b/i.test(withoutBookingLink)) return "claims_booking";
+    if (/\b(booked|confirmed|reserved|scheduled)\b/i.test(withoutBookingLink.replace(/\b(?:fully|all|completely)\s+(?:booked|scheduled|reserved)\b|\bbooked\s+(?:out|up)\b/gi, " "))) return "claims_booking";
 
     // Digits in other scripts can't be compared with the facts, so they are not allowed through.
     if (/(?![0-9])\p{Nd}/u.test(withoutBookingLink)) return "unverifiable_number";

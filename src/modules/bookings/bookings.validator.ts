@@ -129,10 +129,12 @@ export const validateCreateBooking = (req: Request, _res: Response, next: NextFu
       fail("client_phone must contain between 7 and 15 digits");
     }
 
-    // Email is still required and must look like an address; it is no longer verified by a one-time code.
-    if (!isNonEmptyString(b.client_email) || !EMAIL_RE.test(String(b.client_email).trim())) {
-      fail("A valid client_email is required");
+    // Email is optional; one that is given must look like an address. Left out, it is stored as "".
+    const email = typeof b.client_email === "string" ? b.client_email.trim() : b.client_email ?? "";
+    if (email !== "" && (typeof email !== "string" || !EMAIL_RE.test(email))) {
+      fail("client_email must be a valid email address");
     }
+    b.client_email = email;
 
     if (b.notes !== undefined && b.notes !== null) {
       if (typeof b.notes !== "string") fail("notes must be a string");

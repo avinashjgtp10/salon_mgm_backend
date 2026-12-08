@@ -2,6 +2,7 @@ import { NextFunction, Request, Response, Router } from "express";
 import { authMiddleware } from "../../middleware/auth.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
 import { requirePermission } from "../../middleware/permission.middleware";
+import { requireModule } from "../../middleware/moduleLock.middleware";
 import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { receptionistAdmin } from "./receptionist.admin";
@@ -21,8 +22,8 @@ const handle = (work: (ctx: { salonId: string; userId: string; req: AuthRequest 
 
 const router = Router();
 // Turning an assistant that talks to clients on or off is for the owner / admin only.
-const ownerOnly = [authMiddleware, roleMiddleware("salon_owner", "admin")];
-const anyone = [authMiddleware, roleMiddleware("salon_owner", "admin", "staff")];
+const ownerOnly = [authMiddleware, roleMiddleware("salon_owner", "admin"), requireModule("marketing")];
+const anyone = [authMiddleware, roleMiddleware("salon_owner", "admin", "staff"), requireModule("marketing")];
 
 router.get("/settings", ownerOnly, handle(({ salonId }) => receptionistAdmin.getSettings(salonId)));
 router.put("/settings", ownerOnly, handle(({ salonId, userId, req }) => receptionistAdmin.saveSettings(salonId, userId, req.body)));

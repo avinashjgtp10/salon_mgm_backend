@@ -58,8 +58,9 @@ export const inboxController = {
       const message = req.body.message as string
       // Paused BEFORE sending, so an assistant reply being prepared right now is dropped. Only staff actions pause it:
       // this is done here, not in inboxService, which the booking form and the assistant also send through.
-      await receptionistService.pauseForStaff(salonId, phone)
-      const data    = await inboxService.sendReply(salonId, phone, message)
+      const undoPause = await receptionistService.pauseForStaffUndoable(salonId, phone)
+      // A reply that never went out must not leave the assistant silenced.
+      const data    = await inboxService.sendReply(salonId, phone, message).catch(async (err) => { await undoPause(); throw err })
       return sendSuccess(res, 201, data, 'Reply sent successfully')
     } catch (e) { return next(e) }
   },
@@ -81,8 +82,8 @@ export const inboxController = {
       const file = (req as any).file as Express.Multer.File | undefined
       if (!file) return res.status(400).json({ error: 'No file uploaded' })
       const phone = decodeURIComponent(req.params.phone as string)
-      await receptionistService.pauseForStaff(salonId, phone)
-      const data  = await inboxService.sendMedia(salonId, phone, file, (req.body?.caption as string | undefined))
+      const undoPause = await receptionistService.pauseForStaffUndoable(salonId, phone)
+      const data  = await inboxService.sendMedia(salonId, phone, file, (req.body?.caption as string | undefined)).catch(async (err) => { await undoPause(); throw err })
       return sendSuccess(res, 201, data, 'File sent successfully')
     } catch (e) { return next(e) }
   },
@@ -143,8 +144,8 @@ export const inboxController = {
       const { templateId, variables, couponCode, expiresAt } = req.body as {
         templateId: string; variables: Record<string, string>; couponCode?: string; expiresAt?: string
       }
-      await receptionistService.pauseForStaff(salonId, phone)
-      const data = await inboxService.sendTemplate(salonId, phone, templateId, variables ?? {}, { couponCode, expiresAt })
+      const undoPause = await receptionistService.pauseForStaffUndoable(salonId, phone)
+      const data = await inboxService.sendTemplate(salonId, phone, templateId, variables ?? {}, { couponCode, expiresAt }).catch(async (err) => { await undoPause(); throw err })
       return sendSuccess(res, 201, data, 'Template sent successfully')
     } catch (e) { return next(e) }
   },

@@ -70,7 +70,7 @@ describe("module lock middleware", () => {
       expect(keys.has(k)).toBe(true);
     }
     expect(keys.has("inventory")).toBe(false);
-    expect([...expandLockedKeys(["catalog"])].sort()).toEqual(["catalog", "memberships", "packages", "products", "services"]);
+    expect([...expandLockedKeys(["catalog"])].sort()).toEqual(["catalog", "memberships", "packages", "products", "services", "tool_tracking"]);
   });
 
   it("caches per salon and re-reads after invalidateModuleLockCache", async () => {

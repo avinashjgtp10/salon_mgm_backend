@@ -9,12 +9,16 @@ import { quoteReward, toBillLines, type Bill, type Quote } from "./spin-wheel.ca
 import { spinWheelRepository as repo } from "./spin-wheel.repository";
 import { salonToday } from "./spin-wheel.service";
 
-// Until the migration is run, billing must keep working as if there were no spin rewards.
+// Until the migrations are run (missing table or column), billing must keep working as if there were no spin rewards.
 const ifTableExists = async <T>(work: () => Promise<T>, fallback: T): Promise<T> => {
     try {
         return await work();
     } catch (err: any) {
         if (err?.code === "42P01") return fallback;
+        if (err?.code === "42703") {
+            logger.warn("[spin-wheel] database is missing a column; run Migration/add_spin_reward_item_targets.sql", { error: err?.message });
+            return fallback;
+        }
         throw err;
     }
 };
@@ -43,7 +47,7 @@ export const spinRedemption = {
                 label: e.label,
                 kind: e.kind,
                 value: e.value,
-                value_type: e.value_type,
+                applies_to: e.applies_to,
                 item_name: e.item_name,
                 min_bill: e.min_bill,
                 max_discount: e.max_discount,
@@ -98,8 +102,8 @@ export const spinRedemption = {
                 const quote = await quoteEntry(body.salon_id, body.client_id, body.spin_reward_id, {
                     services: toBillLines(appt.services, ["service_id"]),
                     products: toBillLines(appt.product_items, ["product_id"]),
-                    packages: toBillLines(appt.package_items, []),
-                    memberships: toBillLines(appt.membership_items, []),
+                    packages: toBillLines(appt.package_items, ["package_id"]),
+                    memberships: toBillLines(appt.membership_items, ["membership_id"]),
                 });
                 if (!quote.ok) return refuse(quote.reason);
                 if (!(await repo.claim(body.spin_reward_id, body.salon_id, appointmentId, quote.amount))) {

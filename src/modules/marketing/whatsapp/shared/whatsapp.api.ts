@@ -316,6 +316,14 @@ async verifyAccessToken(params: {
     return res.data
   },
 
+  // hsm_id limits the delete to this one language of the name.
+  async deleteTemplate(wabaId: string, accessToken: string, name: string, metaTemplateId: string): Promise<void> {
+    await http.delete(
+      `${WA_BASE_URL}/${WA_API_VERSION}/${wabaId}/message_templates`,
+      { headers: { Authorization: `Bearer ${accessToken}` }, params: { name, hsm_id: metaTemplateId } }
+    )
+  },
+
   // Looks a template up by NAME under a WABA (all languages). Used for templates whose Meta id we never stored.
   async findTemplatesByName(wabaId: string, accessToken: string, name: string): Promise<Array<{ id: string; name: string; status: string; language: string; rejected_reason?: string }>> {
     const res = await http.get(
@@ -518,7 +526,7 @@ async verifyAccessToken(params: {
     phoneNumberId: string,
     accessToken:   string,
     wabaId:        string
-  ): Promise<{ quality_rating: string; daily_limit: number; raw: any }> {
+  ): Promise<{ quality_rating: string | null; daily_limit: number; raw: any }> {
 
     try {
       const res = await http.get(
@@ -530,7 +538,7 @@ async verifyAccessToken(params: {
       )
       const data     = res.data
       const rawLimit = data.whatsapp_business_manager_messaging_limit as string | undefined
-      const quality  = (data.quality_rating as string) ?? 'GREEN'
+      const quality  = (data.quality_rating as string | undefined) ?? null
 
       if (rawLimit) {
         const fromMap = TIER_LIMIT_MAP[rawLimit]
@@ -550,7 +558,7 @@ async verifyAccessToken(params: {
       )
       const limit = res.data?.max_daily_conversations_per_business
       if (limit && !isNaN(Number(limit))) {
-        return { quality_rating: 'GREEN', daily_limit: Number(limit), raw: res.data }
+        return { quality_rating: null, daily_limit: Number(limit), raw: res.data }
       }
     } catch (err: any) {}
 
@@ -564,10 +572,10 @@ async verifyAccessToken(params: {
       )
       const tier  = res.data?.messaging_limit_tier as string | undefined
       const daily = tier ? (TIER_LIMIT_MAP[tier] ?? 0) : 0
-      if (daily > 0) return { quality_rating: res.data?.quality_rating ?? 'GREEN', daily_limit: daily, raw: res.data }
+      if (daily > 0) return { quality_rating: res.data?.quality_rating ?? null, daily_limit: daily, raw: res.data }
     } catch (err: any) {}
 
-    return { quality_rating: 'GREEN', daily_limit: 0, raw: {} }
+    return { quality_rating: null, daily_limit: 0, raw: {} }
   },
 
   async registerWebhook(params: {
@@ -590,7 +598,8 @@ async verifyAccessToken(params: {
           // webhook field name and caused the whole subscribe call to be
           // rejected with a permissions error, which in turn skipped the
           // subscribeWaba() call right after it (same try block).
-          fields:       'messages',
+          // The template and number-quality events are handled by the webhook too, so they are subscribed here.
+          fields:       'messages,message_template_status_update,phone_number_quality_update',
           access_token: params.appToken,
         },
       }

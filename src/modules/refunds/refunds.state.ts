@@ -20,7 +20,7 @@ export async function computeState(
     // (1 allows for round-off). Guards against an overpayment typed at checkout.
     const invoiced = Number(sale.total_amount) || 0;
     const received = payments.due <= 0 && invoiced > 0 ? Math.min(payments.received, invoiced + 1) : payments.received;
-    const summary = summarize(received, payments.due, refunded);
+    const summary = summarize(received, payments.due, refunded, payments.giftCardPaid);
 
     const lines = buildRefundLines({
         saleItems: saleItems as any[],

@@ -24,6 +24,8 @@ export type AppointmentServiceItem = {
     service_id: string;
     staff_id?: string | null;
     staff_name?: string | null;
+    // Beds module: bed this row holds for the appointment window (bed_bookings mirrors it).
+    bed_id?: string | null;
     name: string;
     price: number;
     quantity: number;

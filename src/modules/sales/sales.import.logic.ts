@@ -104,3 +104,60 @@ export function matchCatalogItem(
 // commission/history is attributable to "this bill's staff wasn't recorded"
 // rather than disappearing or landing on the wrong person.
 export const MISSING_STAFF_PLACEHOLDER_NAME = "Unknown / Imported Staff";
+
+// ─── Cell parsing ───────────────────────────────────────────────────────────
+export const INVALID_DATE = "__invalid__";
+// Excel-serial-day epoch: day 0 = 1899-12-30 (Excel's own, off-by-two-days
+// "1900 leap year bug" included, matching how Excel/xlsx itself counts).
+const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
+// Workbooks saved with the old Mac "1904 date system" count from 1 Jan 1904.
+const DATE_1904_OFFSET_DAYS = 1462;
+
+// A date that does not exist ("31-02-2025", month 25) is invalid, never rolled over into the next month.
+function calendarDate(y: number, m: number, d: number): string {
+    const t = new Date(Date.UTC(y, m - 1, d));
+    if (t.getUTCFullYear() !== y || t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return INVALID_DATE;
+    return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+// Excel date cells arrive as their serial number and are converted with UTC arithmetic only. (Letting the xlsx library build
+// Date objects put every date one day early on an India-time server.) Text dates are DD-MM-YYYY, DD/MM/YYYY or YYYY-MM-DD.
+export function parseDateCell(value: unknown, date1904 = false): string | undefined {
+    if (value == null || value === "") return undefined;
+    // Sanity-bounded to roughly 1950-2150 so a stray number in the Date column reports as invalid rather than being misread.
+    if (typeof value === "number") {
+        const serial = value + (date1904 ? DATE_1904_OFFSET_DAYS : 0);
+        if (!Number.isFinite(serial) || serial <= 18300 || serial >= 91300) return INVALID_DATE;
+        const d = new Date(EXCEL_EPOCH_MS + Math.floor(serial) * 86400000);
+        return calendarDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+    const str = String(value).trim();
+    if (!str) return undefined;
+    let m = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (m) return calendarDate(Number(m[1]), Number(m[2]), Number(m[3]));
+    m = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (m) return calendarDate(Number(m[3]), Number(m[2]), Number(m[1]));
+    return INVALID_DATE;
+}
+
+// A money cell. Blank (or "-") is undefined; anything that is not clearly a number is NaN so the row fails instead of being
+// imported with a wrong figure ("1,200" used to be read as 1). Thousands separators (1,200 / 1,00,000) and a currency mark
+// are accepted; a decimal comma ("12,50") is not guessed at.
+export function parseAmountCell(raw: unknown): number | undefined {
+    if (raw == null) return undefined;
+    if (typeof raw === "number") return raw;
+    let str = String(raw).trim();
+    if (str === "" || str === "-") return undefined;
+    str = str.replace(/^(₹|rs\.?|inr|aed|dhs\.?|dh|\$)\s*/i, "").replace(/\s*(₹|inr|aed|dhs|dh|\/-)$/i, "");
+    if (/^-?\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?$/.test(str)) str = str.replace(/,/g, "");
+    return /^-?(\d+(\.\d*)?|\.\d+)$/.test(str) ? Number(str) : NaN;
+}
+
+// The database could not be reached: nothing is wrong with the row, so the import stops there and can be continued.
+export function isConnectionError(err: any): boolean {
+    const code = String(err?.code ?? "");
+    if (/^(08\w{3}|57P0[123]|53300)$/.test(code)) return true;
+    if (["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EPIPE"].includes(code)) return true;
+    return /timeout exceeded when trying to connect|connection terminated|connection timeout|encountered a connection error/i
+        .test(String(err?.message ?? ""));
+}

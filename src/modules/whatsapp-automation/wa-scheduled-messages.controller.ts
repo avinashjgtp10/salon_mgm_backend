@@ -38,7 +38,9 @@ export const waScheduledMessagesController = {
       const salonId = await resolveOwnedSalonId(req)
       const dateFrom = isDay(req.query.dateFrom) ? req.query.dateFrom : undefined
       const dateTo   = isDay(req.query.dateTo)   ? req.query.dateTo   : undefined
-      const result = await waScheduledMessagesService.historySummary({ salonId, dateFrom, dateTo })
+      // A range typed the wrong way round still means the days between the two.
+      const [from, to] = dateFrom && dateTo && dateFrom > dateTo ? [dateTo, dateFrom] : [dateFrom, dateTo]
+      const result = await waScheduledMessagesService.historySummary({ salonId, dateFrom: from, dateTo: to })
       sendSuccess(res, 200, result, 'History summary fetched')
     } catch (err) { next(err) }
   },
@@ -54,8 +56,11 @@ export const waScheduledMessagesController = {
       const rawLimit = parseInt(req.query.limit as string)
       const result = await waScheduledMessagesService.historyList({
         salonId,
-        dateFrom:  isDay(req.query.dateFrom) ? req.query.dateFrom : undefined,
-        dateTo:    isDay(req.query.dateTo)   ? req.query.dateTo   : undefined,
+        ...(() => {
+          const f = isDay(req.query.dateFrom) ? req.query.dateFrom : undefined
+          const t = isDay(req.query.dateTo)   ? req.query.dateTo   : undefined
+          return f && t && f > t ? { dateFrom: t, dateTo: f } : { dateFrom: f, dateTo: t }
+        })(),
         eventType: toList(req.query.eventType),
         status,
         search:    typeof req.query.search === 'string' ? req.query.search : undefined,
@@ -106,6 +111,7 @@ export const waScheduledMessagesController = {
         status:    status    as ScheduledMessageStatus[] | undefined,
         eventType: eventType as AutomationEventType[]    | undefined,
         clientId, dateFrom, dateTo, search, page, limit,
+        sort: req.query.sort === 'latest' ? 'latest' : undefined,
       })
       sendSuccess(res, 200, result, 'Scheduled messages fetched')
     } catch (err) { next(err) }

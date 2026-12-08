@@ -38,6 +38,11 @@ export const validateCreateStockLedgerEntry = (req: Request, _res: Response, nex
     } catch (err) { next(err); }
 };
 
+export const validateRequestId = (req: Request, _res: Response, next: NextFunction): void => {
+    const id = req.body?.request_id;
+    next(id === undefined || isUUID(id) ? undefined : new AppError(400, "request_id must be a UUID", "VALIDATION_ERROR"));
+};
+
 export const validateCreateStockTransfer = (req: Request, _res: Response, next: NextFunction): void => {
     try {
         const b = req.body ?? {};

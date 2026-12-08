@@ -140,12 +140,25 @@ export async function runPricingSync(): Promise<SyncResult> {
       const effectiveDate = dates[dates.length - 1] ?? null
       const effectiveText = sheets.find((s) => s.effectiveDate === effectiveDate)?.effectiveText ?? null
 
+      // A card published ahead of its start date must not be used early: keep the current list until the day arrives
+      // (the next scheduled check picks it up). With no list at all, the new one is better than nothing.
+      const todayUtc = new Date().toISOString().slice(0, 10)
+      if (effectiveDate && effectiveDate > todayUtc && (await pricingRepository.listCurrencies()).length > 0) {
+        await pricingRepository.recordAttempt(null).catch(() => undefined)
+        logger.info('[wa-pricing] new price list starts later - keeping the current one for now', { effectiveDate })
+        return { ok: true, skipped: 'not_effective_yet', effectiveDate }
+      }
       await pricingRepository.replaceAll({ rates, effectiveDate, effectiveText, markets: countries, tiers: tierLists.flat() })
       logger.info('[wa-pricing] price list updated', { currencies: currencies.length, countries: countries.length, effectiveDate })
       return { ok: true, currencies: currencies.length, markets: marketSet.size, countries: countries.length, effectiveDate }
     } catch (err: any) {
       const error = String(err?.message ?? err).slice(0, 500)
       logger.warn('[wa-pricing] update failed - keeping the previous price list', { error })
+      // A refresh that keeps failing for days means campaign cost estimates may be out of date: make it loud in the logs.
+      const lastOk = (await pricingRepository.getSyncInfo().catch(() => null))?.lastOkAt
+      if (lastOk && Date.now() - new Date(lastOk).getTime() > 3 * 24 * 3600 * 1000) {
+        logger.error('[wa-pricing] price list has NOT refreshed for more than 3 days', { lastOkAt: lastOk, error })
+      }
       await pricingRepository.recordAttempt(error).catch(() => undefined)
       return { ok: false, error }
     }

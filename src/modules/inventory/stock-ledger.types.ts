@@ -78,6 +78,8 @@ export type StockLedgerEntry = {
 };
 
 export type CreateStockLedgerEntryBody = {
+    /** Made by the screen, one per adjustment: the same one sent again is not applied twice. */
+    request_id?: string;
     branch_id: string;
     product_id: string;
     transaction_type: StockLedgerTransactionType;
@@ -129,6 +131,8 @@ export type StockLedgerSummary = {
     total_stock: number;
     stock_in: number;
     stock_out: number;
+    /** The same totals for each unit: ml, g and pieces are never added together. */
+    by_unit?: { unit: string | null; total: number; in: number; out: number }[];
 };
 
 export type StockLedgerTimelineEntry = StockLedgerEntry;

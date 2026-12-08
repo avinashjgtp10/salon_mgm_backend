@@ -6,11 +6,13 @@
 // and refunding every line returns exactly what the bill charged.
 
 import { RefundLine, RefundSummary } from "./refunds.types";
-import { coStaffOf } from "../commission/sharedService";
+import { coStaffOf, lineStaff, percentsFor } from "../commission/sharedService";
 
 export const REFUNDABLE_TYPES = ["service", "product"];
 
 export const round2 = (v: number): number => Math.round((v + Number.EPSILON) * 100) / 100;
+/** Refunded quantities can be fractions (a typed part of an item's price). */
+const round6 = (v: number): number => Math.round(v * 1_000_000) / 1_000_000;
 
 const num = (v: unknown): number => Number(v) || 0;
 
@@ -19,6 +21,7 @@ export type SaleItemRow = {
     item_id?: string | null;
     staff_id?: string | null;
     co_staff_ids?: string[] | null;
+    staff_shares?: Record<string, number> | null;
     name: string;
     quantity: unknown;
     unit_price: unknown;
@@ -39,6 +42,20 @@ export const lineKey = (i: SaleItemRow): string => {
     const shared = coStaffOf(i);
     return [i.item_type, i.item_id ?? "", i.name, num(i.unit_price).toFixed(2), i.staff_id ?? "", ...(shared.length ? [shared.join(",")] : [])].join("|");
 };
+
+/**
+ * Identical sale rows are refunded as one line even when their staff percentages differ (the key leaves percentages
+ * out, so the SQL in refunds.netPool.ts stays the same). The merged line carries their average, weighted by value.
+ */
+function mergedShares(items: SaleItemRow[]): Record<string, number> | null {
+    const staff = lineStaff(items[0]);
+    const typed = items.map((i) => percentsFor(i.staff_shares, staff));
+    if (!typed.some(Boolean)) return null;
+    const weights = items.map((i) => num(i.total_price));
+    const total = weights.reduce((s, w) => s + w, 0);
+    return Object.fromEntries(staff.map((id, n) => [id, items.reduce(
+        (sum, _, k) => sum + (typed[k]?.[n] ?? 100 / staff.length) * (total > 0 ? weights[k] / total : 1 / items.length), 0)]));
+}
 
 /** Share of the bill's tax that was added on top of prices (the rest was already inside them). */
 export function exclusiveTaxShare(taxBreakdown: unknown): number {
@@ -61,10 +78,11 @@ export function buildRefundLines(params: {
     const hasTaxable = saleItems.some((i) => num(i.taxable_amount) > 0);
     const exclusiveShare = exclusiveTaxShare(taxBreakdown);
 
-    const groups = new Map<string, { first: SaleItemRow; quantity: number; weight: number; tax: number; covered: number }>();
+    const groups = new Map<string, { first: SaleItemRow; items: SaleItemRow[]; quantity: number; weight: number; tax: number; covered: number }>();
     for (const item of saleItems) {
         const key = lineKey(item);
-        const group = groups.get(key) ?? { first: item, quantity: 0, weight: 0, tax: 0, covered: 0 };
+        const group = groups.get(key) ?? { first: item, items: [], quantity: 0, weight: 0, tax: 0, covered: 0 };
+        group.items.push(item);
         group.quantity += num(item.quantity);
         group.tax += num(item.tax_amount);
         group.weight += hasTaxable
@@ -103,7 +121,7 @@ export function buildRefundLines(params: {
         const refundedQty = prior.reduce((s, r) => s + num(r.quantity), 0);
         const refundedAmount = round2(prior.reduce((s, r) => s + num(r.amount), 0));
         const billable = Math.max(0, g.quantity - g.covered);
-        const available = Math.max(0, billable - refundedQty);
+        const available = Math.max(0, round6(billable - refundedQty));
         const remaining = Math.max(0, round2(value - refundedAmount));
 
         return {
@@ -112,6 +130,7 @@ export function buildRefundLines(params: {
             item_id: g.first.item_id ?? null,
             staff_id: g.first.staff_id ?? null,
             co_staff_ids: coStaffOf(g.first),
+            staff_shares: mergedShares(g.items),
             name: g.first.name,
             quantity: g.quantity,
             billable_quantity: billable,
@@ -125,13 +144,15 @@ export function buildRefundLines(params: {
     });
 }
 
-export function summarize(received: number, due: number, refunded: number): RefundSummary {
+export function summarize(received: number, due: number, refunded: number, giftCardPaid = 0): RefundSummary {
+    const gift = Math.min(Math.max(0, giftCardPaid), Math.max(0, received));
     return {
         billed: round2(received + due),
         received: round2(received),
         due: round2(due),
         refunded: round2(refunded),
-        refundable: Math.max(0, round2(received - refunded)),
+        gift_card_paid: round2(gift),
+        refundable: Math.max(0, round2(received - gift - refunded)),
     };
 }
 
@@ -139,6 +160,16 @@ export function summarize(received: number, due: number, refunded: number): Refu
 export function amountForQuantity(line: RefundLine, quantity: number): number {
     if (quantity >= line.available_quantity) return line.remaining_amount;
     return Math.min(line.remaining_amount, round2((line.value * quantity) / line.billable_quantity));
+}
+
+/**
+ * The quantity recorded when only `amount` of the picked units' price is given back: the same share of those units
+ * (200 of a 500 service = 0.4). The rest of the line stays refundable, and reports lower the line by the same share.
+ */
+export function partialQuantity(line: RefundLine, quantity: number, amount: number): number {
+    const worth = amountForQuantity(line, quantity);
+    const share = worth > 0 ? Math.min(1, amount / worth) : 1;
+    return Math.max(0.000001, round6(quantity * share));
 }
 
 export type PricedSelection = { line: RefundLine; quantity: number; amount: number; tax: number };

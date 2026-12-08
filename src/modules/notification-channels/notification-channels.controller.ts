@@ -1,3 +1,4 @@
+import { assertTestSendAllowed } from "./test-send-limit"
 // ============================================================
 // SalonOx — Notification Channel Templates: Controller
 // ============================================================
@@ -69,7 +70,8 @@ export const notificationChannelsController = {
   // configured — see notificationChannelsService.sendTest's doc comment.
   async sendTest(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      await resolveOwnedSalonId(req)
+      const salonId = await resolveOwnedSalonId(req)
+      await assertTestSendAllowed(salonId)
       const channel = String(req.params.channel).toUpperCase()
       if (channel !== "SMS" && channel !== "EMAIL") return next(new AppError(400, `Invalid channel: ${channel}`, "VALIDATION_ERROR"))
       const to = String(req.body?.to || "").trim()

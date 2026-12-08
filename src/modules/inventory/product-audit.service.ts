@@ -64,6 +64,15 @@ async function auditAuditor(audit: { auditor_id: string; auditor_staff_id?: stri
     return { staffId: audit.auditor_staff_id, loginUserId: row?.user_id ?? null };
 }
 
+async function assertNotOwnCount(audit: { auditor_id: string; auditor_staff_id?: string | null }, reviewer: AuditPerson, salonId: string) {
+    const auditor = await auditAuditor(audit, salonId);
+    // Only the person named as reviewer is checked. The signed-in auditor may approve by naming someone else,
+    // who is then recorded as the one who verified the audit.
+    if (isSamePerson(auditor, reviewer)) {
+        throw new AppError(403, "An audit must be reviewed by someone other than the auditor", "SELF_REVIEW_NOT_ALLOWED");
+    }
+}
+
 export const productAuditService = {
     async create(params: { salonId: string; auditorId: string; body: CreateProductAuditBody }): Promise<ProductAuditWithDetail> {
         const { salonId, body } = params;
@@ -124,29 +133,16 @@ export const productAuditService = {
 
     async updateItem(params: {
         auditId: string; itemId: string; salonId: string;
-        physicalQty: number | null; reason: string | null;
+        physicalQty: number | null; reason: string | null; countedAgoMs?: number;
     }): Promise<ProductAuditWithDetail> {
-        const { auditId, itemId, salonId, physicalQty, reason } = params;
+        const { auditId, itemId, salonId, physicalQty, reason, countedAgoMs } = params;
         const audit = await getOwned(auditId, salonId);
         assertEditable(audit.status);
 
-        if (physicalQty != null && !Number.isFinite(physicalQty)) {
-            throw new AppError(400, "physical_qty must be a number", "VALIDATION_ERROR");
+        if (physicalQty != null && !(Number.isFinite(physicalQty) && physicalQty >= 0)) {
+            throw new AppError(400, "physical_qty must be zero or more", "VALIDATION_ERROR");
         }
-
-        const item = audit.items.find((i) => i.id === itemId);
-        if (!item) throw new AppError(404, "Audit item not found", "AUDIT_ITEM_NOT_FOUND");
-
-        // Reason required whenever difference != 0 — enforced server-side too,
-        // not just as a Submit-for-Review gate, so a direct PATCH can't smuggle
-        // in an unexplained difference.
-        const diff = physicalQty == null ? null : physicalQty - item.system_qty;
-        if (diff != null && diff !== 0 && !(reason ?? "").trim()) {
-            throw new AppError(400, "Reason is required when physical quantity differs from system quantity", "REASON_REQUIRED");
-        }
-
-        const updated = await productAuditRepository.updateItem(auditId, itemId, physicalQty, reason?.trim() || null);
-        if (!updated) throw new AppError(404, "Audit item not found", "AUDIT_ITEM_NOT_FOUND");
+        await productAuditRepository.saveCounts(auditId, salonId, [{ itemId, physicalQty, reason: reason?.trim() || null, countedAgoMs }]);
         return getOwned(auditId, salonId);
     },
 
@@ -156,7 +152,7 @@ export const productAuditService = {
         // in local state while the user works and only calls the API here,
         // once, at Submit (see ProductAuditDetailsModal.tsx), instead of a
         // PATCH per field/row.
-        items?: { item_id: string; physical_qty: number | null; reason?: string | null }[];
+        items?: { item_id: string; physical_qty: number | null; reason?: string | null; counted_ago_ms?: number }[];
     }): Promise<ProductAuditWithDetail> {
         const { auditId, salonId, actorId, items } = params;
         const audit = await getOwned(auditId, salonId);
@@ -169,29 +165,21 @@ export const productAuditService = {
         }
 
         if (items && items.length > 0) {
-            const itemsById = new Map(audit.items.map((i) => [i.id, i]));
-            // Validated up front (same REASON_REQUIRED rule updateItem() enforces)
-            // before writing anything, so a bad row in the batch can't leave the
-            // audit with some items saved and others silently skipped.
-            for (const upd of items) {
-                const item = itemsById.get(upd.item_id);
-                if (!item) throw new AppError(404, "Audit item not found", "AUDIT_ITEM_NOT_FOUND");
-                if (upd.physical_qty != null && !Number.isFinite(upd.physical_qty)) {
-                    throw new AppError(400, "physical_qty must be a number", "VALIDATION_ERROR");
-                }
-                const diff = upd.physical_qty == null ? null : upd.physical_qty - item.system_qty;
-                if (diff != null && diff !== 0 && !(upd.reason ?? "").trim()) {
-                    throw new AppError(400, "Reason is required when physical quantity differs from system quantity", "REASON_REQUIRED");
-                }
+            if (items.some((u) => u.physical_qty != null && !(Number.isFinite(u.physical_qty) && u.physical_qty >= 0))) {
+                throw new AppError(400, "physical_qty must be zero or more", "VALIDATION_ERROR");
             }
-            await productAuditRepository.updateItems(
-                auditId,
-                items.map((upd) => ({
-                    itemId: upd.item_id,
-                    physicalQty: upd.physical_qty,
-                    reason: (upd.reason ?? "").trim() || null,
-                })),
-            );
+            // All of the batch or none of it, each count with the stock as it was when counted.
+            await productAuditRepository.saveCounts(auditId, salonId, items.map((u) => ({
+                itemId: u.item_id,
+                physicalQty: u.physical_qty ?? null,
+                reason: (u.reason ?? "").trim() || null,
+                countedAgoMs: u.counted_ago_ms,
+            })));
+        }
+
+        const stale = await productAuditRepository.countedWithoutSnapshot(auditId);
+        if (stale.length) {
+            throw new AppError(409, `Enter the count again for: ${stale.join(", ")}`, "COUNT_SNAPSHOT_MISSING");
         }
 
         const missingReasons = await productAuditRepository.countMissingReasons(auditId);
@@ -199,7 +187,7 @@ export const productAuditService = {
             throw new AppError(400, `${missingReasons} product(s) have a difference but no reason`, "REASON_REQUIRED");
         }
 
-        await productAuditRepository.transitionStatus(auditId, salonId, { status: "pending_review" });
+        await productAuditRepository.transitionStatus(auditId, salonId, audit.status, { status: "pending_review" });
         await productAuditRepository.addHistory(auditId, actorId, "Submitted for review");
         return getOwned(auditId, salonId);
     },
@@ -221,9 +209,7 @@ export const productAuditService = {
             staffId: requestedReviewerStaffId, userId: requestedReviewerId, actingUserId: reviewerId, salonId,
             notFoundMessage: "reviewer is not a staff member of this salon", notFoundCode: "REVIEWER_NOT_FOUND",
         });
-        if (isSamePerson(await auditAuditor(audit, salonId), reviewer)) {
-            throw new AppError(403, "An audit must be reviewed by someone other than the auditor", "SELF_REVIEW_NOT_ALLOWED");
-        }
+        await assertNotOwnCount(audit, reviewer, salonId);
         const finalReviewerId = reviewer.recordUserId;
 
         // Approval is the moment the physical count becomes the official
@@ -249,12 +235,10 @@ export const productAuditService = {
             staffId: requestedReviewerStaffId, userId: requestedReviewerId, actingUserId: reviewerId, salonId,
             notFoundMessage: "reviewer is not a staff member of this salon", notFoundCode: "REVIEWER_NOT_FOUND",
         });
-        if (isSamePerson(await auditAuditor(audit, salonId), reviewer)) {
-            throw new AppError(403, "An audit must be reviewed by someone other than the auditor", "SELF_REVIEW_NOT_ALLOWED");
-        }
+        await assertNotOwnCount(audit, reviewer, salonId);
         const finalReviewerId = reviewer.recordUserId;
 
-        await productAuditRepository.transitionStatus(auditId, salonId, {
+        await productAuditRepository.transitionStatus(auditId, salonId, "pending_review", {
             status: "rejected", reviewer_id: finalReviewerId, reviewer_staff_id: reviewer.staffId, rejection_reason: reason.trim(),
         });
         await productAuditRepository.addHistory(auditId, finalReviewerId, "Rejected", reason.trim());
@@ -269,7 +253,7 @@ export const productAuditService = {
             throw new AppError(409, `Cannot reopen an audit that is ${audit.status}`, "INVALID_TRANSITION");
         }
 
-        await productAuditRepository.transitionStatus(auditId, salonId, {
+        await productAuditRepository.transitionStatus(auditId, salonId, "rejected", {
             status: "in_progress", rejection_reason: null,
         });
         await productAuditRepository.addHistory(auditId, actorId, "Reopened for recount");

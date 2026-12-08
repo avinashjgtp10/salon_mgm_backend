@@ -52,6 +52,7 @@ export const MODULE_KEYS = [
     "packages",
     "memberships",
     "tool_tracking",
+    "beds",
     "inventory",
     "suppliers",
     "orders",
@@ -94,7 +95,7 @@ export type ModuleKey = (typeof MODULE_KEYS)[number];
 export const MODULE_CHILDREN: Partial<Record<ModuleKey, ModuleKey[]>> = {
     marketing: ["spin_wheel"],
     clients: ["clients_list", "referral_rewards", "client_history", "enquiries"],
-    catalog: ["services", "products", "packages", "memberships", "tool_tracking"],
+    catalog: ["services", "products", "packages", "memberships", "tool_tracking", "beds"],
     inventory: ["suppliers", "orders", "product_inventory", "consumable_inventory", "product_audit", "stock_ledger"],
     settings_group: ["coupons", "gift_cards", "referral_earn", "pos_payments", "reward_points", "roles_permissions"],
     reports: [...REPORT_CATEGORY_KEYS],

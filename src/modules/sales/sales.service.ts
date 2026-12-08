@@ -6,6 +6,7 @@ import { commissionCalculationService } from "../commission/commissionCalculatio
 import { tipCalculationService } from "../tips/tipCalculation.service";
 import { salesRepository } from "./sales.repository";
 import { assertBillNotRefunded } from "../refunds/refunds.lock";
+import { assertNotGiftCardBill } from "../gift-cards/gift-cards.bill";
 import { Sale, SaleItem, CreateSaleBody, UpdateSaleBody, CheckoutSaleBody } from "./sales.types";
 import { paymentsRepository } from "../payments/payments.repository";
 import { appointmentsRepository } from "../appointments/appointments.repository";
@@ -90,6 +91,7 @@ export const salesService = {
         const existing = await salesRepository.findById(id);
         if (!existing) throw new AppError(404, "Sale not found", "NOT_FOUND");
         await assertBillNotRefunded(existing.appointment_id, "deleted");
+        await assertNotGiftCardBill(id);
         const deleted = await salesRepository.deleteById(id, requesterUserId);
         if (!deleted) throw new AppError(500, "Failed to delete sale", "INTERNAL_ERROR");
         logger.info("salesService.delete success", { saleId: id });
@@ -101,6 +103,7 @@ export const salesService = {
         const existing = await salesRepository.findById(id);
         if (!existing) throw new AppError(404, "Sale not found", "NOT_FOUND");
         await assertBillNotRefunded(existing.appointment_id, "edited");
+        await assertNotGiftCardBill(id);
         const sale = await salesRepository.update(id, patch, params.requesterUserId);
         const updatedItems = await salesRepository.findItemsBySaleId(id);
 

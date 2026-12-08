@@ -5,6 +5,7 @@
 import logger from "../../config/logger"
 import { getSalonLanguage } from "../../config/language"
 import config from "../../config/env"
+import { phoneRuleForDialCode } from "../../config/phoneRules"
 import { transporter } from "../utils/email.service"
 import { AutomationTriggerPayload } from "../whatsapp-automation/whatsapp-automation.types"
 import { notificationChannelsRepository } from "./notification-channels.repository"
@@ -22,7 +23,8 @@ function formatPhoneForSms(phone: string, countryCode?: string | null): string {
   const digits = phone.replace(/\D/g, "")
   if (countryCode) {
     const cc = countryCode.replace(/\D/g, "")
-    if (digits.startsWith(cc)) return digits
+    // Already prefixed only if it is longer than a national number: an Indian mobile can itself start with 91.
+    if (digits.startsWith(cc) && digits.length > phoneRuleForDialCode(cc).nationalLength) return digits
     return cc + digits
   }
   if (digits.length === 10) return "91" + digits
@@ -229,9 +231,11 @@ export const notificationChannelsService = {
     if (draft) {
       const eventType = requirePurchaseEvent(draft.eventType)
       const namedVars = buildSampleNamedVars(eventType)
-      const subject = renderTemplate(draft.subject ?? "", namedVars, true) || "Test email from SalonOx"
-      const bodyHtml = renderTemplate(draft.body, namedVars, true)
-      const html = renderChannelEmailHtml({ subject, bodyText: bodyHtml, salonName: namedVars.salon_name ?? "" })
+      // The test goes to any address typed in, so the typed wording is shown as text, never run as HTML.
+      const asText = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      const subject = renderTemplate(draft.subject ?? "", namedVars, false).slice(0, 200) || "Test email from SalonOx"
+      const bodyHtml = renderTemplate(asText(draft.body), namedVars, true)
+      const html = renderChannelEmailHtml({ subject: asText(subject), bodyText: bodyHtml, salonName: namedVars.salon_name ?? "" })
       const result = await transporter.sendMail({ from: config.smtp.from, to, subject, html })
       return { providerId: result.messageId ?? null }
     }

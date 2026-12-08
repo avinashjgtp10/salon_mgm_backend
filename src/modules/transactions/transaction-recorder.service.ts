@@ -55,6 +55,7 @@ export async function recordTransaction(input: RecordTransactionInput): Promise<
           item_id: item.item_id,
           staff_id: item.staff_id,
           co_staff_ids: item.co_staff_ids,
+          staff_shares: item.staff_shares,
           name: item.name,
           quantity: item.quantity,
           unit_price: String(item.unit_price),
@@ -62,7 +63,7 @@ export async function recordTransaction(input: RecordTransactionInput): Promise<
           tax_amount: item.tax_amount != null ? String(item.tax_amount) : undefined,
           taxable_amount: item.taxable_amount != null ? String(item.taxable_amount) : undefined,
         })),
-      }, input.updated_by ?? null, input.stock_shortfall);
+      }, input.updated_by ?? input.created_by ?? null, input.stock_shortfall);
       const items = await salesRepository.findItemsBySaleId(updated.id);
       const enriched = await salesRepository.findById(updated.id);
       return { sale: enriched ?? updated, items, wasIdempotentReuse: true };
@@ -105,6 +106,7 @@ export async function recordTransaction(input: RecordTransactionInput): Promise<
           item_id: item.item_id,
           staff_id: item.staff_id,
           co_staff_ids: item.co_staff_ids,
+          staff_shares: item.staff_shares,
           name: item.name,
           quantity: item.quantity,
           unit_price: String(item.unit_price),

@@ -13,7 +13,7 @@ import {
   ScheduledMessage,
   ListScheduledMessagesFilters,
 } from './whatsapp-automation.types'
-import { formatSalonMoney, dateLocale, getSalonDateLocale } from "../../config/currency";
+import { dateLocale, getSalonDateLocale } from "../../config/currency";
 
 // ── IST date helpers ─────────────────────────────────────────────────────────
 
@@ -28,7 +28,7 @@ function buildUtcForSalon(year: number, month: number, day: number, hour: number
 }
 
 // Next future occurrence (in the salon's timezone) of a "MM-DD" day/month, at hour:00 — used for
-// birthday_wishes (recurs yearly) and new_year_campaign (fixed Jan 1).
+// birthday_wishes (recurs yearly).
 function nextOccurrence(dayMonth: string, timeZone: string, hour = 9): Date {
   const [mm, dd] = dayMonth.split('-').map(Number)
   const todayLocal = new Date().toLocaleDateString('en-CA', { timeZone }) // YYYY-MM-DD
@@ -134,11 +134,13 @@ export const waScheduledMessagesService = {
     if (isNaN(apptTime.getTime())) return
     const leadHours = params.packageLinked ? PACKAGE_REMINDER_LEAD_HOURS : SERVICE_REMINDER_LEAD_HOURS
     const reminderAt = new Date(apptTime.getTime() - leadHours * 3600_000)
-    // Booked closer to the visit than the lead time: the reminder moment has already passed, and the
-    // booking confirmation just went out, so there is nothing useful to remind about.
-    if (reminderAt.getTime() <= Date.now()) return
-
     const eventType: AutomationEventType = params.packageLinked ? 'package_appointment_reminder_24h' : 'service_reminder_24h'
+    // Booked or moved closer to the visit than the lead time: the reminder moment has already passed, so there is nothing
+    // useful to remind about - and a reminder left over from the old time must not still go out.
+    if (reminderAt.getTime() <= Date.now()) {
+      await waScheduledMessagesRepository.cancelByReference('appointment', params.appointmentId, eventType)
+      return
+    }
     const dateStr = formatDateIST(apptTime, await getSalonTimezone(params.salonId), await getSalonDateLocale(params.salonId))
     const timeStr = new Date(apptTime).toLocaleTimeString(await getSalonDateLocale(params.salonId), { timeZone: await getSalonTimezone(params.salonId), hour: '2-digit', minute: '2-digit', hour12: true })
 
@@ -152,6 +154,26 @@ export const waScheduledMessagesService = {
       messagePreview: `Appointment reminder — ${params.serviceName} on ${dateStr} ${timeStr}`,
       isPreview: false,
     })
+  },
+
+  // A moved package appointment: the waiting reminder gets the new send time AND the new date / time in its text.
+  async movePackageReminder(appointmentId: string, newScheduledAt: Date | string): Promise<void> {
+    const apptTime = new Date(newScheduledAt)
+    if (isNaN(apptTime.getTime())) return
+    const eventType: AutomationEventType = 'package_appointment_reminder_24h'
+    const reminderAt = new Date(apptTime.getTime() - PACKAGE_REMINDER_LEAD_HOURS * 3600_000)
+    for (const row of await waScheduledMessagesRepository.findByReference('appointment', appointmentId, eventType)) {
+      if (reminderAt.getTime() <= Date.now()) {
+        await waScheduledMessagesRepository.cancelByReference('appointment', appointmentId, eventType)
+        return
+      }
+      const tz = await getSalonTimezone(row.salon_id)
+      const locale = await getSalonDateLocale(row.salon_id)
+      const dateStr = formatDateIST(apptTime, tz, locale)
+      const timeStr = apptTime.toLocaleTimeString(locale, { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: true })
+      const variables: Record<string, string> = { ...row.variables, '3': dateStr, '4': timeStr }
+      await waScheduledMessagesRepository.moveWithContent(row.id, reminderAt, variables, `Appointment reminder — ${variables['5'] ?? 'your service'} on ${dateStr} ${timeStr}`)
+    }
   },
 
   // ── Service "time to redo" reminders ────────────────────────────────────────
@@ -237,77 +259,6 @@ export const waScheduledMessagesService = {
     })
   },
 
-  // ── Group B — 1-day rolling preview, called from the nightly poll slot ─────
-
-  async upsertGroupBPreview(eventType: 'pending_payment_reminder' | 'we_miss_you_30d' | 'we_miss_you_60d' | 'we_miss_you_90d'): Promise<void> {
-    try {
-      const tomorrow = new Date(Date.now() + 24 * 3600_000)
-      const currentRefIds: string[] = []
-
-      if (eventType === 'pending_payment_reminder') {
-        const sales = await whatsappAutomationRepository.getOverdueSales()
-        for (const sale of sales) {
-          if (!sale.phone_number) continue
-          currentRefIds.push(sale.sale_id)
-          const dueDate = sale.due_date ? formatDateIST(sale.due_date, await getSalonTimezone(sale.salon_id), await getSalonDateLocale(sale.salon_id)) : 'as soon as possible'
-          await waScheduledMessagesRepository.upsertScheduled({
-            salonId: sale.salon_id, clientId: sale.client_id, phone: sale.phone_number, countryCode: sale.phone_country_code,
-            eventType, referenceId: sale.sale_id, referenceType: 'sale', scheduledAt: tomorrow,
-            variables: { '1': sale.client_name ?? 'Valued Customer', '2': sale.total_amount ?? '0', '3': dueDate },
-            messagePreview: `Payment reminder — ${await formatSalonMoney(sale.salon_id, sale.total_amount ?? 0)} due`,
-            isPreview: true,
-          })
-        }
-      } else {
-        const days = eventType === 'we_miss_you_30d' ? 30 : eventType === 'we_miss_you_60d' ? 60 : 90
-        const clients = await whatsappAutomationRepository.getInactiveClients(days as 30 | 60 | 90)
-        for (const client of clients) {
-          if (!client.phone_number) continue
-          currentRefIds.push(client.client_id)
-          await waScheduledMessagesRepository.upsertScheduled({
-            salonId: client.salon_id, clientId: client.client_id, phone: client.phone_number, countryCode: client.phone_country_code,
-            eventType, referenceId: client.client_id, referenceType: 'client', scheduledAt: tomorrow,
-            variables: { '1': client.full_name, '2': String(days), '3': client.salon_name ?? 'our salon' },
-            messagePreview: `We miss you, ${client.full_name}!`,
-            isPreview: true,
-          })
-        }
-      }
-
-      // Rolling cleanup: a candidate that no longer qualifies (balance paid,
-      // client came back) loses its still-unfired preview row.
-      await waScheduledMessagesRepository.deleteStalePreview(eventType, currentRefIds)
-    } catch (err: any) {
-      logger.error(`[WA-SCHED] upsertGroupBPreview(${eventType}) error:`, err?.message)
-    }
-  },
-
-  // New Year has no natural per-entity creation hook — seeded daily in the
-  // run-up to Jan 1 (harmless to re-run: upsertScheduled just moves the date).
-  async seedNewYearRows(): Promise<void> {
-    try {
-      // Platform-level guard (when to start seeding), not a per-salon send time — each row's own send time uses its salon's timezone.
-      const nowIST = new Date(new Date().toLocaleString('en-US', { timeZone: DEFAULT_SALON_TIMEZONE }))
-      // Only worth seeding from Dec 1 onward — any earlier and "next Jan 1" is
-      // months away and would just get re-upserted to the same date daily anyway.
-      if (nowIST.getMonth() !== 11) return
-      const clients = await whatsappAutomationRepository.getAllActiveSalonClients()
-      for (const client of clients) {
-        if (!client.phone_number) continue
-        const scheduledAt = nextOccurrence('01-01', await getSalonTimezone(client.salon_id), 9)
-        await waScheduledMessagesRepository.upsertScheduled({
-          salonId: client.salon_id, clientId: client.client_id, phone: client.phone_number, countryCode: client.phone_country_code,
-          eventType: 'new_year_campaign', referenceId: client.client_id, referenceType: 'client', scheduledAt,
-          variables: { '1': client.full_name, '2': client.salon_name ?? 'our salon' },
-          messagePreview: `Happy New Year, ${client.full_name}!`,
-          isPreview: false,
-        })
-      }
-    } catch (err: any) {
-      logger.error('[WA-SCHED] seedNewYearRows error:', err?.message)
-    }
-  },
-
   // ── Reschedule / cancel in lockstep with the source entity ─────────────────
 
   async rescheduleForReference(referenceType: string, referenceId: string, eventType: AutomationEventType, newScheduledAt: Date | string): Promise<void> {
@@ -316,6 +267,10 @@ export const waScheduledMessagesService = {
 
   async cancelForReference(referenceType: string, referenceId: string, eventType?: AutomationEventType): Promise<void> {
     await waScheduledMessagesRepository.cancelByReference(referenceType, referenceId, eventType)
+  },
+
+  async updateClientPhone(salonId: string, clientId: string, phone: string, countryCode: string | null): Promise<void> {
+    await waScheduledMessagesRepository.updatePendingPhone(salonId, clientId, phone, countryCode)
   },
 
   // ── Row actions (API-driven) ────────────────────────────────────────────────
@@ -338,7 +293,7 @@ export const waScheduledMessagesService = {
   async retryNow(id: string, salonId: string): Promise<{ ok: boolean; reason?: string }> {
     const row = await waScheduledMessagesRepository.claimById(id, salonId, ['FAILED'])
     if (!row) return { ok: false, reason: 'Row is not in a Failed state' }
-    this.executeScheduledRow(row).catch(err =>
+    this.executeScheduledRow(row, { whatsappOnly: true }).catch(err =>
       logger.error('[WA-SCHED] retryNow executeScheduledRow failed', { id: row.id, error: err?.message }))
     return { ok: true }
   },
@@ -354,14 +309,20 @@ export const waScheduledMessagesService = {
   async skip(id: string, salonId: string): Promise<{ ok: boolean; reason?: string }> {
     const row = await waScheduledMessagesRepository.findById(id, salonId)
     if (!row || row.status !== 'SCHEDULED') return { ok: false, reason: 'Only a Scheduled row can be skipped' }
-    await waScheduledMessagesRepository.markSkipped(id, 'Skipped by staff')
+    if (!(await waScheduledMessagesRepository.stopIfPending(id, 'SKIPPED', ['SCHEDULED'], 'Skipped by staff'))) {
+      return { ok: false, reason: 'This message is already being sent' }
+    }
+    // Skipping a birthday or anniversary skips this year only.
+    await this.scheduleNextYear(row)
     return { ok: true }
   },
 
   async cancel(id: string, salonId: string): Promise<{ ok: boolean; reason?: string }> {
     const row = await waScheduledMessagesRepository.findById(id, salonId)
     if (!row || !['SCHEDULED', 'FAILED'].includes(row.status)) return { ok: false, reason: 'Row cannot be cancelled from its current state' }
-    await waScheduledMessagesRepository.markCancelled(id)
+    if (!(await waScheduledMessagesRepository.stopIfPending(id, 'CANCELLED', ['SCHEDULED', 'FAILED'], null))) {
+      return { ok: false, reason: 'This message is already being sent' }
+    }
     return { ok: true }
   },
 
@@ -379,7 +340,7 @@ export const waScheduledMessagesService = {
     })
     const claimed = await waScheduledMessagesRepository.claimById(clone.id, salonId, ['SCHEDULED'])
     if (claimed) {
-      this.executeScheduledRow(claimed).catch(err =>
+      this.executeScheduledRow(claimed, { whatsappOnly: true }).catch(err =>
         logger.error('[WA-SCHED] resend executeScheduledRow failed', { id: claimed.id, error: err?.message }))
     }
     return { ok: true }
@@ -387,7 +348,7 @@ export const waScheduledMessagesService = {
 
   // ── Shared executor ──────────────────────────────────────────────────────
   // row is already claimed (status='SENDING') by claimDue()/claimById() before this runs.
-  async executeScheduledRow(row: ScheduledMessage): Promise<void> {
+  async executeScheduledRow(row: ScheduledMessage, opts: { whatsappOnly?: boolean } = {}): Promise<void> {
     // No dedupeByReference here, deliberately: that guard is a one-time-ever
     // key on (eventType, referenceId), but referenceId is this row's own id,
     // which never changes across Send Now / Retry Now / poller attempts on
@@ -402,6 +363,8 @@ export const waScheduledMessagesService = {
       salonId: row.salon_id, eventType: row.event_type, clientId: row.client_id,
       phone: row.phone_number, countryCode: row.phone_country_code,
       variables: row.variables, referenceId: row.id, referenceType: 'scheduled_message',
+      // A repeat attempt retries WhatsApp only: any email / SMS copy already went out the first time.
+      whatsappOnly: opts.whatsappOnly || row.attempt_count > 0,
     })
 
     // trigger() never throws or reports outcome — read back the log it just
@@ -415,25 +378,24 @@ export const waScheduledMessagesService = {
       await waScheduledMessagesRepository.markSkipped(row.id, outcome.skippedReason ?? 'Nothing was sent (no send attempt was recorded)')
     }
 
-    // Birthday/Anniversary self-perpetuate: on a successful send, schedule
-    // next year's occurrence for the same client so it recurs without a
-    // broad daily scan.
-    if (
-      (row.event_type === 'birthday_wishes' || row.event_type === 'anniversary_wishes') &&
-      log?.status && ['SENT', 'DELIVERED', 'READ'].includes(log.status) && row.client_id
-    ) {
-      // The day/month itself isn't carried on this row (variables hold the
-      // rendered message values, not raw source data) — re-derive next
-      // year's date directly from this row's own scheduled_at, which already
-      // encodes the correct month/day.
-      const nextYear = new Date(row.scheduled_at)
-      nextYear.setFullYear(nextYear.getFullYear() + 1)
-      await waScheduledMessagesRepository.upsertScheduled({
-        salonId: row.salon_id, clientId: row.client_id, phone: row.phone_number, countryCode: row.phone_country_code,
-        eventType: row.event_type, referenceId: row.client_id, referenceType: 'client',
-        scheduledAt: nextYear, variables: row.variables, messagePreview: row.message_preview ?? '', isPreview: false,
-      })
-    }
+    // Birthday / anniversary come round every year, whatever happened to this one (a failed or skipped send must not
+    // end them for good).
+    await this.scheduleNextYear(row)
+  },
+
+  async scheduleNextYear(row: ScheduledMessage): Promise<void> {
+    if (row.event_type !== 'birthday_wishes' && row.event_type !== 'anniversary_wishes') return
+    // A manual resend is a copy of an old send, not the yearly row.
+    if (row.reference_type !== 'client' || !row.client_id) return
+    if (!(await waScheduledMessagesRepository.isClientActive(row.client_id))) return
+    // The day / month isn't carried on the row (variables hold rendered values); this row's own scheduled_at has it.
+    const nextYear = new Date(row.scheduled_at)
+    do { nextYear.setFullYear(nextYear.getFullYear() + 1) } while (nextYear.getTime() <= Date.now())
+    await waScheduledMessagesRepository.upsertScheduled({
+      salonId: row.salon_id, clientId: row.client_id, phone: row.phone_number, countryCode: row.phone_country_code,
+      eventType: row.event_type, referenceId: row.client_id, referenceType: 'client',
+      scheduledAt: nextYear, variables: row.variables, messagePreview: row.message_preview ?? '', isPreview: false,
+    })
   },
 
   // ── Poller entry point ──────────────────────────────────────────────────

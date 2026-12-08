@@ -25,7 +25,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
     | "membership_expiring_7d" | "membership_expiring_24h" | "package_session_used"
     | "membership_session_used" | "package_appointment_reminder_24h" | "service_reminder_24h"
     | "reward_points_earned" | "referral_reward" | "ewallet_used" | "referral_credit_used" | "reward_points_used"
-    | "birthday_wishes" | "anniversary_wishes" | "service_redo_reminder" | "spin_reward_code" | "gift_card_code"
+    | "birthday_wishes" | "anniversary_wishes" | "service_redo_reminder" | "spin_reward_code" | "gift_card_code" | "coupon_code"
     | "cash_counter_opened" | "cash_counter_closed"
     | "cash_counter_opened_updated" | "cash_counter_closed_updated"
     | "subscription_expiring",
@@ -45,19 +45,19 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         // both get rewarded" reads as marketing copy) — this event submits
         // under category UTILITY, and Meta's content-policy check rejects a
         // UTILITY submission whose wording looks like a MARKETING message.
-        bodyText: "Hi {{customer_name}},\nWelcome to {{salon_name}}!\nWe're happy to have you with us.\nYour referral code: {{referral_code}}\nThank you for choosing {{salon_name}} — we appreciate you!",
+        bodyText: "Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nReferral code on your profile: {{referral_code}}",
     },
     package_purchased: {
         label: "Package Purchased",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nThank you for purchasing our {{package_name}}!\n\nPackage: {{package_name}}\nServices: {{services}}\nSessions: {{total_sessions}}\nValid Until: {{expiry_date}}\nAmount: ¤{{package_value}}\nInvoice: {{invoice_number}}\n\nWe look forward to seeing you again. Book your next visit with us!",
+        bodyText: "Hi {{customer_name}},\nYour purchase of {{package_name}} is confirmed.\n\nPackage: {{package_name}}\nServices: {{services}}\nSessions: {{total_sessions}}\nValid Until: {{expiry_date}}\nAmount: ¤{{package_value}}\nInvoice: {{invoice_number}}",
     },
     membership_purchased: {
         label: "Membership Purchased",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\n\n🎉 Your {{membership_name}} is now active!\n\nMembership: {{membership_name}}\nBenefit: {{benefit}}\nStart Date: {{start_date}}\nValid Until: {{expiry_date}}\nMembership Price: ¤{{membership_price}}\nInvoice: {{invoice_number}}\n\nEnjoy your exclusive membership benefits on your future visits!",
+        bodyText: "Hi {{customer_name}},\n\nYour {{membership_name}} is now active.\n\nMembership: {{membership_name}}\nBenefit: {{benefit}}\nStart Date: {{start_date}}\nValid Until: {{expiry_date}}\nMembership Price: ¤{{membership_price}}\nInvoice: {{invoice_number}}",
     },
     // Document-header Meta template — the bill PDF is submitted/sent as the
     // template's HEADER component (see wa-bill-receipt-template.helper.ts),
@@ -71,25 +71,25 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         label: "Bill Receipt (Thank You + Feedback)",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nThank you for visiting {{salon_name}}.\nWe hope you had a great experience!\nYour bill is attached with this message.\n{{items}}\n{{feedback_line}}\nThank you for choosing {{salon_name}} — we appreciate you!",
+        bodyText: "Hi {{customer_name}},\nYour bill from {{salon_name}} is attached with this message.\n{{items}}\n{{feedback_line}}",
     },
     appointment_confirmation: {
         label: "Appointment Confirmation",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour appointment at {{salon_name}} is confirmed.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nStaff: {{staff_name}}\nWe look forward to seeing you!",
+        bodyText: "Hi {{customer_name}},\nYour appointment at {{salon_name}} is confirmed.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nStaff: {{staff_name}}",
     },
     appointment_rescheduled: {
         label: "Appointment Rescheduled",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour appointment at {{salon_name}} has been rescheduled.\nPrevious: {{old_date}} at {{old_time}}\nNew: {{new_date}} at {{new_time}}\nService: {{service_name}}\nStaff: {{staff_name}}\nWe look forward to seeing you!",
+        bodyText: "Hi {{customer_name}},\nYour appointment at {{salon_name}} has been rescheduled.\nPrevious: {{old_date}} at {{old_time}}\nNew: {{new_date}} at {{new_time}}\nService: {{service_name}}\nStaff: {{staff_name}}",
     },
     appointment_cancelled: {
         label: "Appointment Cancelled",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour appointment at {{salon_name}} has been cancelled.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nIf you'd like to book another appointment, we're happy to help.",
+        bodyText: "Hi {{customer_name}},\nYour appointment at {{salon_name}} has been cancelled.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}",
     },
     // Factual and non-promotional on purpose: submitted under UTILITY, and Meta
     // rejects a UTILITY template that reads like a marketing message.
@@ -97,86 +97,86 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         label: "Appointment Missed",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nWe missed you at {{salon_name}} for your appointment.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nIf you would still like to visit, please reply to this message and we will be happy to reschedule.",
+        bodyText: "Hi {{customer_name}},\nYou did not attend your appointment at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nTo reschedule, reply to this message.",
     },
     payment_received: {
         label: "Payment Received (Appointment)",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour bill of ¤{{amount}} at {{salon_name}} has been successfully paid.\nAppointment: {{appointment_date}}\nTime: {{appointment_time}}\nThank you for choosing {{salon_name}} — we appreciate you!",
+        bodyText: "Hi {{customer_name}},\nYour bill of ¤{{amount}} at {{salon_name}} has been paid.\nAppointment: {{appointment_date}}\nTime: {{appointment_time}}",
     },
     package_expiring_7d: {
         label: "Package Expiring (7 Days)",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour {{package_name}} is expiring in 7 days.\nExpiry Date: {{expiry_date}}\nSessions Remaining: {{remaining_sessions}}\nDon't miss out on your remaining sessions!\nBook your next visit today.",
+        bodyText: "Hi {{customer_name}},\nYour {{package_name}} expires in 7 days.\nExpiry Date: {{expiry_date}}\nSessions Remaining: {{remaining_sessions}}",
     },
     package_expiring_24h: {
         label: "Package Expiring (Tomorrow)",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour {{package_name}} expires tomorrow.\nSessions Remaining: {{remaining_sessions}}\nExpiry Date: {{expiry_date}}\nYou still have time to use your remaining sessions.\nBook your appointment now.",
+        bodyText: "Hi {{customer_name}},\nYour {{package_name}} expires tomorrow.\nSessions Remaining: {{remaining_sessions}}\nExpiry Date: {{expiry_date}}",
     },
     membership_expiring_7d: {
         label: "Membership Expiring (7 Days)",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour {{membership_name}} membership expires in 7 days.\nExpiry Date: {{expiry_date}}\nBalance Remaining: ¤{{remaining_balance}}\nMake the most of your remaining membership benefits before it expires.",
+        bodyText: "Hi {{customer_name}},\nYour {{membership_name}} membership expires in 7 days.\nExpiry Date: {{expiry_date}}\nBalance Remaining: ¤{{remaining_balance}}",
     },
     membership_expiring_24h: {
         label: "Membership Expiring (Tomorrow)",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour {{membership_name}} membership expires tomorrow.\nRemaining Balance: ¤{{remaining_balance}}\nExpiry Date: {{expiry_date}}\nDon't let your remaining membership balance go unused.",
+        bodyText: "Hi {{customer_name}},\nYour {{membership_name}} membership expires tomorrow.\nRemaining Balance: ¤{{remaining_balance}}\nExpiry Date: {{expiry_date}}",
     },
     package_session_used: {
         label: "Package Session Used",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour {{service_name}} service has been successfully redeemed from your {{package_name}}.\nSession Used: 1\nSessions Remaining: {{remaining_sessions}}\nServices Remaining: {{remaining_services_breakdown}}\nThank you for visiting {{salon_name}} — we appreciate you!",
+        bodyText: "Hi {{customer_name}},\nA session of {{service_name}} was used from your {{package_name}} at {{salon_name}}.\nSession Used: 1\nSessions Remaining: {{remaining_sessions}}\nServices Remaining: {{remaining_services_breakdown}}",
     },
     membership_session_used: {
         label: "Membership Session Used",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour {{service_name}} service has been successfully redeemed from your membership.\nAmount Used: ¤{{amount_used}}\nRemaining Balance: ¤{{remaining_balance}}\nThank you for visiting {{salon_name}} — we appreciate you!",
+        bodyText: "Hi {{customer_name}},\nYour {{service_name}} service at {{salon_name}} was paid from your membership.\nAmount Used: ¤{{amount_used}}\nRemaining Balance: ¤{{remaining_balance}}",
     },
     package_appointment_reminder_24h: {
         label: "Package Appointment Reminder (Tomorrow)",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nJust a reminder that you have an appointment tomorrow at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nThis appointment will use 1 session from your {{package_name}}.\nSee you tomorrow!",
+        bodyText: "Hi {{customer_name}},\nReminder: you have an appointment tomorrow at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nThis appointment will use 1 session from your {{package_name}}.",
     },
     service_reminder_24h: {
         label: "Appointment Reminder",
         category: "UTILITY",
         language: "en",
         // Sent 5 hours before the visit (see SERVICE_REMINDER_LEAD_HOURS), so the wording must not say "tomorrow".
-        bodyText: "Hi {{customer_name}},\nThis is a reminder for your upcoming appointment at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nStaff: {{staff_name}}\nWe look forward to seeing you!",
+        bodyText: "Hi {{customer_name}},\nThis is a reminder for your upcoming appointment at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nStaff: {{staff_name}}",
     },
     reward_points_earned: {
         label: "Reward Points Earned",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYou've earned {{points_earned}} reward points from your recent visit to {{salon_name}}.\nPoints Earned: {{points_earned}}\nTotal Points: {{total_points}}\nKeep visiting and earning rewards!",
+        bodyText: "Hi {{customer_name}},\n{{points_earned}} reward points were added to your account for your visit to {{salon_name}}.\nPoints Added: {{points_earned}}\nTotal Points: {{total_points}}",
     },
     referral_reward: {
         label: "Referral Reward Credited",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nGreat news! Your referral {{referred_customer_name}} has completed their qualifying visit at {{salon_name}}.\nReferral Reward: {{reward}}\nYour Total Reward Points: {{total_points}}\nThank you for spreading the word!",
+        bodyText: "Hi {{customer_name}},\nYour referral {{referred_customer_name}} has completed their qualifying visit at {{salon_name}}.\nReferral Reward: {{reward}}\nYour Total Reward Points: {{total_points}}",
     },
     ewallet_used: {
         label: "eWallet Used",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour eWallet was used for a payment at {{salon_name}}.\nAmount Used: ¤{{amount_used}}\nRemaining Balance: ¤{{remaining_balance}}\nThank you for choosing {{salon_name}} — we appreciate you!",
+        bodyText: "Hi {{customer_name}},\nYour eWallet was used for a payment at {{salon_name}}.\nAmount Used: ¤{{amount_used}}\nRemaining Balance: ¤{{remaining_balance}}",
     },
     referral_credit_used: {
         label: "Referral Credit Used",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour Referral Balance was used for a payment at {{salon_name}}.\nAmount Used: ¤{{amount_used}}\nRemaining Referral Balance: ¤{{remaining_balance}}\nThank you for choosing {{salon_name}} — we appreciate you!",
+        bodyText: "Hi {{customer_name}},\nYour Referral Balance was used for a payment at {{salon_name}}.\nAmount Used: ¤{{amount_used}}\nRemaining Referral Balance: ¤{{remaining_balance}}",
     },
     spin_reward_code: {
         label: "Spin the Wheel Reward",
@@ -190,11 +190,17 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         language: "en",
         bodyText: "Hi {{customer_name}},\nYou have received a gift card worth {{amount}} from {{sender_name}}, to use at {{salon_name}}.\nYour code: {{coupon_code}}\nValid till: {{expiry_date}}\nShow this code at the salon to add it to your wallet. See you soon!",
     },
+    coupon_code: {
+        label: "Coupon Code",
+        category: "MARKETING",
+        language: "en",
+        bodyText: "Hi {{customer_name}},\nHere is a special offer for you from {{salon_name}}: {{offer}}.\nYour code: {{coupon_code}}\nValid till: {{expiry_date}}\nShow this code at the salon to redeem it. See you soon!",
+    },
     reward_points_used: {
         label: "Reward Points Used",
         category: "UTILITY",
         language: "en",
-        bodyText: "Hi {{customer_name}},\nYour Reward Points were used for a payment at {{salon_name}}.\nPoints Used: {{points_used}}\nRemaining Points: {{remaining_points}}\nThank you for choosing {{salon_name}} — we appreciate you!",
+        bodyText: "Hi {{customer_name}},\nYour Reward Points were used for a payment at {{salon_name}}.\nPoints Used: {{points_used}}\nRemaining Points: {{remaining_points}}",
     },
     // "Upcoming" lifecycle-date events — MARKETING category (not UTILITY):
     // these are proactive wishes, not tied to a transaction, so they're
@@ -235,7 +241,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         label: "Cash Counter Opened",
         category: "UTILITY",
         language: "en",
-        bodyText: "*Cash Counter Opened — {{salon_name}}*\n\nYour cash counter has been opened and is now ready for today's transactions.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}\n\nHave a great business day ahead!",
+        bodyText: "*Cash Counter Opened — {{salon_name}}*\n\nYour cash counter has been opened and is now ready for today's transactions.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}",
     },
     cash_counter_closed: {
         label: "Cash Counter Closed",
@@ -248,7 +254,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         label: "Cash Counter Updated (Opening)",
         category: "UTILITY",
         language: "en",
-        bodyText: "*Cash Counter Updated — {{salon_name}}*\n\nYour cash counter opening details have been updated successfully.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}\n\nThank you!",
+        bodyText: "*Cash Counter Updated — {{salon_name}}*\n\nYour cash counter opening details have been updated successfully.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}",
     },
     cash_counter_closed_updated: {
         label: "Cash Counter Updated (Closing)",
@@ -299,6 +305,7 @@ export const EVENT_VARIABLE_NAMES: Record<DefaultPurchaseEventType, string[]> = 
     reward_points_used:   ["customer_name", "points_used", "salon_name", "remaining_points"],
     spin_reward_code:     ["customer_name", "reward", "salon_name", "coupon_code", "expiry_date"],
     gift_card_code:       ["customer_name", "amount", "sender_name", "salon_name", "coupon_code", "expiry_date"],
+    coupon_code:          ["customer_name", "offer", "salon_name", "coupon_code", "expiry_date"],
   birthday_wishes:      ["customer_name", "salon_name"],
   anniversary_wishes:   ["customer_name", "salon_name"],
   service_redo_reminder: ["customer_name", "salon_name", "service_name", "last_visit_date"],

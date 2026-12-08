@@ -7,7 +7,8 @@ import {
   InventoryTransactionParams,
 } from "./inventory-transactions.types";
 import { inventoryAlertsService } from "./inventory-alerts.service";
-import { writeStockLedger } from "./stock-ledger.write";
+import { stockQty, writeStockLedger } from "./stock-ledger.write";
+import { returnableOnReduce, serviceRowUsage, setDeductedQty, shareDeducted, tracksDeductedQty } from "./usage-stock";
 
 const REASON_LABEL: Record<InventoryTransactionParams["reason"], string> = {
   consumable_usage: "Consumable usage",
@@ -80,17 +81,37 @@ async function applyMovement(
       }
     }
 
+    const isUsage = reason === "consumable_usage";
+    const tracked = isUsage && (await tracksDeductedQty(client));
+
+    // Giving usage back (an appointment edit lowered it): only what really left stock can come back. A line asking for
+    // 60 back may get 20, or nothing. Worked out here, with the products locked.
+    const comesBack = new Map<InventoryTransactionItem, number>();
+    if (isUsage && direction === "return") {
+      for (const item of items) {
+        const usage = referenceId
+          ? await serviceRowUsage(client, salonId, referenceId, item.service_row_id ?? null, item.product_id)
+          : { used: 0, held: 0 };
+        comesBack.set(item, returnableOnReduce(usage, Number(item.qty)));
+      }
+    }
+    const moving = comesBack.size ? aggregateByProduct(items.map((i) => ({ ...i, qty: comesBack.get(i) ?? 0 }))) : totals;
+    const movedByProduct = new Map<string, number>(); // what really changed in stock
+
     // Apply the aggregated stock change: one products.amount update and one
     // stock_movements audit row per distinct product.
-    for (const [productId, qty] of totals) {
+    for (const [productId, qty] of moving) {
       if (!productInfo.has(productId)) continue;
       const delta = direction === "deduct" ? -qty : qty;
+      // Stops at zero. LEAST keeps stock that is ALREADY below zero where it is: a deduction must never raise it.
       const { rows: changed } = await client.query(
-        `UPDATE products SET amount = GREATEST(amount + $1, 0), updated_at = NOW() WHERE id = $2 RETURNING amount`,
+        `UPDATE products SET amount = GREATEST(amount + $1, LEAST(amount, 0)), updated_at = NOW() WHERE id = $2 RETURNING amount`,
         [delta, productId]
       );
       // The ledger gets what really moved: stock never goes below 0, so it can be less than what was asked for.
       const balanceAfter = Number(changed[0].amount) || 0;
+      const moved = stockQty(Math.abs(balanceAfter - productInfo.get(productId)!.amount));
+      movedByProduct.set(productId, moved);
       await writeStockLedger(client, {
         salonId, productId, branchId,
         type: params.ledger?.type ?? (reason === "consumable_usage" ? (direction === "deduct" ? "usage" : "return") : (direction === "deduct" ? "adjustment_out" : "adjustment_in")),
@@ -101,11 +122,11 @@ async function applyMovement(
         notes: buildNote(params),
         createdBy: userId,
       });
-      await client.query(
+      if (moved > 0) await client.query(
         `INSERT INTO stock_movements (branch_id, product_id, movement_type, quantity, notes, created_by)
          VALUES ($1, $2, $3, $4, $5, $6)`,
         // The chosen reason is part of the note: Product Inventory's stock history shows this column.
-        [branchId, productId, direction === "deduct" ? "out" : "in", qty, [params.ledger?.reason, buildNote(params)].filter(Boolean).join(" · "), userId]
+        [branchId, productId, direction === "deduct" ? "out" : "in", moved, [params.ledger?.reason, buildNote(params)].filter(Boolean).join(" · "), userId]
       );
     }
 
@@ -113,18 +134,27 @@ async function applyMovement(
     // aggregated), so two service rows sharing a product stay separately
     // auditable/reversible by service_row_id.
     if (reason === "consumable_usage") {
+      // What each line really moved. A deduction that ran short is shared among its lines in order.
+      const actual = new Map<InventoryTransactionItem, number>(comesBack);
+      if (direction === "deduct") {
+        for (const [productId, moved] of movedByProduct) {
+          const lines = items.filter((i) => i.product_id === productId);
+          shareDeducted(lines.map((i) => Number(i.qty)), moved).forEach((share, n) => actual.set(lines[n], share));
+        }
+      }
       for (const item of items) {
         if (!productInfo.has(item.product_id)) continue;
-        await client.query(
+        const { rows: inserted } = await client.query(
           `INSERT INTO consumable_usage
              (salon_id, branch_id, product_id, booking_id, qty, unit, used_by, service_row_id, service_id, direction, source)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
           [
             salonId, branchId, item.product_id, referenceId ?? null, item.qty,
             item.unit ?? null, userId, item.service_row_id ?? null, item.service_id ?? null,
             direction, params.referenceType,
           ]
         );
+        if (tracked) await setDeductedQty(client, inserted[0]?.id, actual.get(item) ?? 0);
       }
     }
 

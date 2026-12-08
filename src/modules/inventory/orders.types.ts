@@ -100,6 +100,9 @@ export interface CreateOrderDTO {
     // Omitted/undefined means "sent" (placed) — the normal Create Order path.
     // "draft" is the only other value a caller may set directly (Save Draft).
     status?: "draft" | "sent";
+    // Made by the client, one per new order. It becomes the order's id, so sending the same request again
+    // returns the saved order instead of creating a second one.
+    request_id?: string;
     supplier_id: string;
     delivery_address?: string;
     delivery_instructions?: string;
@@ -133,8 +136,14 @@ export interface ReceiveOrderItemDTO {
     // (never added to products.amount) but tracked separately so reports can
     // tell "broken in transit" from "wrong/refused item".
     rejected_qty?: number;
+    // The cost of one unit accepted at delivery, before discount; defaults to the order line's cost.
+    unit_price?: number;
     // Optional override; defaults to the expiry saved on the order line.
     expiry_date?: string | null;
+    // Saved on the product in the same transaction as the delivery (only for lines with good units), so the screen
+    // needs no follow-up calls. The product's supply price and this supplier's listed price follow unit_price.
+    retail_price?: number | null;
+    product_type?: "retail" | "consumable" | "both";
 }
 
 export interface ReceiveOrderDTO {

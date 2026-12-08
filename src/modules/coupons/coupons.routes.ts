@@ -1,8 +1,11 @@
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { authMiddleware } from '../../middleware/auth.middleware';
 import { roleMiddleware } from '../../middleware/role.middleware';
 import { requirePermission } from '../../middleware/permission.middleware';
 import { couponsController } from './coupons.controller';
+import { couponMessage } from './coupons.message';
+import { requireSalon } from '../../middleware/salon.middleware';
+import { sendSuccess } from '../utils/response.util';
 
 const router = Router();
 // Previously any staff had full CRUD with zero permission check — closed
@@ -25,5 +28,19 @@ router.post('/bulk', authMiddleware, ownerAdminStaff, manageCoupons, couponsCont
 router.patch('/:id', authMiddleware, ownerAdminStaff, manageCoupons, couponsController.update);
 router.delete('/batch/:batchId', authMiddleware, ownerAdminStaff, manageCoupons, couponsController.removeBatch);
 router.delete('/:id', authMiddleware, ownerAdminStaff, manageCoupons, couponsController.remove);
+
+// The default WhatsApp message that carries a coupon code.
+const message = (work: (salonId: string) => Promise<unknown>, done: string) =>
+    (req: Request, res: Response, next: NextFunction) => {
+        work((req as Request & { user: { salonId: string } }).user.salonId)
+            .then((result) => sendSuccess(res, 200, result, done))
+            .catch(next);
+    };
+const managed = [authMiddleware, requireSalon, ownerAdminStaff, manageCoupons];
+
+router.get('/message', authMiddleware, requireSalon, ownerAdminStaff, viewCoupons, message(couponMessage.status, 'Message fetched'));
+router.post('/message/submit', ...managed, message(couponMessage.submit, 'Sent for approval'));
+router.post('/message/sync', ...managed, message(couponMessage.sync, 'Status checked'));
+router.post('/message/template', ...managed, message(couponMessage.campaignTemplate, 'Template ready'));
 
 export default router;

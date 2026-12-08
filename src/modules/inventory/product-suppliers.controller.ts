@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { productSuppliersRepository } from "./product-suppliers.repository";
+import { assertSalonLinks } from "./salon-links";
 import { AddProductSupplierBody, UpdateProductSupplierBody } from "./product-suppliers.types";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
@@ -24,6 +25,7 @@ export const productSuppliersController = {
     async add(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
         try {
             const salonId = getSalonId(req);
+            await assertSalonLinks(salonId, { products: [String(req.params.id)], suppliers: [req.body.supplier_id] });
             const row = await productSuppliersRepository.add(
                 String(req.params.id), salonId, req.body as AddProductSupplierBody,
             );

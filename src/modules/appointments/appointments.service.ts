@@ -20,6 +20,7 @@ import { resolveConversionRatio, FAMILY_MESSAGE } from "../inventory/unit-famili
 import type { UnitConversion } from "../inventory/consumable-inventory.types";
 import { commissionCalculationService } from "../commission/commissionCalculation.service";
 import { blockedTimesRepository } from "../blocked_times/blocked_times.repository";
+import { bedsAppointments } from "../beds/beds.service";
 import { recordTransaction } from "../transactions/transaction-recorder.service";
 import { whatsappAutomationService } from "../whatsapp-automation/whatsapp-automation.service";
 import { whatsappAutomationRepository } from "../whatsapp-automation/whatsapp-automation.repository";
@@ -59,6 +60,7 @@ import {
 import { getBillRoundingUnit, formatSalonMoney, getSalonCurrency, getSalonDateLocale } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
 import { describePaymentMethod } from "../payments/payment-method-label";
+import { keptConsumables } from "./appointments.consumables";
 
 // A "Booked" (never paid) appointment has no persisted, tax-inclusive total
 // anywhere — `appointments` only stores the raw inputs (discount, ex_charges,
@@ -638,7 +640,13 @@ export const appointmentsService = {
         }
         body.services = stripConsumables(body.services) as typeof body.services;
 
+        // Beds: hard-block a double-booked / inactive / under-maintenance bed before writing.
+        await bedsAppointments.validate(body.salon_id, body.services, body.scheduled_at, body.duration_minutes);
         const appointment = await appointmentsRepository.create(body, requesterUserId);
+        if (body.services?.some((s: any) => s.bed_id)) {
+            try { await bedsAppointments.sync(body.salon_id, appointment); }
+            catch (e) { await appointmentsRepository.update(appointment.id, { status: "deleted" } as any).catch(() => {}); throw e; }
+        }
         logger.info("appointmentsService.create success", { appointmentId: appointment.id });
         if (body.is_home_service) await saveHomeServiceAddress(body.client_id, body.home_service_address);
 
@@ -843,6 +851,7 @@ export const appointmentsService = {
         });
 
         await appointmentsRepository.update(appointmentId, { [arrayKey]: items } as UpdateAppointmentBody);
+        if (arrayKey === "services") await bedsAppointments.setProgress(appointmentId, itemId, status).catch((e: any) => logger.error("bed progress sync failed", { appointmentId, itemId, message: e?.message }));
 
         if (status === "completed") {
             notifyNewlyReadyStaff(existing, { ...existing, [arrayKey]: items }, salonId).catch((err: any) => {
@@ -1048,7 +1057,7 @@ export const appointmentsService = {
                     const buildItems = (): import("../transactions/transaction.types").TransactionItemInput[] => [
                         ...(merged.services ?? []).filter((s: any) => !s.is_package_service).map((s: any) => ({
                             item_type: "service" as const, item_id: s.service_id ?? undefined,
-                            staff_id: s.staff_id ?? undefined, co_staff_ids: s.co_staff_ids, name: s.name,
+                            staff_id: s.staff_id ?? undefined, co_staff_ids: s.co_staff_ids, staff_shares: s.staff_shares, name: s.name,
                             quantity: Number(s.quantity) || Number(s.qty) || 1, unit_price: Number(s.price) || 0,
                         })),
                         ...(merged.package_items ?? []).map((p: any) => ({
@@ -1230,6 +1239,10 @@ export const appointmentsService = {
                 : null;
             const unitContext = await buildUnitConversionContext(patch.services as IncomingAppointmentServiceItem[], existing.salon_id);
             newConsumableRows = flattenServiceConsumables(patch.services as IncomingAppointmentServiceItem[], branchId, unitContext);
+            if ((patch.services as IncomingAppointmentServiceItem[]).some((s) => s.consumables === undefined)) {
+                newConsumableRows.push(...keptConsumables(
+                    patch.services as IncomingAppointmentServiceItem[], await appointmentsRepository.getServiceConsumables(appointmentId), branchId));
+            }
             patch = { ...patch, services: stripConsumables(patch.services as IncomingAppointmentServiceItem[]) as typeof patch.services };
 
             if (wasFirstTimePaid && branchId) {
@@ -1253,7 +1266,16 @@ export const appointmentsService = {
         // Overlapping appointments for the same staff are allowed (e.g. hair color
         // processing time) — no conflict check on reschedule/staff/duration changes.
 
+        const bedsTouched = "services" in patch || "scheduled_at" in patch || "duration_minutes" in patch;
+        // A move/resize that does not resend the rows (drag and drop) leaves their saved row times stale,
+        // so their beds follow the appointment window instead.
+        const bedRows = (rows: any[] | undefined) => "services" in patch ? rows : (rows ?? []).map((r: any) => ({ ...r, start_time: undefined, end_time: undefined }));
+        if (bedsTouched) {
+            await bedsAppointments.validate(existing.salon_id, bedRows(patch.services ?? existing.services),
+                patch.scheduled_at ?? existing.scheduled_at, patch.duration_minutes ?? existing.duration_minutes, appointmentId);
+        }
         const updated = await appointmentsRepository.update(appointmentId, patch);
+        if (bedsTouched) await bedsAppointments.sync(existing.salon_id, { ...updated, services: bedRows(updated.services ?? patch.services ?? existing.services) });
         if (existing.is_home_service) await saveHomeServiceAddress(patch.client_id ?? existing.client_id, patch.home_service_address);
 
         // Apply the pre-validated consumable deduction/return now that the
@@ -1314,6 +1336,8 @@ export const appointmentsService = {
             ...(a?.services ?? []).map((i: any) => i?.staff_id),
             // Extra staff on shared services: adding or removing one changes the split.
             ...(a?.services ?? []).map((i: any) => (i?.co_staff_ids ?? []).join(",")),
+            // Their percentages (sorted, as the database doesn't keep key order).
+            ...(a?.services ?? []).map((i: any) => Object.entries(i?.staff_shares ?? {}).sort().join(";")),
             ...(a?.package_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.product_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.membership_items ?? []).map((i: any) => i?.staff_id),
@@ -1435,6 +1459,11 @@ export const appointmentsService = {
                     error: err,
                 });
             });
+        }
+
+        if (String(patch.status ?? "") === "cancelled" && String(existing.status) !== "cancelled") {
+            waScheduledMessagesService.cancelForReference('appointment', appointmentId)
+                .catch((err: any) => logger.error("[wa-scheduled] cancel-on-status failed:", err?.message ?? err));
         }
 
         // ── Package linkage: keep the schedule row's denormalized date in sync ──
@@ -1662,6 +1691,8 @@ export const appointmentsService = {
         const deleted = await appointmentsRepository.deleteById(appointmentId, requesterUserId, restoreStock);
         if (!deleted) throw new AppError(500, "Failed to delete appointment", "INTERNAL_ERROR");
         logger.info("appointmentsService.delete success", { appointmentId, restoreStock, requesterUserId });
+        waScheduledMessagesService.cancelForReference('appointment', appointmentId)
+            .catch((err: any) => logger.error("[wa-scheduled] cancel-on-delete failed:", err?.message ?? err));
         await spinRedemption.releaseForBill(appointmentId);
 
         return deleted;
@@ -1949,6 +1980,7 @@ export const appointmentsService = {
                     item_id: s.service_id,
                     staff_id: s.staff_id ?? undefined,
                     co_staff_ids: (s as any).co_staff_ids,
+                    staff_shares: (s as any).staff_shares,
                     name: s.name,
                     quantity: Number(s.quantity) || Number((s as any).qty) || 1,
                     unit_price: s.price,

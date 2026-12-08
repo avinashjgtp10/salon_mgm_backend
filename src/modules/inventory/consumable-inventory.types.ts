@@ -124,6 +124,8 @@ export type UsageHistoryRow = {
   /** products.amount at read time, for the revert confirmation dialog. */
   current_stock: number;
   can_revert: boolean;
+  /** What reverting would really put back into stock. NULL when it can't be reverted. */
+  restorable_qty: number | null;
 };
 
 export type UsageHistoryResponse = {

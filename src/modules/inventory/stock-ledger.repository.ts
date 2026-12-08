@@ -11,7 +11,7 @@ import {
 import { inventoryAlertsService } from "./inventory-alerts.service";
 import { AppError } from "../../middleware/error.middleware";
 import { expiredQuantity } from "./expiry-batches";
-import { stockQty, writeStockLedger } from "./stock-ledger.write";
+import { ledgerReason, stockQty, writeStockLedger } from "./stock-ledger.write";
 import { notifySaleStock, SaleStockResult, syncSaleStock } from "./sale-stock";
 
 // Shared SELECT list + joins so list/findById/getTimeline all project the
@@ -20,7 +20,9 @@ import { notifySaleStock, SaleStockResult, syncSaleStock } from "./sale-stock";
 const SELECT_WITH_JOINS = `
     SELECT sl.*,
            p.name AS product_name,
-           p.measure_unit AS measure_unit,
+           -- The unit saved with the entry (Migration/add_stock_ledger_unit.sql), so it doesn't change if the product's
+           -- unit is changed later. Entries from before that fall back to the product's unit.
+           COALESCE(to_jsonb(sl)->>'unit', p.measure_unit) AS measure_unit,
            p.bottle_size AS bottle_size,
            sc.name AS category,
            sup.name AS supplier_name,
@@ -37,6 +39,18 @@ const SELECT_WITH_JOINS = `
     LEFT JOIN branches sbr ON sbr.id = sl.source_branch_id
     LEFT JOIN branches dbr ON dbr.id = sl.destination_branch_id`;
 
+/**
+ * One filter, any number of selected values (comma separated, or a list): a row matches if it has one of them.
+ * `column` is written in this file, never taken from a request. Returns the next parameter number.
+ */
+export function anyOf(conditions: string[], values: unknown[], idx: number, column: string, selected: unknown): number {
+    const list = ([] as unknown[]).concat(selected ?? []).flatMap((v) => String(v).split(",")).map((v) => v.trim()).filter(Boolean);
+    if (!list.length) return idx;
+    conditions.push(`${column} = ANY($${idx}::text[])`);
+    values.push(list);
+    return idx + 1;
+}
+
 export const stockLedgerRepository = {
     async findById(id: string, salonId: string): Promise<StockLedgerEntry | null> {
         const { rows } = await pool.query(
@@ -51,11 +65,11 @@ export const stockLedgerRepository = {
         const values: unknown[] = [salonId];
         let idx = 2;
 
-        if (filters.branch_id) { conditions.push(`sl.branch_id = $${idx++}`); values.push(filters.branch_id); }
+        idx = anyOf(conditions, values, idx, "sl.branch_id::text", filters.branch_id);
         if (filters.product_id) { conditions.push(`sl.product_id = $${idx++}`); values.push(filters.product_id); }
-        if (filters.category_id) { conditions.push(`p.category_id = $${idx++}`); values.push(filters.category_id); }
-        if (filters.transaction_type) { conditions.push(`sl.transaction_type = $${idx++}`); values.push(filters.transaction_type); }
-        if (filters.staff_id) { conditions.push(`sl.created_by = $${idx++}`); values.push(filters.staff_id); }
+        idx = anyOf(conditions, values, idx, "p.category_id::text", filters.category_id);
+        idx = anyOf(conditions, values, idx, "sl.transaction_type::text", filters.transaction_type);
+        idx = anyOf(conditions, values, idx, "sl.created_by::text", filters.staff_id);
         if (filters.search) { conditions.push(`p.name ILIKE $${idx++}`); values.push(`%${filters.search}%`); }
         if (filters.from_date) { conditions.push(`sl.created_at >= $${idx++}`); values.push(filters.from_date); }
         // to_date is a bare "YYYY-MM-DD" from the date-range filter, which
@@ -106,11 +120,11 @@ export const stockLedgerRepository = {
         const values: unknown[] = [salonId];
         let idx = 2;
 
-        if (filters.branch_id) { conditions.push(`sl.branch_id = $${idx++}`); values.push(filters.branch_id); }
+        idx = anyOf(conditions, values, idx, "sl.branch_id::text", filters.branch_id);
         if (filters.product_id) { conditions.push(`sl.product_id = $${idx++}`); values.push(filters.product_id); }
-        if (filters.category_id) { conditions.push(`p.category_id = $${idx++}`); values.push(filters.category_id); }
-        if (filters.transaction_type) { conditions.push(`sl.transaction_type = $${idx++}`); values.push(filters.transaction_type); }
-        if (filters.staff_id) { conditions.push(`sl.created_by = $${idx++}`); values.push(filters.staff_id); }
+        idx = anyOf(conditions, values, idx, "p.category_id::text", filters.category_id);
+        idx = anyOf(conditions, values, idx, "sl.transaction_type::text", filters.transaction_type);
+        idx = anyOf(conditions, values, idx, "sl.created_by::text", filters.staff_id);
         if (filters.search) { conditions.push(`p.name ILIKE $${idx++}`); values.push(`%${filters.search}%`); }
         if (filters.from_date) { conditions.push(`sl.created_at >= $${idx++}`); values.push(filters.from_date); }
         if (filters.to_date) { conditions.push(`sl.created_at < ($${idx++}::date + INTERVAL '1 day')`); values.push(filters.to_date); }
@@ -121,9 +135,7 @@ export const stockLedgerRepository = {
         const { rows } = await pool.query(
             `SELECT
                 COUNT(DISTINCT sl.product_id) AS total_products,
-                COALESCE(SUM(sl.quantity) FILTER (WHERE sl.transaction_type IN (${inTypesList})), 0)
-                  - COALESCE(SUM(sl.quantity) FILTER (WHERE sl.transaction_type NOT IN (${inTypesList})), 0)
-                  AS total_stock,
+                COALESCE(SUM(sl.quantity), 0) AS total_stock,
                 COALESCE(SUM(sl.quantity) FILTER (WHERE sl.transaction_type IN (${inTypesList})), 0) AS stock_in,
                 COALESCE(ABS(SUM(sl.quantity) FILTER (WHERE sl.transaction_type NOT IN (${inTypesList}))), 0) AS stock_out
              FROM stock_ledger sl
@@ -132,8 +144,22 @@ export const stockLedgerRepository = {
             values
         );
 
+        const { rows: units } = await pool.query(
+            `SELECT p.measure_unit AS unit,
+                    COALESCE(SUM(sl.quantity), 0) AS total,
+                    COALESCE(SUM(sl.quantity) FILTER (WHERE sl.transaction_type IN (${inTypesList})), 0) AS stock_in,
+                    COALESCE(ABS(SUM(sl.quantity) FILTER (WHERE sl.transaction_type NOT IN (${inTypesList}))), 0) AS stock_out
+               FROM stock_ledger sl
+               JOIN products p ON p.id = sl.product_id
+               ${where}
+              GROUP BY p.measure_unit
+              ORDER BY p.measure_unit`,
+            values
+        );
+
         const row = rows[0];
         return {
+            by_unit: units.map((u: any) => ({ unit: u.unit, total: Number(u.total) || 0, in: Number(u.stock_in) || 0, out: Number(u.stock_out) || 0 })),
             total_products: parseInt(row.total_products, 10) || 0,
             total_stock: parseFloat(row.total_stock) || 0,
             stock_in: parseFloat(row.stock_in) || 0,
@@ -156,6 +182,24 @@ export const stockLedgerRepository = {
                 [data.product_id, salonId]
             );
             if (!prodRows.length) throw new Error("Product not found in this salon");
+
+            // The product lock above makes two copies of one request take turns, so the second finds the first's entry.
+            const keyed = !!data.request_id && (await client.query(
+                `SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('stock_ledger') AND attname = 'request_id' AND NOT attisdropped`,
+            )).rows.length > 0;
+            if (keyed) {
+                const { rows: saved } = await client.query(
+                    `SELECT id, product_id, transaction_type, quantity FROM stock_ledger WHERE salon_id = $1 AND request_id = $2`,
+                    [salonId, data.request_id],
+                );
+                if (saved.length) {
+                    const same = saved[0].product_id === data.product_id && saved[0].transaction_type === data.transaction_type
+                        && Math.abs(Math.abs(Number(saved[0].quantity)) - Math.abs(data.quantity)) < 0.0005;
+                    if (!same) throw new AppError(409, "This row was already saved with different details. Check the Stock Ledger before saving again.", "REQUEST_ID_REUSED");
+                    await client.query("COMMIT");
+                    return (await this.findById(saved[0].id, salonId)) as StockLedgerEntry;
+                }
+            }
 
             const isInType = STOCK_LEDGER_IN_TYPES.includes(data.transaction_type);
             const signedQty = isInType ? Math.abs(data.quantity) : -Math.abs(data.quantity);
@@ -180,9 +224,11 @@ export const stockLedgerRepository = {
                 [
                     salonId, data.branch_id, data.product_id, data.transaction_type,
                     data.reference ?? null, signedQty, data.unit_cost ?? null,
-                    balanceAfter, data.reason ?? null, data.notes ?? null, createdBy, data.supplier_id ?? null,
+                    balanceAfter, ledgerReason(data.transaction_type, data.reason), data.notes ?? null, createdBy, data.supplier_id ?? null,
                 ]
             );
+
+            if (keyed) await client.query(`UPDATE stock_ledger SET request_id = $1 WHERE id = $2`, [data.request_id, rows[0].id]);
 
             await client.query(
                 `UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2`,
@@ -301,6 +347,12 @@ export const stockLedgerRepository = {
         if (data.supplier_id !== undefined) { sets.push(`supplier_id = $${idx++}`); values.push(data.supplier_id || null); }
         if (sets.length === 0) return this.findById(id, salonId);
 
+        // A sale's rows are found by their notes when its stock is given back, so those can't be rewritten.
+        if (data.notes !== undefined) {
+            const { rows: current } = await pool.query(`SELECT notes FROM stock_ledger WHERE id = $1 AND salon_id = $2`, [id, salonId]);
+            if (String(current[0]?.notes ?? "").startsWith("sale_id:")) throw new AppError(409, "The notes of a sale's stock entry can't be changed", "LEDGER_ENTRY_LOCKED");
+        }
+
         sets.push(`updated_at = NOW()`);
         values.push(id, salonId);
 
@@ -312,18 +364,6 @@ export const stockLedgerRepository = {
         );
         if (!rows.length) return null;
         return this.findById(id, salonId);
-    },
-
-    // Deleting a ledger row does NOT reverse its effect on products.amount —
-    // this is a correction tool for a mis-entered reference/reason row, not
-    // an undo. Reversing stock requires a new, opposite ledger entry instead
-    // so the audit trail still shows both the mistake and its correction.
-    async delete(id: string, salonId: string): Promise<boolean> {
-        const { rowCount } = await pool.query(
-            `DELETE FROM stock_ledger WHERE id = $1 AND salon_id = $2`,
-            [id, salonId]
-        );
-        return (rowCount ?? 0) > 0;
     },
 
     // Takes the stock of a completed sale's retail product lines — see stockLedgerService.deductForSale for the

@@ -12,6 +12,8 @@ export interface TransactionItemInput {
   staff_id?: string;
   /** Extra staff sharing a service line. */
   co_staff_ids?: string[];
+  /** Their percentages ({ staffId: percent }); empty means an equal split. */
+  staff_shares?: Record<string, number> | null;
   name: string;
   quantity: number;
   unit_price: number;
