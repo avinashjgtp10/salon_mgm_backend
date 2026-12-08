@@ -114,6 +114,19 @@ export const productsService = {
         const existing = await productsRepository.findById(productId, salonId);
         if (!existing) throw new AppError(404, "Product not found", "NOT_FOUND");
 
+        // A consumable that a service still uses can't be switched off: that service would keep trying to use a product that is hidden from
+        // every list and picker. It has to be taken out of those services first.
+        if (patch.is_active === false && existing.is_active !== false) {
+            const services = await productsRepository.countAssignedServices(productId);
+            if (services > 0) {
+                throw new AppError(
+                    409,
+                    `This product is assigned to ${services} service${services === 1 ? "" : "s"}, so it can't be deactivated. Remove it from ${services === 1 ? "that service" : "those services"} first.`,
+                    "PRODUCT_ASSIGNED_TO_SERVICE",
+                );
+            }
+        }
+
         const effectiveBarcode = patch.barcode !== undefined ? patch.barcode : existing.barcode;
         if (effectiveBarcode && effectiveBarcode.trim()) {
             const dupBarcode = await productsRepository.findByBarcode(effectiveBarcode.trim(), salonId, productId);
