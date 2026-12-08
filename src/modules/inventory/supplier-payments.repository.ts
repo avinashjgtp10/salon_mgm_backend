@@ -1,6 +1,7 @@
 import pool from "../../config/database";
 import { AppError } from "../../middleware/error.middleware";
-import { CreateSupplierPaymentBody, ListSupplierPaymentsFilters, SupplierPayment } from "./inventory.types";
+import { CreateSupplierPaymentBody, ListSupplierPaymentsFilters, PaymentAllocation, SupplierPayment } from "./inventory.types";
+import { hasAllocationTable } from "./payment-allocation";
 
 // Schema (supplier_payments) is NOT self-migrated from here — per project
 // policy, schema changes are never auto-run. See
@@ -20,17 +21,35 @@ export const supplierPaymentsRepository = {
         salonId: string,
         createdBy: string,
         balanceAfter?: number,
+        allocations: PaymentAllocation[] = [],
     ): Promise<SupplierPayment> {
         const stored = balanceAfter !== undefined && (await hasPaymentHistory(pool));
-        const { rows } = await pool.query(
-            `INSERT INTO supplier_payments
-               (salon_id, supplier_id, amount, payment_date, payment_method, note, created_by${stored ? ", balance_after" : ""})
-             VALUES ($1, $2, $3, $4, $5, $6, $7${stored ? ", $8" : ""})
-             RETURNING *`,
-            [salonId, supplierId, data.amount, data.payment_date, data.payment_method, data.note ?? null, createdBy,
-                ...(stored ? [balanceAfter] : [])],
-        );
-        return rows[0];
+        // The payment and the bills it was for are saved together or not at all.
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            const { rows } = await client.query(
+                `INSERT INTO supplier_payments
+                   (salon_id, supplier_id, amount, payment_date, payment_method, note, created_by${stored ? ", balance_after" : ""})
+                 VALUES ($1, $2, $3, $4, $5, $6, $7${stored ? ", $8" : ""})
+                 RETURNING *`,
+                [salonId, supplierId, data.amount, data.payment_date, data.payment_method, data.note ?? null, createdBy,
+                    ...(stored ? [balanceAfter] : [])],
+            );
+            for (const a of allocations) {
+                await client.query(
+                    `INSERT INTO supplier_payment_allocations (salon_id, payment_id, purchase_id, amount) VALUES ($1, $2, $3, $4)`,
+                    [salonId, rows[0].id, a.purchase_id, a.amount],
+                );
+            }
+            await client.query("COMMIT");
+            return rows[0];
+        } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+        } finally {
+            client.release();
+        }
     },
 
     async findById(paymentId: string, supplierId: string, salonId: string): Promise<SupplierPayment | null> {
@@ -57,6 +76,22 @@ export const supplierPaymentsRepository = {
                 )
                 : await client.query(`DELETE FROM supplier_payments WHERE id = $1 AND salon_id = $2 RETURNING *`, [previous.id, previous.salon_id]);
             if (!rows.length) throw new AppError(404, "Payment not found", "PAYMENT_NOT_FOUND");
+            // A payment made for particular bills can't keep more on them than it now is worth: take the excess back, newest bill first.
+            // (Deleting the payment removes its bill rows by itself.) Money no longer on a bill goes back to the supplier's general balance.
+            if (next && (await hasAllocationTable(client))) {
+                const { rows: held } = await client.query(
+                    `SELECT id, amount::float8 AS amount FROM supplier_payment_allocations WHERE payment_id = $1 ORDER BY created_at DESC, id DESC`,
+                    [previous.id],
+                );
+                let excess = Math.round((held.reduce((sum: number, h: any) => sum + h.amount, 0) - next.amount) * 100) / 100;
+                for (const h of held) {
+                    if (excess <= 0) break;
+                    const take = Math.min(excess, h.amount);
+                    excess = Math.round((excess - take) * 100) / 100;
+                    if (take >= h.amount) await client.query(`DELETE FROM supplier_payment_allocations WHERE id = $1`, [h.id]);
+                    else await client.query(`UPDATE supplier_payment_allocations SET amount = amount - $1 WHERE id = $2`, [take, h.id]);
+                }
+            }
             // Later payments left a balance that included this one: move them by the same difference.
             await client.query(
                 `UPDATE supplier_payments SET balance_after = balance_after + $1
