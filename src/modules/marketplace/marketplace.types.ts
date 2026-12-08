@@ -46,6 +46,8 @@ export type MarketplaceProfile = {
   // Booking policy
   max_advance_days: number;
   min_notice_hours: number;
+  // Extra minutes on top of the hours; absent until add_marketplace_min_notice_minutes.sql has run.
+  min_notice_minutes?: number;
   cancellation_notice_hours: number;
   slot_interval_minutes: number;
   // Theme — "#rrggbb" accent for the public booking page; null = built-in default.
@@ -136,6 +138,7 @@ export type UpsertAboutBody = {
 export type UpsertBookingPolicyBody = {
   max_advance_days?: number;
   min_notice_hours?: number;
+  min_notice_minutes?: number;
   cancellation_notice_hours?: number;
   slot_interval_minutes?: number;
   allow_same_day_booking?: boolean;

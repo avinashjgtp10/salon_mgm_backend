@@ -16,7 +16,7 @@ import {
   UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
-const MAX_IMAGES = 10;
+import { isVideoUrl, MAX_GALLERY_PHOTOS, MAX_GALLERY_VIDEOS } from "./galleryMedia";
 
 // ─── Helper: ensure profile exists ───────────────────────────────────────────
 
@@ -240,9 +240,11 @@ export const marketplaceService = {
       profile = await marketplaceProfileRepo.upsertEssentials(salonId, { display_name: "My Salon" });
     }
 
-    const count = await marketplaceImagesRepo.count(profile.id);
-    if (count >= MAX_IMAGES)
-      throw new AppError(400, `Maximum of ${MAX_IMAGES} images allowed`, "LIMIT_EXCEEDED");
+    const video = isVideoUrl(data.image_url);
+    const existing = await marketplaceImagesRepo.findByProfileId(profile.id);
+    const max = video ? MAX_GALLERY_VIDEOS : MAX_GALLERY_PHOTOS;
+    if (existing.filter((m) => isVideoUrl(m.image_url) === video).length >= max)
+      throw new AppError(400, `Maximum of ${max} ${video ? "videos" : "photos"} allowed`, "LIMIT_EXCEEDED");
 
     return marketplaceImagesRepo.add(profile.id, data);
   },
@@ -250,6 +252,8 @@ export const marketplaceService = {
   async setCoverImage(salonId: string, imageId: string) {
     logger.info("marketplace.setCoverImage", { salonId, imageId });
     const profile = await _ensureProfile(salonId);
+    const target = await marketplaceImagesRepo.findById(imageId, profile.id);
+    if (target && isVideoUrl(target.image_url)) throw new AppError(400, "A video can't be the cover photo", "VALIDATION_ERROR");
     const updated = await marketplaceImagesRepo.setCover(imageId, profile.id);
     if (!updated) throw new AppError(404, "Image not found", "NOT_FOUND");
     return updated;
