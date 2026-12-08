@@ -6,7 +6,11 @@ import bcrypt from "bcrypt";
 import pool from "../config/database";
 
 const EMAIL    = "pagalerutuja763@gmail.com";
-const PASSWORD = "Pagale@12";
+const PASSWORD = process.env.SUPER_ADMIN_PASSWORD ?? "";
+if (!PASSWORD) {
+  console.error("Set SUPER_ADMIN_PASSWORD before running this script.");
+  process.exit(1);
+}
 
 async function run() {
   console.log(`\nResetting super admin: ${EMAIL}\n`);
@@ -39,7 +43,6 @@ async function run() {
     }
 
     console.log(`\n   Email    : ${EMAIL}`);
-    console.log(`   Password : ${PASSWORD}`);
     console.log(`   Login at : http://localhost:5173/super-admin/login\n`);
 
   } catch (err: any) {

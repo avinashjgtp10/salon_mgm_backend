@@ -1,5 +1,6 @@
 import { AppError } from "../../middleware/error.middleware";
 import pool, { safeQuery } from "../../config/database";
+import { safeColumns } from "../../config/sql-columns";
 import logger from "../../config/logger";
 import { coStaffOf, percentsFor } from "../commission/sharedService";
 import { Sale, SaleItem, CreateSaleBody, UpdateSaleBody } from "./sales.types";
@@ -482,7 +483,8 @@ export const salesRepository = {
             // Taken first, so a checkout's stock step never reads this bill half-changed.
             const { rows: lockedRows } = await client.query(`SELECT status FROM sales WHERE id = $1 FOR UPDATE`, [id]);
 
-            const { items, ...salePatch } = patch;
+            const { items, ...rest } = patch;
+            const salePatch = safeColumns(rest, { block: ["id", "salon_id", "updated_at"] });
             // What the bill held before this save, to compare with once its lines are replaced.
             const statusBefore = lockedRows[0]?.status;
             const unitsBefore = items && items.length > 0 ? await saleProductUnits(client, id) : undefined;

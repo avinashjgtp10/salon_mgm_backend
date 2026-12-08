@@ -8,6 +8,7 @@ import { tabbyRepository } from "../tabby/tabby.repository";
 import { computeAppointmentTotals } from "../appointments/appointment-totals";
 import { getActiveTaxes } from "../settings/tax.util";
 import { getSalonTimezone } from "../../config/salonTimezone";
+import { findLiveOffers } from "../marketplace/offers";
 import { clientsRepository } from "../clients/clients.repository";
 import { generateUniqueReferralCode } from "../clients/clients.service";
 import { notificationsService } from "../notifications/notifications.service";
@@ -36,7 +37,7 @@ import { loadPublicProfile } from "./publicSalonProfile";
 // (publicSalonProfile.ts).
 async function attachPublicExtras(salon: any) {
     const aboutEnabled = salon?.about_enabled !== false;
-    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics] = await Promise.all([
+    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics, googleAds] = await Promise.all([
         bookingsRepository.findBookingPolicy(salon.id),
         bookingsRepository.findBrandKit(salon.id),
         bookingsRepository.findThemeColor(salon.id),
@@ -49,9 +50,12 @@ async function attachPublicExtras(salon: any) {
             : Promise.resolve({ amenities: [] as string[], highlights: [] as string[], values: [] as string[] }),
         bookingsRepository.findMetaPixel(salon.id),
         bookingsRepository.findGoogleAnalytics(salon.id),
+        bookingsRepository.findGoogleAds(salon.id),
     ]);
     const homeService = await bookingsRepository.findHomeServiceConfig(salon.id);
     const profile = await loadPublicProfile(salon);
+    // "Valid today" is judged by the salon's own date.
+    const offers = await findLiveOffers(salon.id, salonLocalParts(new Date(), await getSalonTimezone(salon.id)).dateStr);
     return {
         ...salon,
         // rating, reviews, opening_hours
@@ -70,7 +74,9 @@ async function attachPublicExtras(salon: any) {
         // This salon's own Meta Pixel, or null when it has none switched on.
         meta_pixel: metaPixel,
         google_analytics: googleAnalytics,
+        google_ads: googleAds,
         gallery,
+        offers,
         amenities: features.amenities,
         highlights: features.highlights,
         values: features.values,
@@ -121,6 +127,7 @@ const dayDiff = (fromYMD: string, toYMD: string): number =>
 
 type BookingPolicyInput = {
     min_notice_hours?: number | null;
+    min_notice_minutes?: number | null;
     max_advance_days?: number | null;
     allow_same_day_booking?: boolean | null;
 };
@@ -130,6 +137,16 @@ type DateWindow =
     // Minutes from the requested date's local midnight; anything at or after
     // this is within policy. 0 means the whole day is open.
     | { bookable: true; earliestMinute: number };
+
+// The salon's whole minimum notice: its hours plus the extra minutes.
+const minNoticeMinutes = (policy: BookingPolicyInput): number =>
+    Math.max(0, Number(policy.min_notice_hours) || 0) * 60 + Math.max(0, Number(policy.min_notice_minutes) || 0);
+
+// "1 hour 30 minutes", for the message a refused client reads.
+function noticeText(total: number): string {
+    const unit = (n: number, word: string) => (n > 0 ? `${n} ${word}${n === 1 ? "" : "s"}` : "");
+    return [unit(Math.floor(total / 60), "hour"), unit(total % 60, "minute")].filter(Boolean).join(" ");
+}
 
 // The one place a salon's booking window is decided — how soon is too soon,
 // how far ahead is too far — so the offered slot list and the submit-time
@@ -157,7 +174,7 @@ function resolveDateWindow(dateStr: string, policy: BookingPolicyInput, timeZone
     // Minimum notice is measured from now, so on a later date this goes
     // negative and clamps to 0 (the whole day is open); on today it also rules
     // out slots that have already gone by, even when notice is zero.
-    const noticeMinutes = Math.max(0, Number(policy.min_notice_hours) || 0) * 60;
+    const noticeMinutes = minNoticeMinutes(policy);
     return { bookable: true, earliestMinute: Math.max(0, today.minutes + noticeMinutes - daysOut * 1440) };
 }
 
@@ -766,11 +783,11 @@ export const bookingsService = {
         }
         const earliestMinute = window.earliestMinute;
         if (requested.minutes < earliestMinute) {
-            const hrs = Math.max(0, Number(policy.min_notice_hours) || 0);
+            const notice = minNoticeMinutes(policy);
             throw new AppError(
                 409,
-                hrs > 0
-                    ? `This salon needs at least ${hrs} hour${hrs === 1 ? "" : "s"} notice. Please choose a later time.`
+                notice > 0
+                    ? `This salon needs at least ${noticeText(notice)} notice. Please choose a later time.`
                     : "That time has already passed. Please choose a later time.",
                 "TOO_SOON"
             );

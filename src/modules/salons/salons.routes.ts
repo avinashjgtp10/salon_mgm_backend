@@ -3,6 +3,7 @@ import { authMiddleware } from "../../middleware/auth.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
 import { salonsController } from "./salons.controller";
 import { validateCreateSalon, validateUpdateSalon } from "./salons.validator";
+import { requireOwnSalon } from "../../middleware/salon-record";
 
 const router = Router();
 
@@ -21,7 +22,7 @@ router.get(
 
 router.get("/", authMiddleware, roleMiddleware("admin"), salonsController.listAll);
 
-router.get("/:id", authMiddleware, salonsController.getById);
+router.get("/:id", authMiddleware, requireOwnSalon, salonsController.getById);
 
 router.patch(
     "/:id",

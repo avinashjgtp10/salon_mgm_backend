@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import pool from "../../config/database";
+import { safeColumns } from "../../config/sql-columns";
 import { CreateSalonBody, UpdateSalonBody, Salon } from "./salons.types";
 import { invalidateSalonCurrency } from "../../config/currency";
 import { invalidateSalonLanguage } from "../../config/language";
@@ -480,6 +481,16 @@ const SALON_SELECT_WITH_OWNER_CONTACT = `
     FROM salons s
 `;
 
+// Columns the salon update may write. is_active, owner_id and the counters are deliberately absent.
+const EDITABLE_SALON_COLUMNS = [
+    "business_name", "business_type", "business_category", "slug", "description", "logo_url", "banner_url",
+    "email", "phone", "additional_phones", "website_url", "google_review_url",
+    "gst_number", "pan_number", "gst_registration_type",
+    "address", "address_line2", "city", "state", "country", "pincode",
+    "timezone", "currency", "language", "location_type", "team_type", "team_size", "onboarding_completed",
+    "bank_account_holder", "bank_account_number", "bank_account_type", "bank_branch", "bank_ifsc", "bank_name",
+];
+
 export const salonsRepository = {
     async findById(id: string): Promise<Salon | null> {
         const { rows } = await pool.query(`${SALON_SELECT_WITH_OWNER_CONTACT} WHERE s.id = $1`, [id]);
@@ -562,7 +573,8 @@ export const salonsRepository = {
         return rows[0];
     },
 
-    async update(id: string, patch: UpdateSalonBody): Promise<Salon> {
+    async update(id: string, body: UpdateSalonBody): Promise<Salon> {
+        const patch = safeColumns(body, { allow: EDITABLE_SALON_COLUMNS });
         const keys = Object.keys(patch) as (keyof UpdateSalonBody)[];
 
         // Nothing to update → return current

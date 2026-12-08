@@ -143,7 +143,7 @@ export const spinWheelPublicService = {
             end_date: campaign.end_date,
             salon: { id: campaign.salon_id, name: campaign.business_name, logo_url: campaign.logo_url, phone: campaign.salon_phone, country: normalizeCountryCode(campaign.salon_country) ?? null },
             // Chances and stock never leave the server.
-            slices: rewards.map((r) => ({ id: r.id, label: r.label, color: r.color })),
+            slices: rewards.map((r) => ({ id: r.id, label: r.label, color: r.color, image_url: r.image_url ?? null, kind: r.kind })),
         };
     },
 
@@ -243,6 +243,7 @@ export const spinWheelPublicService = {
                     applies_to: reward.applies_to,
                     item_ids: reward.item_ids,
                     item_name: reward.item_name,
+                    category_ids: reward.category_ids,
                     min_bill: reward.min_bill,
                     max_discount: reward.max_discount,
                     code,

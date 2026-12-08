@@ -455,8 +455,10 @@ async function tryNewEngineRule(params: {
     // Share of the bill received so far; scales a flat per-sale amount so a half-paid bill earns half of it.
     // A shared service reduces it further, so the people sharing split that amount.
     paidRatio: number;
+    // The same share of the bill received, NOT reduced for a shared service (see targetJustReached).
+    billRatio: number;
 }): Promise<boolean> {
-    const { salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio } = params;
+    const { salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio, billRatio } = params;
     // services/products/memberships/packages map 1:1 onto the new engine's source enum
     const source = category as "services" | "products" | "memberships" | "packages";
 
@@ -536,6 +538,8 @@ async function tryNewEngineRule(params: {
     // ── Threshold gate (applies to all 3 types) ──────────────────────────────────
     // "They receive [rate] when they generate [condition_target] based on [condition_metric]"
     let periodMetric: number | null = null;
+    // True for the one sale that takes this person's own total up to the condition target.
+    let targetJustReached = false;
     if (rule.condition_target && rule.condition_metric) {
         const salonTz = await getSalonTimezone(salonId);
         // The threshold window follows the rule's Payout Frequency: a Daily rule's
@@ -601,6 +605,7 @@ async function tryNewEngineRule(params: {
             });
             return true; // handled — just didn't earn anything yet
         }
+        targetJustReached = priorMetric < Number(rule.condition_target);
     }
 
     const rate = Number(rule.rate);
@@ -662,7 +667,8 @@ async function tryNewEngineRule(params: {
     // percentage / fixed
     const commissionAmount = rule.type === "percentage"
         ? parseFloat((revenue * rate / 100).toFixed(2))
-        : parseFloat((rate * paidRatio).toFixed(2));
+        // The target is each person's own, so reaching it pays their whole amount even on a shared service.
+        : parseFloat((rate * (targetJustReached ? billRatio : paidRatio)).toFixed(2));
 
     if (commissionAmount > 0) {
         inserts.push(
@@ -1066,7 +1072,7 @@ export const commissionCalculationService = {
                     // fall through to the legacy path below. ──────────────────────────────────
                     if (category !== "gift_cards" && category !== "cancellation") {
                         const handled = await tryNewEngineRule({
-                            salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio: ratio * flatShare,
+                            salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio: ratio * flatShare, billRatio: ratio,
                         });
                         if (handled) continue;
                     }

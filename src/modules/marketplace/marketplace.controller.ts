@@ -6,7 +6,7 @@ import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import {
     UpsertEssentialsBody, UpsertAboutBody,     UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
     UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
-    UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
+    UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
 type AuthRequest = Request & { user?: { userId: string; role?: string; salonId?: string } };
@@ -86,6 +86,14 @@ export const marketplaceController = {
         } catch (err) { return next(err); }
     },
 
+    // ── Google Ads ───────────────────────────────────────────────────────────────
+    async upsertGoogleAds(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const data = await marketplaceService.upsertGoogleAds(getSalonId(req), req.body as UpsertGoogleAdsBody);
+            return sendSuccess(res, 200, data, "Google Ads settings saved");
+        } catch (err) { return next(err); }
+    },
+
     // ── Google Analytics ─────────────────────────────────────────────────────────
     async upsertGoogleAnalytics(req: AuthRequest, res: Response, next: NextFunction) {
         try {
@@ -162,6 +170,17 @@ export const marketplaceController = {
             if (!imageUrl) throw new AppError(400, "No image provided", "VALIDATION_ERROR");
             const data = await marketplaceService.addImage(salonId, { image_url: imageUrl });
             return sendSuccess(res, 201, data, "Image added");
+        } catch (err) { return next(err); }
+    },
+
+    async addVideo(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const file = (req as any).file as Express.Multer.File | undefined;
+            if (!file) throw new AppError(400, "No video provided", "VALIDATION_ERROR");
+            const salonId = await getSalonId(req);
+            const url = await uploadAvatarToS3(file.path, `${salonId}-gallery-${Date.now()}`, file.mimetype, "gallery");
+            const data = await marketplaceService.addImage(salonId, { image_url: url });
+            return sendSuccess(res, 201, data, "Video added");
         } catch (err) { return next(err); }
     },
 

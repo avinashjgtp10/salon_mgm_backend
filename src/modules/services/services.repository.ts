@@ -1,4 +1,5 @@
 import pool from "../../config/database";
+import { safeColumns } from "../../config/sql-columns";
 import { AppError } from "../../middleware/error.middleware";
 import {
   AddOnGroup,
@@ -470,7 +471,8 @@ export const servicesRepository = {
     return rows[0];
   },
 
-  async updateAddOnGroup(groupId: string, patch: UpdateAddOnGroupBody): Promise<AddOnGroup> {
+  async updateAddOnGroup(groupId: string, body: UpdateAddOnGroupBody): Promise<AddOnGroup> {
+    const patch = safeColumns(body, { block: ["id", "service_id", "created_at", "updated_at"] });
     const keys = Object.keys(patch) as (keyof UpdateAddOnGroupBody)[];
     if (!keys.length) {
       const { rows } = await pool.query(`SELECT * FROM service_add_on_groups WHERE id = $1`, [groupId]);
@@ -500,7 +502,8 @@ export const servicesRepository = {
     return rows[0];
   },
 
-  async updateAddOnOption(optionId: string, patch: UpdateAddOnOptionBody): Promise<AddOnOption> {
+  async updateAddOnOption(optionId: string, body: UpdateAddOnOptionBody): Promise<AddOnOption> {
+    const patch = safeColumns(body, { block: ["id", "add_on_group_id", "created_at", "updated_at"] });
     const keys = Object.keys(patch) as (keyof UpdateAddOnOptionBody)[];
     if (!keys.length) {
       const { rows } = await pool.query(`SELECT * FROM service_add_on_options WHERE id = $1`, [optionId]);
@@ -674,8 +677,7 @@ export const bundlesRepository = {
   },
 
   async update(id: string, patch: UpdateBundleBody, salonId: string): Promise<Bundle> {
-    const normalized: Record<string, unknown> = { ...patch };
-    delete normalized.service_ids;
+    const normalized: Record<string, unknown> = safeColumns(patch, { block: ["id", "salon_id", "service_ids", "created_at", "updated_at"] });
 
     const keys = Object.keys(normalized);
     if (!keys.length) {
