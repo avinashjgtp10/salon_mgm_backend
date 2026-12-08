@@ -98,6 +98,17 @@ export const suppliersService = {
         logger.info("suppliersService.delete called", { supplierId, requesterUserId, requesterRole });
         const existing = await suppliersRepository.findById(supplierId, salonId);
         if (!existing) throw new AppError(404, "Supplier not found", "NOT_FOUND");
+        // Pre-check instead of letting Postgres reject with a generic FK error, so the
+        // user is told exactly which records block the delete and where to remove them.
+        const dep = await suppliersRepository.countDependents(supplierId);
+        const blockers: string[] = [];
+        if (dep.payments) blockers.push(`${dep.payments} recorded payment(s) - open the supplier's Payments tab and delete them (the amount becomes owed again)`);
+        if (dep.bills) blockers.push(`${dep.bills} purchase bill(s) - delete them from the supplier's Bills tab`);
+        if (dep.orders) blockers.push(`${dep.orders} order(s) - delete or cancel them under Order Stock`);
+        if (dep.products) blockers.push(`${dep.products} linked product(s) - unlink them from the products`);
+        if (blockers.length) {
+            throw new AppError(409, `This supplier can't be deleted yet. Remove these first: ${blockers.join("; ")}.`, "SUPPLIER_IN_USE", dep);
+        }
         await suppliersRepository.delete(supplierId, salonId);
         logger.info("suppliersService.delete success", { supplierId });
     },
