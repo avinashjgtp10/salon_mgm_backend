@@ -13,7 +13,7 @@ import {
   UpsertEssentialsBody, UpsertAboutBody, 
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
   UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
-  UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
+  UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
 const MAX_IMAGES = 10;
@@ -186,6 +186,24 @@ export const marketplaceService = {
       if (err?.code === "42703") {
         // Migration/add_google_analytics.sql not run on this database.
         throw new AppError(503, "Google Analytics isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
+  },
+
+  // ── Google Ads ──────────────────────────────────────────────────────────────
+
+  async upsertGoogleAds(salonId: string, data: UpsertGoogleAdsBody) {
+    logger.info("marketplace.upsertGoogleAds", { salonId, enabled: data.google_ads_enabled });
+    await _ensureProfile(salonId);
+    try {
+      const updated = await marketplaceProfileRepo.upsertGoogleAds(salonId, data);
+      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
+      return updated;
+    } catch (err: any) {
+      if (err?.code === "42703") {
+        // Migration/add_google_ads.sql not run on this database.
+        throw new AppError(503, "Google Ads tracking isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
       }
       throw err;
     }

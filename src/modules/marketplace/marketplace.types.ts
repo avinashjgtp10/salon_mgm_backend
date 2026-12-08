@@ -68,6 +68,10 @@ export type MarketplaceProfile = {
   ga_measurement_id?: string | null;
   ga_enabled?: boolean;
   ga_require_consent?: boolean;
+  // Google Ads booking conversion — optional until Migration/add_google_ads.sql has run.
+  google_ads_tag_id?: string | null;
+  google_ads_conversion_label?: string | null;
+  google_ads_enabled?: boolean;
   // Status
   is_published: boolean;
   created_at: string;
@@ -100,6 +104,14 @@ export type UpsertGoogleAnalyticsBody = {
   ga_enabled: boolean;
   /** Ask the visitor before loading anything from Google. */
   ga_require_consent: boolean;
+};
+
+export type UpsertGoogleAdsBody = {
+  /** "AW-123456789"; null = none saved. */
+  google_ads_tag_id: string | null;
+  /** Case-sensitive, as Google Ads gives it; null = none saved. */
+  google_ads_conversion_label: string | null;
+  google_ads_enabled: boolean;
 };
 
 export type UpsertThemeBody = {

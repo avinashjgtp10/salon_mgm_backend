@@ -4,7 +4,7 @@ import {
   MarketplaceImage, MarketplaceFeature,
   UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody,
-  UpsertFeaturesBody, UpsertBookingPolicyBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
+  UpsertFeaturesBody, UpsertBookingPolicyBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
 // See bookings.repository.ts for why this guard exists — same unrun-migration
@@ -119,6 +119,17 @@ export const marketplaceProfileRepo = {
          SET ga_measurement_id = $1, ga_enabled = $2, ga_require_consent = $3, updated_at = NOW()
        WHERE salon_id = $4 RETURNING *`,
       [data.ga_measurement_id, data.ga_enabled, data.ga_require_consent, salonId]
+    );
+    return rows[0] || null;
+  },
+
+  // Google Ads settings. Same contract as upsertTheme.
+  async upsertGoogleAds(salonId: string, data: UpsertGoogleAdsBody): Promise<MarketplaceProfile | null> {
+    const { rows } = await pool.query(
+      `UPDATE marketplace_profiles
+         SET google_ads_tag_id = $1, google_ads_conversion_label = $2, google_ads_enabled = $3, updated_at = NOW()
+       WHERE salon_id = $4 RETURNING *`,
+      [data.google_ads_tag_id, data.google_ads_conversion_label, data.google_ads_enabled, salonId]
     );
     return rows[0] || null;
   },
