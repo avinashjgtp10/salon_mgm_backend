@@ -6,7 +6,6 @@ import { requirePermission } from '../../../../middleware/permission.middleware'
 import { requireModule } from '../../../../middleware/moduleLock.middleware'
 import { validateBody } from '../../../../middleware/validation.middleware'
 import { inboxController } from './inbox.controller'
-import { flowsController } from '../flows/flows.controller'
 import { sendReplySchema, sendTemplateSchema } from './inbox.validator'
 
 const router = Router()
@@ -63,7 +62,5 @@ router.post('/conversations/:phone/reply', auth, replyToConversation, validateBo
 // (the only message type Meta allows once the 24hr window has closed)
 router.post('/conversations/:phone/template', auth, replyToConversation, validateBody(sendTemplateSchema), inboxController.sendTemplate)
 
-// POST /api/v1/inbox/conversations/:phone/flow - send the booking form (WhatsApp Flow)
-router.post('/conversations/:phone/flow', auth, replyToConversation, flowsController.sendBooking)
 
 export default router
