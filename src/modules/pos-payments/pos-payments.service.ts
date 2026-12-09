@@ -24,6 +24,9 @@ import {
 import type { Payment } from '../payments/payments.types';
 import { getSalonMoneyFormatter, formatSalonMoney } from "../../config/currency";
 
+// One "still pending" / "outcome unknown" trace row per request per hour.
+const POLL_TRACE_THROTTLE_MINUTES = 60;
+
 const AMOUNT_TOLERANCE = 0.5; // rupees — guards against float/rounding noise, not real mismatches
 // Provider statuses that prove no money moved — the only basis for marking a
 // provider-backed request CANCELLED.
@@ -280,11 +283,26 @@ export const posPaymentsService = {
     // ordinary "still processing" answer doesn't write a row on every poll —
     // the frontend polls far too often for that, and the per-call log line in
     // logs/ already carries every single exchange with its result code.
+    //
+    // Throttled to one row per type per hour. For a request that resolves
+    // normally these codes appear a handful of times and every one is kept.
+    // For a request the provider never resolves they are the STEADY STATE —
+    // Paytm answers 0404 on every poll forever — so writing one row per poll
+    // turns a stuck request into an unbounded table: two of them on dev wrote
+    // 43,604 rows, 98.6% of pos_payment_events. The evidence the checklist
+    // asks for is "we read this as still pending and did not finalise early",
+    // which one row an hour shows just as well as 80 of them, and the
+    // per-call log line in logs/ still carries every single exchange.
     const rawDetail = (live.raw ?? {}) as { retryable?: boolean; outcomeUnknown?: boolean; reason?: string };
     if (rawDetail.retryable || rawDetail.outcomeUnknown) {
-      await posPaymentsRepository
-        .addEvent(request.id, rawDetail.retryable ? 'STATUS_PENDING_RETRYABLE' : 'STATUS_OUTCOME_UNKNOWN', request.status, request.status, live.raw)
-        .catch((err: any) => logger.warn('[pos-payments] could not record the poll result', { requestId: request.id, message: err?.message }));
+      const eventType = rawDetail.retryable ? 'STATUS_PENDING_RETRYABLE' : 'STATUS_OUTCOME_UNKNOWN';
+      try {
+        if (!await posPaymentsRepository.hasEventSince(request.id, eventType, POLL_TRACE_THROTTLE_MINUTES)) {
+          await posPaymentsRepository.addEvent(request.id, eventType, request.status, request.status, live.raw);
+        }
+      } catch (err: any) {
+        logger.warn('[pos-payments] could not record the poll result', { requestId: request.id, message: err?.message });
+      }
     }
 
     if (live.status === request.status) return request; // no change
