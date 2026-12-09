@@ -11,11 +11,7 @@ import bcrypt from "bcrypt";
 import pool from "../config/database";
 
 const TARGET_EMAIL = "avinash@salonox.com";
-const NEW_PASSWORD = process.env.SUPER_ADMIN_PASSWORD ?? "";
-if (!NEW_PASSWORD) {
-  console.error("Set SUPER_ADMIN_PASSWORD before running this script.");
-  process.exit(1);
-}
+const NEW_PASSWORD = "admin2702";
 
 async function run() {
   console.log("\n🔧 Updating super admin credentials...\n");
@@ -63,6 +59,7 @@ async function run() {
 
     await client.query("COMMIT");
     console.log(`   Email    : ${TARGET_EMAIL}`);
+    console.log(`   Password : ${NEW_PASSWORD}`);
     console.log(`   Role     : super_admin\n`);
 
   } catch (err: any) {

@@ -1249,8 +1249,7 @@ export const appointmentsService = {
                 const items = appointmentConsumablesService.collectServiceRowItems(newConsumableRows);
                 if (items.length) {
                     applyConsumableChange = () => appointmentConsumablesService.completeAppointment(
-                        { rows: newConsumableRows!, salonId: existing.salon_id, branchId, bookingId: appointmentId, userId: params.requesterUserId,
-                          scheduledAt: (patch as { scheduled_at?: Date | string }).scheduled_at ?? existing.scheduled_at }
+                        { rows: newConsumableRows!, salonId: existing.salon_id, branchId, bookingId: appointmentId, userId: params.requesterUserId }
                     );
                 }
             } else if (hadPriorDeduction && branchId) {

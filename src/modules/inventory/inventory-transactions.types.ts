@@ -63,6 +63,4 @@ export type InventoryTransactionParams = {
   // zero — a future retail migration onto this engine would pass true here
   // to preserve that, not because floor-at-zero is the right default.
   allowNegative?: boolean;
-  /** When the stock really moved, for a sale dated in the past (Quick Sale on an earlier date). Left out = now. */
-  occurredAt?: Date | string;
 };

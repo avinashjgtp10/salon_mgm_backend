@@ -98,17 +98,6 @@ export const suppliersService = {
         logger.info("suppliersService.delete called", { supplierId, requesterUserId, requesterRole });
         const existing = await suppliersRepository.findById(supplierId, salonId);
         if (!existing) throw new AppError(404, "Supplier not found", "NOT_FOUND");
-        // Pre-check instead of letting Postgres reject with a generic FK error, so the
-        // user is told exactly which records block the delete and where to remove them.
-        const dep = await suppliersRepository.countDependents(supplierId);
-        const blockers: string[] = [];
-        if (dep.payments) blockers.push(`${dep.payments} recorded payment(s) - open the supplier's Payments tab and delete them (the amount becomes owed again)`);
-        if (dep.bills) blockers.push(`${dep.bills} purchase bill(s) - delete them from the supplier's Bills tab`);
-        if (dep.orders) blockers.push(`${dep.orders} order(s) - delete or cancel them under Order Stock`);
-        if (dep.products) blockers.push(`${dep.products} linked product(s) - unlink them from the products`);
-        if (blockers.length) {
-            throw new AppError(409, `This supplier can't be deleted yet. Remove these first: ${blockers.join("; ")}.`, "SUPPLIER_IN_USE", dep);
-        }
         await suppliersRepository.delete(supplierId, salonId);
         logger.info("suppliersService.delete success", { supplierId });
     },
@@ -248,13 +237,6 @@ export const consumableUsageService = {
 // inventoryTransactionsRepository above. This layer just knows how to turn
 // appointment_service_consumables rows into inventory-engine calls.
 
-/** The sale's date when it is in the past, so usage is recorded on that day; nothing for today or a future booking (those are "now"). */
-export function pastDateOrUndefined(scheduledAt?: Date | string | null): Date | undefined {
-    if (!scheduledAt) return undefined;
-    const when = new Date(scheduledAt);
-    return Number.isNaN(when.getTime()) || when.getTime() >= Date.now() ? undefined : when;
-}
-
 export const appointmentConsumablesService = {
     // Resolves which branch to attribute a stock movement to when the caller
     // doesn't already have one on hand — mirrors the "main branch, else
@@ -296,7 +278,7 @@ export const appointmentConsumablesService = {
     // own first-time-paid edge case has no shared transaction to join; see
     // its call site for why that's an accepted, logged-not-silent tradeoff).
     async completeAppointment(
-        params: { rows: AppointmentServiceConsumableRow[]; salonId: string; branchId: string; bookingId: string; userId: string; scheduledAt?: Date | string | null },
+        params: { rows: AppointmentServiceConsumableRow[]; salonId: string; branchId: string; bookingId: string; userId: string },
         txClient?: PoolClient
     ): Promise<void> {
         const items = appointmentConsumablesService.collectServiceRowItems(params.rows);
@@ -304,8 +286,6 @@ export const appointmentConsumablesService = {
         await inventoryTransactionsRepository.deduct(
             {
                 reason: "consumable_usage",
-                // A sale dated in the past (Quick Sale on an earlier date) uses stock on THAT date, not today.
-                occurredAt: pastDateOrUndefined(params.scheduledAt),
                 items,
                 salonId: params.salonId,
                 branchId: params.branchId,

@@ -67,13 +67,13 @@ describe("bookingVisitsRepository", () => {
     it("splits the counts into everyone and Meta ad visitors", async () => {
         query
             .mockResolvedValueOnce({ rows: [
-                { from_meta_ad: false, visits: 10, saw_services: 8, reached_confirm: 4, booked: 2, completed: 1 },
-                { from_meta_ad: true, visits: 5, saw_services: 5, reached_confirm: 2, booked: 1, completed: 1 },
+                { from_meta_ad: false, visits: 10, saw_services: 8, reached_confirm: 4, booked: 2 },
+                { from_meta_ad: true, visits: 5, saw_services: 5, reached_confirm: 2, booked: 1 },
             ] })
             .mockResolvedValueOnce({ rows: [{ since: "2026-11-30" }] });
         await expect(bookingVisitsRepository.stats(SALON, null, null, "Asia/Kolkata")).resolves.toEqual({
-            all: { visits: 15, saw_services: 13, reached_confirm: 6, booked: 3, completed: 2 },
-            meta_ads: { visits: 5, saw_services: 5, reached_confirm: 2, booked: 1, completed: 1 },
+            all: { visits: 15, saw_services: 13, reached_confirm: 6, booked: 3 },
+            meta_ads: { visits: 5, saw_services: 5, reached_confirm: 2, booked: 1 },
             counting_since: "2026-11-30",
         });
     });

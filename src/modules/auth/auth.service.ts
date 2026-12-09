@@ -5,7 +5,6 @@ import { AppError } from "../../middleware/error.middleware";
 import { authRepository } from "./auth.repository";
 import { issueSessionTokens, refreshExpiryDate } from "./session.util";
 import { clientActivityTracker } from "../client-activity/client-activity.tracker";
-import { activityLogsRepository } from "../activity-logs/activity-logs.repository";
 import type { RegisterBody, LoginBody, ClientType, GoogleNativeLoginBody } from "./auth.types";
 import { generateOtp, hashOtp, compareOtp, otpExpiry } from "../utils/otp.util";
 import { emailService } from "../utils/email.service";
@@ -433,9 +432,6 @@ export const authService = {
     await authRepository.deleteRefreshToken(refreshToken);
     if (session?.user_id) {
       void clientActivityTracker.recordLogout({ userId: String(session.user_id), platform: session.client_type === "mobile" ? "app" : "web" });
-      // A super admin ending a "login as" session is not the salon user signing out, so it is not shown to the salon.
-      const impersonated = (jwt.decode(refreshToken) as { impersonatedBy?: string } | null)?.impersonatedBy === "super_admin";
-      if (!impersonated) void activityLogsRepository.recordSession({ userId: String(session.user_id), action: "logout" });
     }
     logger.debug("[authService.logout] Refresh token deleted");
     return { message: "Logged out" };
@@ -967,14 +963,7 @@ export const authService = {
       await authRepository.attachGoogleIdentity(user.id, profile);
     }
 
-    // Same deactivation checks as password login.
-    if (user.is_active === false) {
-      throw new AppError(403, "User is inactive", "USER_INACTIVE");
-    }
     const salonId = await authRepository.findSalonIdByUserId(user.id);
-    if (salonId && (await salonsRepository.findById(salonId))?.is_active === false) {
-      throw new AppError(403, "Your account is deactivated. Kindly contact the Salonox team.", "SALON_INACTIVE");
-    }
     const { accessToken, refreshToken } = await issueSessionTokens({
       userId: user.id, role: user.role, salonId, kickOthers: true,
     });

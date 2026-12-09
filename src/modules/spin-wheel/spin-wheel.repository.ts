@@ -12,7 +12,6 @@ const CAMPAIGN_COLUMNS = `
 const ENTRY_COLUMNS = `
     e.id, e.campaign_id, e.salon_id, e.reward_id, e.client_id, e.is_new_client, e.name, e.phone_country_code,
     e.phone_number, e.email, e.kind, e.label, e.value, e.applies_to, e.item_ids, e.item_name,
-    to_jsonb(e) -> 'category_ids' AS category_ids,
     e.min_bill, e.max_discount, e.code, e.valid_from::text AS valid_from,
     e.expires_at::text AS expires_at, e.status, e.redeemed_at, e.redeemed_appointment_id, e.redeemed_amount, e.created_at`;
 
@@ -27,7 +26,6 @@ const mapReward = (r: any) => ({
     max_discount: toNumber(r.max_discount),
     applies_to: r.applies_to ?? "bill",
     item_ids: Array.isArray(r.item_ids) ? r.item_ids : [],
-    category_ids: Array.isArray(r.category_ids) ? r.category_ids : [],
 });
 
 const mapEntry = (r: any) => ({
@@ -37,15 +35,12 @@ const mapEntry = (r: any) => ({
     max_discount: toNumber(r.max_discount),
     redeemed_amount: toNumber(r.redeemed_amount),
     item_ids: Array.isArray(r.item_ids) ? r.item_ids : [],
-    category_ids: Array.isArray(r.category_ids) ? r.category_ids : [],
 });
 
 const REWARD_FIELDS = [
     "label", "kind", "value", "applies_to", "item_ids", "item_name", "probability", "stock",
-    "min_bill", "max_discount", "color", "sort_order", "is_active", "category_ids", "image_url",
+    "min_bill", "max_discount", "color", "sort_order", "is_active",
 ] as const;
-
-const JSON_FIELDS = new Set(["item_ids", "category_ids"]);
 
 const CAMPAIGN_FIELDS = [
     "name", "description", "heading", "banner_url", "terms", "start_date", "end_date", "allow_existing_clients",
@@ -53,16 +48,6 @@ const CAMPAIGN_FIELDS = [
 ] as const;
 
 export const spinWheelRepository = {
-    /** The salon's services or products that are in any of these categories right now. */
-    async itemIdsInCategories(salonId: string, type: "service" | "product", categoryIds: string[]): Promise<string[]> {
-        const table = type === "product" ? "products" : "services";
-        const { rows } = await pool.query(
-            `SELECT id::text AS id FROM ${table} WHERE salon_id = $1 AND category_id::text = ANY($2::text[])`,
-            [salonId, categoryIds],
-        );
-        return rows.map((r) => r.id);
-    },
-
     async list(salonId: string) {
         const { rows } = await pool.query(
             `SELECT ${CAMPAIGN_COLUMNS},
@@ -143,7 +128,7 @@ export const spinWheelRepository = {
     async saveRewards(db: Db, campaignId: string, rewards: Record<string, any>[]) {
         const kept: string[] = [];
         for (const reward of rewards) {
-            const values = REWARD_FIELDS.map((f) => (JSON_FIELDS.has(f) ? JSON.stringify(reward[f] ?? []) : reward[f]));
+            const values = REWARD_FIELDS.map((f) => (f === "item_ids" ? JSON.stringify(reward[f] ?? []) : reward[f]));
             if (reward.id) {
                 const sets = REWARD_FIELDS.map((f, i) => `${f} = $${i + 3}`).join(", ");
                 const { rowCount } = await db.query(
@@ -254,7 +239,7 @@ export const spinWheelRepository = {
 
     async insertEntry(db: Db, data: Record<string, any>) {
         const columns = Object.keys(data);
-        const values = columns.map((c) => (JSON_FIELDS.has(c) ? JSON.stringify(data[c] ?? []) : data[c]));
+        const values = columns.map((c) => (c === "item_ids" ? JSON.stringify(data[c] ?? []) : data[c]));
         const { rows } = await db.query(
             `INSERT INTO spin_entries (${columns.join(",")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(",")}) RETURNING id`,
             values,

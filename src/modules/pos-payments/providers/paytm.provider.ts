@@ -22,38 +22,19 @@ export type PaytmCredentials = {
   merchantKey: string;
 };
 
-export type PaytmEnvironment = 'sandbox' | 'production';
-
-// Sandbox hosts are verified working. All three live on securegw-stage.paytm.in
-// — the host Paytm supplied with the staging credentials. The paytmpayments.in
-// host sale/status used until 2026-11-14 answers a bare HTTP 404 on both paths:
-// no ECR envelope, no resultInfo, so testConnection reported "could not reach
-// Paytm (HTTP 404)" and every sale would have failed the same way. Not to be
-// confused with Paytm's own result code 0404 ("transaction doesn't exist"),
-// which arrives inside a 200 body and is the expected answer to a probe.
-//
-// Production hosts VERIFIED 2026-12-08 against the client's live MID/TID:
-// Status Enquiry on securegw-edc.paytmpayments.in answered 0404 ("transaction
-// doesn't exist") and Abort on securegw-edc.paytm.com answered 1851 ("No txn
-// found to abort") — both mean Paytm parsed the ECR envelope and verified the
-// checksum against the live Merchant Key, so signing and routing are correct.
-// The hosts are deliberately NOT uniform: abort is on paytm.com while
-// sale/status are on paytmpayments.in. That looks like a typo and is not —
-// do not "tidy" them onto one domain.
-// Sale shares the status host and was not exercised, because a Sale would
-// queue a real charge on a real terminal; confirm it with one minimal test
-// payment at the counter before the client takes live money.
-const ECR_ENDPOINTS: Record<PaytmEnvironment, { sale: string; status: string; abort: string }> = {
-  sandbox: {
-    sale: 'https://securegw-stage.paytm.in/ecr/payment/request',
-    status: 'https://securegw-stage.paytm.in/ecr/V2/payment/status',
-    abort: 'https://securegw-stage.paytm.in/ecr/abort/txn',
-  },
-  production: {
-    sale: 'https://securegw-edc.paytmpayments.in/ecr/payment/request',
-    status: 'https://securegw-edc.paytmpayments.in/ecr/V2/payment/status',
-    abort: 'https://securegw-edc.paytm.com/ecr/abort/txn',
-  },
+// Staging-only Paytm EDC integration. Sale/Status use the supplied staging
+// documentation host; Abort retains its existing staging endpoint.
+// All three live on securegw-stage.paytm.in — the host Paytm supplied with the
+// staging credentials. The paytmpayments.in host these first two used answers
+// a bare HTTP 404 on both paths (verified 2026-11-14): no ECR envelope, no
+// resultInfo, so testConnection reported "could not reach Paytm (HTTP 404)"
+// and every sale would have failed the same way. Not to be confused with
+// Paytm's own result code 0404 ("transaction doesn't exist"), which arrives
+// inside a 200 body and is the expected answer to a connection probe.
+const ECR_ENDPOINTS = {
+  sale: 'https://securegw-stage.paytm.in/ecr/payment/request',
+  status: 'https://securegw-stage.paytm.in/ecr/V2/payment/status',
+  abort: 'https://securegw-stage.paytm.in/ecr/abort/txn',
 };
 const ECR_CHANNEL_ID = 'EDC';
 const ECR_VERSION = '3.1';
@@ -288,9 +269,8 @@ export function interpretConnectionProbe(data: any, tid: string): { ok: boolean;
 export class PaytmProvider implements PaymentProvider {
   private readonly ecrUrls: { sale: string; status: string; abort: string };
   private readonly creds: PaytmCredentials;
-  private readonly environment: PaytmEnvironment;
 
-  constructor(credentials: ProviderCredentials, environment: PaytmEnvironment = 'sandbox') {
+  constructor(credentials: ProviderCredentials) {
     const mid = String(credentials.mid ?? '').trim();
     const merchantKey = String(credentials.merchantKey ?? '');
     if (!mid || !merchantKey) {
@@ -306,10 +286,7 @@ export class PaytmProvider implements PaymentProvider {
       throw new Error('Paytm merchantKey must be exactly 16 characters');
     }
     this.creds = { mid, merchantKey };
-    // Anything but an explicit 'production' stays on sandbox: an unrecognised
-    // stored value must never silently put a real charge through a terminal.
-    this.environment = environment === 'production' ? 'production' : 'sandbox';
-    this.ecrUrls = ECR_ENDPOINTS[this.environment];
+    this.ecrUrls = ECR_ENDPOINTS;
   }
 
   /**
@@ -626,7 +603,7 @@ export class PaytmProvider implements PaymentProvider {
    * is online, and the message says so.
    */
   async testConnection(options: { terminalProviderIds?: string[] } = {}): Promise<{ ok: boolean; message: string }> {
-    const mode = this.environment === 'production' ? 'Live (production)' : 'Test (sandbox)';
+    const mode = 'Test (sandbox)';
     const tids = [...new Set((options.terminalProviderIds ?? []).map((t) => t.trim()).filter(Boolean))].slice(0, 5);
     if (tids.length === 0) {
       return { ok: false, message: 'Add an active terminal with its TID first — Paytm can only be tested against a real TID.' };

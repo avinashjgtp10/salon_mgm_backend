@@ -15,8 +15,6 @@ export interface VisitCounts {
     saw_services: number;
     reached_confirm: number;
     booked: number;
-    /** Booked visits whose client came: the appointment has been billed (paid or part paid). */
-    completed: number;
 }
 
 export interface VisitStats {
@@ -38,7 +36,7 @@ async function ignoreUncountable(write: Promise<unknown>): Promise<void> {
     }
 }
 
-const noCounts = (): VisitCounts => ({ visits: 0, saw_services: 0, reached_confirm: 0, booked: 0, completed: 0 });
+const noCounts = (): VisitCounts => ({ visits: 0, saw_services: 0, reached_confirm: 0, booked: 0 });
 
 export const bookingVisitsRepository = {
     record(salonId: string, visitId: string, step: VisitStep, fromMetaAd: boolean): Promise<void> {
@@ -80,12 +78,8 @@ export const bookingVisitsRepository = {
                         COUNT(*)::int            AS visits,
                         COUNT(services_at)::int  AS saw_services,
                         COUNT(confirm_at)::int   AS reached_confirm,
-                        COUNT(booked_at)::int    AS booked,
-                        COUNT(*) FILTER (WHERE booked_at IS NOT NULL AND EXISTS (
-                            SELECT 1 FROM appointments a
-                             WHERE a.id = v.appointment_id AND a.salon_id = v.salon_id AND a.status IN ('paid', 'partial')
-                        ))::int AS completed
-                   FROM booking_page_visits v
+                        COUNT(booked_at)::int    AS booked
+                   FROM booking_page_visits
                   WHERE salon_id = $1
                     AND ($2::date IS NULL OR first_seen_at >= ($2::date::timestamp AT TIME ZONE $4::text))
                     AND ($3::date IS NULL OR first_seen_at <  (($3::date + 1)::timestamp AT TIME ZONE $4::text))

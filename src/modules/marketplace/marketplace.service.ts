@@ -13,10 +13,10 @@ import {
   UpsertEssentialsBody, UpsertAboutBody, 
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
   UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
-  UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
+  UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
 } from "./marketplace.types";
 
-import { isVideoUrl, MAX_GALLERY_PHOTOS, MAX_GALLERY_VIDEOS } from "./galleryMedia";
+const MAX_IMAGES = 10;
 
 // ─── Helper: ensure profile exists ───────────────────────────────────────────
 
@@ -191,24 +191,6 @@ export const marketplaceService = {
     }
   },
 
-  // ── Google Ads ──────────────────────────────────────────────────────────────
-
-  async upsertGoogleAds(salonId: string, data: UpsertGoogleAdsBody) {
-    logger.info("marketplace.upsertGoogleAds", { salonId, enabled: data.google_ads_enabled });
-    await _ensureProfile(salonId);
-    try {
-      const updated = await marketplaceProfileRepo.upsertGoogleAds(salonId, data);
-      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
-      return updated;
-    } catch (err: any) {
-      if (err?.code === "42703") {
-        // Migration/add_google_ads.sql not run on this database.
-        throw new AppError(503, "Google Ads tracking isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
-      }
-      throw err;
-    }
-  },
-
   // ── Working Hours ───────────────────────────────────────────────────────────
 
   async getWorkingHours(salonId: string) {
@@ -240,11 +222,9 @@ export const marketplaceService = {
       profile = await marketplaceProfileRepo.upsertEssentials(salonId, { display_name: "My Salon" });
     }
 
-    const video = isVideoUrl(data.image_url);
-    const existing = await marketplaceImagesRepo.findByProfileId(profile.id);
-    const max = video ? MAX_GALLERY_VIDEOS : MAX_GALLERY_PHOTOS;
-    if (existing.filter((m) => isVideoUrl(m.image_url) === video).length >= max)
-      throw new AppError(400, `Maximum of ${max} ${video ? "videos" : "photos"} allowed`, "LIMIT_EXCEEDED");
+    const count = await marketplaceImagesRepo.count(profile.id);
+    if (count >= MAX_IMAGES)
+      throw new AppError(400, `Maximum of ${MAX_IMAGES} images allowed`, "LIMIT_EXCEEDED");
 
     return marketplaceImagesRepo.add(profile.id, data);
   },
@@ -252,8 +232,6 @@ export const marketplaceService = {
   async setCoverImage(salonId: string, imageId: string) {
     logger.info("marketplace.setCoverImage", { salonId, imageId });
     const profile = await _ensureProfile(salonId);
-    const target = await marketplaceImagesRepo.findById(imageId, profile.id);
-    if (target && isVideoUrl(target.image_url)) throw new AppError(400, "A video can't be the cover photo", "VALIDATION_ERROR");
     const updated = await marketplaceImagesRepo.setCover(imageId, profile.id);
     if (!updated) throw new AppError(404, "Image not found", "NOT_FOUND");
     return updated;

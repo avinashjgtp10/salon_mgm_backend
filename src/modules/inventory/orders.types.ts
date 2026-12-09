@@ -140,10 +140,6 @@ export interface ReceiveOrderItemDTO {
     unit_price?: number;
     // Optional override; defaults to the expiry saved on the order line.
     expiry_date?: string | null;
-    // Saved on the product in the same transaction as the delivery (only for lines with good units), so the screen
-    // needs no follow-up calls. The product's supply price and this supplier's listed price follow unit_price.
-    retail_price?: number | null;
-    product_type?: "retail" | "consumable" | "both";
 }
 
 export interface ReceiveOrderDTO {

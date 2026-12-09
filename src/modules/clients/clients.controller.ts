@@ -11,7 +11,6 @@ import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import { clientsService } from "./clients.service";
 import { lookupClientsByPhones } from "./clients.phone-lookup";
 import { clientsRepository } from "./clients.repository";
-import { getClientCoupons } from "./client-coupons";
 import { ClientsListQuery, CreateClientBody, UpdateClientBody, CampaignFilterParams, PackageMembershipFilter, BlockedStatusFilter, DatesSavedFilter } from "./clients.types";
 import pool from "../../config/database";
 import netPool from "../refunds/refunds.netPool";
@@ -604,19 +603,6 @@ export const clientsController = {
     },
 
     // GET /api/v1/clients/:clientId/history
-    async getCoupons(req: AuthRequest, res: Response, next: NextFunction) {
-        try {
-            const salonId = getSalonId(req);
-            const clientId = String(req.params.clientId || "").trim();
-            if (!isValidUUID(clientId)) throw new AppError(400, "Invalid clientId format", "VALIDATION_ERROR");
-
-            const client = await clientsRepository.findById(clientId, salonId);
-            if (!client) throw new AppError(404, "Client not found", "NOT_FOUND");
-
-            return sendSuccess(res, 200, await getClientCoupons(salonId, clientId, client.phone_number ?? null), "Client coupons fetched");
-        } catch (e) { return next(e); }
-    },
-
     async getHistory(req: AuthRequest, res: Response, next: NextFunction) {
         try {
             const salonId = getSalonId(req);

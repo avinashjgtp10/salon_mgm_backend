@@ -2,13 +2,14 @@ import { receptionistService, afterIntroduction, offTopicMessage, CHANGE_ABANDON
 import { receptionistRepository } from "./receptionist.repository";
 import { llmClient } from "../ai-assistant/llm.client";
 import { inboxService } from "../marketing/whatsapp/inbox/inbox.service";
+import { flowsService } from "../marketing/whatsapp/flows/flows.service";
 import { notificationsService } from "../notifications/notifications.service";
 import logger from "../../config/logger";
 import { bookingsService } from "../bookings/bookings.service";
 
 jest.mock("./receptionist.repository", () => ({
     receptionistRepository: Object.fromEntries(
-        ["getSettings", "getChat", "touchChat", "pauseChat", "resumeChat", "markIntroduced", "claimReply", "finishReply", "recentMessages", "weeklyHours",
+        ["getSettings", "getChat", "touchChat", "pauseChat", "resumeChat", "markIntroduced", "claimReply", "finishReply", "recentMessages", "weeklyHours", "bookingFormSentRecently",
             "catalogue", "retailProducts", "packagesForSale", "membershipPlans", "bookingDraftsReady", "getBookingDraft", "saveBookingDraft", "takeConfirmedDraft", "clearBookingDraft", "clientsByPhoneKey", "upcomingAppointments"]
             .map((name) => [name, jest.fn()])
     ),
@@ -26,6 +27,7 @@ jest.mock("../../middleware/moduleLock.middleware", () => ({ isModuleLocked: jes
 jest.mock("../ai-credentials/ai-credentials.service", () => ({ isLunoxEnabled: jest.fn().mockResolvedValue(true) }));
 jest.mock("../branches/branches.repository", () => ({ branchesRepository: { listBySalonId: jest.fn().mockResolvedValue([]) } }));
 jest.mock("../link-builder/link-builder.service", () => ({ linkBuilderService: { generate: jest.fn() } }));
+jest.mock("../marketing/whatsapp/flows/flows.service", () => ({ flowsService: { getBookingFlow: jest.fn(), sendBookingFlow: jest.fn() } }));
 jest.mock("../marketing/whatsapp/inbox/inbox.service", () => ({ inboxService: { sendReply: jest.fn(), markReadOnWhatsApp: jest.fn() } }));
 jest.mock("../marketing/whatsapp/inbox/inbox.repository", () => ({ chatPhone: (p: string) => `+${p.replace(/\D/g, "")}` }));
 jest.mock("../notifications/notifications.service", () => ({ notificationsService: { create: jest.fn() } }));
@@ -38,6 +40,7 @@ jest.mock("../../config/logger", () => ({ __esModule: true, default: { info: jes
 const repo = receptionistRepository as unknown as Record<string, jest.Mock>;
 const chat = llmClient.chat as jest.Mock;
 const sendReply = inboxService.sendReply as jest.Mock;
+const sendForm = flowsService.sendBookingFlow as jest.Mock;
 const notify = notificationsService.create as jest.Mock;
 
 const free = { paused: false, manual_resume_only: false, quiet_expired: false, introduced: true };
@@ -56,8 +59,11 @@ beforeEach(() => {
     repo.recentMessages.mockResolvedValue([{ direction: "INBOUND", body: "How much is a haircut?", wamid: "w1" }]);
     repo.claimReply.mockResolvedValue({ status: "claimed", id: "r1" });
     for (const name of ["touchChat", "pauseChat", "resumeChat", "markIntroduced", "finishReply"]) repo[name].mockResolvedValue(undefined);
+    repo.bookingFormSentRecently.mockResolvedValue(false);
     sendReply.mockResolvedValue({});
     (inboxService.markReadOnWhatsApp as jest.Mock).mockResolvedValue({ ok: true });
+    sendForm.mockResolvedValue({});
+    (flowsService.getBookingFlow as jest.Mock).mockResolvedValue({ flow: { flow_id: "f" } });
     notify.mockResolvedValue(null);
     answers("reply", "A haircut is ₹500.");
 });
@@ -280,9 +286,20 @@ describe("receptionist", () => {
         expect(repo.pauseChat).not.toHaveBeenCalled();
     });
 
-    it("passes a booking request to the team when it cannot book in chat", async () => {
+    it("sends the booking form, and not twice within the hour", async () => {
         answers("booking_form");
         await run("I want to book");
+        expect(sendForm).toHaveBeenCalledTimes(1);
+        repo.bookingFormSentRecently.mockResolvedValue(true);
+        await run("book please");
+        expect(sendForm).toHaveBeenCalledTimes(1);
+    });
+
+    it("hands over when there is no booking form", async () => {
+        (flowsService.getBookingFlow as jest.Mock).mockResolvedValue({ flow: null });
+        answers("booking_form");
+        await run("I want to book");
+        expect(sendForm).not.toHaveBeenCalled();
         expect(sendReply.mock.calls[0][2]).toBe(HANDOFF_MESSAGE);
     });
 
@@ -475,17 +492,19 @@ describe("receptionist", () => {
             expect(sendReply.mock.calls[0][2]).toBe(CHANGE_ABANDONED);
         });
 
-        it("sends a change request to staff, when booking in chat is off", async () => {
+        it("sends a change request to staff, not the booking form, when booking in chat is off", async () => {
             repo.getSettings.mockResolvedValue({ enabled: true, reply_mode: "always", booking_enabled: false });
             answers("booking_form");
             await say("please reschedule my appointment");
+            expect(sendForm).not.toHaveBeenCalled();
             expect(sendReply.mock.calls[0][2]).toBe(HANDOFF_MESSAGE);
         });
 
-        it("starts a booking and saves its place after telling the client", async () => {
+        it("starts a booking instead of sending the form, and saves its place after telling the client", async () => {
             repo.getBookingDraft.mockResolvedValue(null);
             chat.mockResolvedValueOnce({ content: '{"action":"booking_form"}' }).mockResolvedValue({ content: '{"intent":"book","service":"Haircut"}' });
             await say("I want a haircut");
+            expect(sendForm).not.toHaveBeenCalled();
             expect(sendReply.mock.calls[0][2]).toBe("Yes, we do Haircut, it takes about 45 minutes. Can you tell me your name, time, and day?");
             expect(repo.saveBookingDraft).toHaveBeenCalled();
         });

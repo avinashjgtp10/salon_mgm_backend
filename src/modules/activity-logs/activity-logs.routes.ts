@@ -10,34 +10,6 @@ import { ACTIVITY_ACTIONS, ACTIVITY_MODULES } from "./activity-logs.rules";
 
 const router = Router();
 
-// A file the browser built itself (reports, on-screen exports) never reaches the server, so the screen reports it here.
-// Any signed-in salon user may report their own download: the export permission was already checked on screen, and
-// seeing the log (below) needs a different permission.
-router.post(
-  "/downloads",
-  authMiddleware,
-  roleMiddleware("salon_owner", "admin", "staff"),
-  requireSalon,
-  async (req: Request & { user?: any }, res: Response, next: NextFunction) => {
-    try {
-      const user = req.user;
-      const name = typeof req.body?.name === "string" ? req.body.name.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 80) : "";
-      const format = String(req.body?.format ?? "").toLowerCase();
-      if (!name || !["csv", "excel", "pdf"].includes(format)) {
-        return res.status(400).json({ success: false, error: { code: "VALIDATION_ERROR", message: "name and format (csv, excel or pdf) are required" } });
-      }
-      if (!user.platformContext && user.impersonatedBy !== "super_admin") {
-        await activityLogsRepository.recordDownload({
-          salonId: String(user.salonId), userId: String(user.userId), role: user.role ?? null, name, format, ip: req.ip,
-        });
-      }
-      return sendSuccess(res, 200, null, "Download recorded");
-    } catch (err) {
-      return next(err);
-    }
-  },
-);
-
 // Owners and admins always pass; staff need the view_activity_logs permission.
 router.use(
   authMiddleware,

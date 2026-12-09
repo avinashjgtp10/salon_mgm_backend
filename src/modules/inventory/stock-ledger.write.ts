@@ -22,8 +22,6 @@ export interface LedgerWrite {
     supplierId?: string | null;
     unitCost?: number | null;
     createdBy?: string | null;
-    /** When the stock really moved, if that is not now (a sale dated in the past). Left out = now. Not used for transfers. */
-    occurredAt?: Date | string | null;
     /** Only for transfers: what links the two rows, and where the stock went from and to. */
     transfer?: { groupId: string; sourceBranchId: string; destinationBranchId: string };
 }
@@ -53,14 +51,13 @@ export async function writeStockLedger(db: Db, entry: LedgerWrite): Promise<void
     // The transfer columns are named only for transfers, so every other stock change works without them. A transfer's two
     // rows are timed one after the other (not both at the transaction's start), so history lists them in the order applied.
     const t = entry.transfer;
-    const when = !t && entry.occurredAt ? entry.occurredAt : null;
     await db.query(
-        `INSERT INTO stock_ledger (salon_id, branch_id, product_id, transaction_type, reference, quantity, unit_cost, balance_after, reason, notes, created_by, supplier_id${t ? ", transfer_group_id, source_branch_id, destination_branch_id, created_at" : when ? ", created_at" : ""})
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12${t ? ",$13,$14,$15,clock_timestamp()" : when ? ",$13" : ""})`,
+        `INSERT INTO stock_ledger (salon_id, branch_id, product_id, transaction_type, reference, quantity, unit_cost, balance_after, reason, notes, created_by, supplier_id${t ? ", transfer_group_id, source_branch_id, destination_branch_id, created_at" : ""})
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12${t ? ",$13,$14,$15,clock_timestamp()" : ""})`,
         [
             entry.salonId, branchId, entry.productId, entry.type, entry.reference?.slice(0, 100) ?? null, quantity, entry.unitCost ?? null,
             stockQty(entry.balanceAfter), ledgerReason(entry.type, entry.reason), entry.notes ?? null, entry.createdBy ?? null, entry.supplierId ?? null,
-            ...(t ? [t.groupId, t.sourceBranchId, t.destinationBranchId] : when ? [when] : []),
+            ...(t ? [t.groupId, t.sourceBranchId, t.destinationBranchId] : []),
         ],
     );
 }

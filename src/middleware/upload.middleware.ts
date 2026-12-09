@@ -26,9 +26,7 @@ const fileFilter = (
     file: Express.Multer.File,
     cb: multer.FileFilterCallback
 ) => {
-    // SVG and web pages can carry script, and the saved file keeps the original extension.
-    const unsafe = file.mimetype.includes("svg") || /\.(svgz?|x?html?|xml|js)$/i.test(file.originalname);
-    if (file.mimetype.startsWith("image/") && !unsafe) {
+    if (file.mimetype.startsWith("image/")) {
         cb(null, true);
     } else {
         cb(new AppError(400, "Only image files are allowed", "VALIDATION_ERROR"));
@@ -40,17 +38,5 @@ export const uploadMiddleware = multer({
     fileFilter,
     limits: {
         fileSize: 5 * 1024 * 1024, // 5 MB
-    },
-});
-
-/** Work Gallery videos. The saved file keeps its extension, which is how a video is recognised later. */
-export const videoUploadMiddleware = multer({
-    storage,
-    fileFilter: (_req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-        if (/^video\/(mp4|webm|quicktime)$/.test(file.mimetype) && /\.(mp4|webm|mov)$/i.test(file.originalname)) cb(null, true);
-        else cb(new AppError(400, "Only MP4, WEBM or MOV videos are allowed", "VALIDATION_ERROR"));
-    },
-    limits: {
-        fileSize: 50 * 1024 * 1024, // 50 MB
     },
 });

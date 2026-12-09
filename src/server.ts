@@ -11,7 +11,6 @@ import { startCampaignScheduler, stopCampaignScheduler } from './modules/marketi
 import { startAutomationScheduler, stopAutomationScheduler } from './modules/whatsapp-automation/whatsapp-automation.scheduler'
 import { startWaLimitSyncScheduler, stopWaLimitSyncScheduler } from './modules/marketing/whatsapp/config/wa-limit-sync.scheduler'
 import { startWaPricingSyncScheduler, stopWaPricingSyncScheduler } from './modules/marketing/whatsapp/pricing/wa-pricing-sync.scheduler'
-import { startUpkeepReminderScheduler } from './modules/upkeep/upkeep.reminders'
 import { startAttendanceReminderScheduler, stopAttendanceReminderScheduler } from './modules/attendance/staffAttendance.scheduler'
 import { startFestivalReminderScheduler, stopFestivalReminderScheduler } from './modules/festivals/festival-reminder.scheduler'
 import { startReceptionistFollowUpScheduler, stopReceptionistFollowUpScheduler } from './modules/wa-receptionist/receptionist.followup'
@@ -69,7 +68,6 @@ httpServer.listen(PORT, () => {
   // Auto-flip overdue unpaid appointments to no-show
   startNoShowScheduler()
   startAttendanceReminderScheduler()
-  startUpkeepReminderScheduler()
   // Upcoming-festival reminders to each salon owner (in-app bell, once per festival)
   startFestivalReminderScheduler()
   startReceptionistFollowUpScheduler()

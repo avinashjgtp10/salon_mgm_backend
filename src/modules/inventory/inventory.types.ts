@@ -138,12 +138,7 @@ export type CreateSupplierPaymentBody = {
     payment_date: string;
     payment_method: PayoutMethod;
     note?: string;
-    /** The bills (purchase ids) this payment is for. Leave out to pay the supplier's balance, oldest bills first. */
-    purchase_ids?: string[];
 };
-
-/** How a payment was split over the bills it was made for. */
-export type PaymentAllocation = { purchase_id: string; amount: number };
 
 export type ListSupplierPaymentsFilters = {
     page?: number;

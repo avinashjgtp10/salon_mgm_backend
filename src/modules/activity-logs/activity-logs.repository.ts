@@ -1,7 +1,5 @@
 import pool from "../../config/database";
-import logger from "../../config/logger";
-import { getIO, salonRoom } from "../../config/socket";
-import { ACCOUNT_MODULE, DOWNLOAD_MODULE, toIPv4, type ActivityAction } from "./activity-logs.rules";
+import { toIPv4, type ActivityAction } from "./activity-logs.rules";
 
 /** The log shows recent activity only. Older rows stay in the table but are never returned. */
 export const VISIBLE_HOURS = 48;
@@ -20,7 +18,7 @@ export function ensureTable(): Promise<void> {
            user_id      UUID NOT NULL,
            user_name    VARCHAR(255) NOT NULL,
            user_role    VARCHAR(30),
-           action       VARCHAR(10) NOT NULL,
+           action       VARCHAR(10) NOT NULL CHECK (action IN ('add','edit','update','delete')),
            module       VARCHAR(40) NOT NULL,
            entity_id    TEXT,
            description  VARCHAR(400) NOT NULL,
@@ -28,9 +26,6 @@ export function ensureTable(): Promise<void> {
            created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
          );
          ALTER TABLE salon_activity_logs ADD COLUMN IF NOT EXISTS ip_address VARCHAR(64);
-         ALTER TABLE salon_activity_logs DROP CONSTRAINT IF EXISTS salon_activity_logs_action_check;
-         ALTER TABLE salon_activity_logs ADD CONSTRAINT salon_activity_logs_action_check
-           CHECK (action IN ('add','edit','update','delete','login','logout','download'));
          CREATE INDEX IF NOT EXISTS idx_salon_activity_logs_salon_date ON salon_activity_logs (salon_id, created_at DESC);`,
       )
       .then(() => undefined)
@@ -93,44 +88,6 @@ export const activityLogsRepository = {
                $3, $4, $5, $6, $7, $8)`,
       [a.salonId, a.userId, a.userRole, a.action, a.module, a.entityId, a.description.slice(0, 400), a.ipAddress],
     );
-  },
-
-  /**
-   * Sign-in / sign-out entry. Never throws and is not awaited by callers: logging must not slow or fail a login.
-   * Super admins and anyone without a salon are skipped (the log is per salon).
-   */
-  async recordSession(p: { userId: string; role?: string | null; salonId?: string | null; action: "login" | "logout"; ip?: string | null }): Promise<void> {
-    try {
-      if (p.role === "super_admin") return;
-      let salonId = p.salonId ?? null;
-      if (!salonId) {
-        const { rows: owned } = await pool.query(`SELECT id FROM salons WHERE owner_id = $1 ORDER BY created_at DESC LIMIT 1`, [p.userId]);
-        salonId = owned[0]?.id
-          ?? (await pool.query(`SELECT salon_id FROM staff WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`, [p.userId])).rows[0]?.salon_id
-          ?? null;
-      }
-      if (!salonId) return;
-      let role = p.role ?? null;
-      if (!role) role = (await pool.query(`SELECT role FROM users WHERE id = $1`, [p.userId])).rows[0]?.role ?? null;
-      if (role === "super_admin") return;
-      await this.insert({
-        salonId: String(salonId), userId: p.userId, userRole: role, action: p.action, module: ACCOUNT_MODULE, entityId: null,
-        description: p.action === "login" ? "Signed in" : "Signed out", ipAddress: toIPv4(p.ip),
-      });
-      try { getIO().to(salonRoom(String(salonId))).emit("activity_log:changed"); } catch { /* socket server not started */ }
-    } catch (err: any) {
-      logger.warn("[activity-log] session entry failed", { message: err?.message });
-    }
-  },
-
-  /** A file the browser built itself (see POST /activity-logs/downloads). */
-  async recordDownload(p: { salonId: string; userId: string; role: string | null; name: string; format: string; ip?: string | null }): Promise<void> {
-    const type = ({ csv: "CSV", excel: "Excel", pdf: "PDF" } as Record<string, string>)[p.format] ?? p.format;
-    await this.insert({
-      salonId: p.salonId, userId: p.userId, userRole: p.role, action: "download", module: DOWNLOAD_MODULE, entityId: null,
-      description: `Downloaded ${p.name} file (${type})`, ipAddress: toIPv4(p.ip),
-    });
-    try { getIO().to(salonRoom(p.salonId)).emit("activity_log:changed"); } catch { /* socket server not started */ }
   },
 
   async list(salonId: string, timezone: string, f: ActivityFilters) {

@@ -140,12 +140,6 @@ export const validateReceiveOrder = (
             if (item.unit_price !== undefined && (typeof item.unit_price !== "number" || !Number.isFinite(item.unit_price) || item.unit_price < 0)) {
                 throw new AppError(400, `items[${i}].unit_price must be a non-negative number`, "VALIDATION_ERROR");
             }
-            if (item.retail_price !== undefined && item.retail_price !== null && (typeof item.retail_price !== "number" || !Number.isFinite(item.retail_price) || item.retail_price < 0)) {
-                throw new AppError(400, `items[${i}].retail_price must be a non-negative number`, "VALIDATION_ERROR");
-            }
-            if (item.product_type !== undefined && !["retail", "consumable", "both"].includes(item.product_type)) {
-                throw new AppError(400, `items[${i}].product_type must be retail, consumable or both`, "VALIDATION_ERROR");
-            }
             if (item.damaged_qty !== undefined && (typeof item.damaged_qty !== "number" || !Number.isFinite(item.damaged_qty) || item.damaged_qty < 0)) {
                 throw new AppError(400, `items[${i}].damaged_qty must be a non-negative number`, "VALIDATION_ERROR");
             }

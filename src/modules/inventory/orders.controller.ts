@@ -75,16 +75,6 @@ export const ordersController = {
         } catch (err) { next(err); }
     },
 
-    // POST /orders/my-orders — every order with its payment figures in one response (My Orders page). A POST only because the
-    // body carries options; it changes nothing.
-    async listMine(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
-        try {
-            const salonId = getSalonId(req);
-            const includeDrafts = req.body?.include_drafts !== false;
-            sendSuccess(res, 200, await ordersRepository.listWithPayments(salonId, { includeDrafts }));
-        } catch (err) { next(err); }
-    },
-
     async getById(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
         try {
             const salonId = getSalonId(req);
