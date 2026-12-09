@@ -6273,7 +6273,7 @@ _buildStockMovementWhere(
   filters: {
     search?: string; category_id?: string; category_ids?: string[]; brand_id?: string; brand_ids?: string[];
     stock_status?: "in_stock" | "low_stock" | "out_of_stock"; product_type?: "retail" | "consumable" | "both";
-    branch_id?: string; product_id?: string;
+    branch_id?: string; product_id?: string; product_ids?: string[];
   }
 ): { where: string; values: any[]; nextIndex: number } {
   const values: any[] = [salonId];
@@ -6284,7 +6284,11 @@ _buildStockMovementWhere(
     where.push(`sl.branch_id = $${idx++}`);
     values.push(filters.branch_id);
   }
-  if (filters.product_id) {
+  if (filters.product_ids && filters.product_ids.length > 0) {
+    // Every ticked product, not just the first one.
+    where.push(`sl.product_id = ANY($${idx++}::uuid[])`);
+    values.push(filters.product_ids);
+  } else if (filters.product_id) {
     where.push(`sl.product_id = $${idx++}`);
     values.push(filters.product_id);
   }
@@ -6326,7 +6330,7 @@ async getStockMovementReportStats(
   filters: {
     search?: string; category_id?: string; category_ids?: string[]; brand_id?: string; brand_ids?: string[];
     stock_status?: "in_stock" | "low_stock" | "out_of_stock"; product_type?: "retail" | "consumable" | "both";
-    branch_id?: string; product_id?: string; date_from?: string; date_to?: string;
+    branch_id?: string; product_id?: string; product_ids?: string[]; date_from?: string; date_to?: string;
   }
 ): Promise<StockMovementReportStats> {
   const { where, values, nextIndex } = this._buildStockMovementWhere(salonId, filters);
@@ -6367,7 +6371,7 @@ async getStockMovementReportRows(
   filters: {
     search?: string; category_id?: string; category_ids?: string[]; brand_id?: string; brand_ids?: string[];
     stock_status?: "in_stock" | "low_stock" | "out_of_stock"; product_type?: "retail" | "consumable" | "both";
-    branch_id?: string; product_id?: string;
+    branch_id?: string; product_id?: string; product_ids?: string[];
     date_from?: string; date_to?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
