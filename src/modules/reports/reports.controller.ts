@@ -1735,6 +1735,7 @@ async getStockMovementReport(
             product_type: body.product_type as "retail" | "consumable" | "both" | undefined,
             branch_id: asString(body.branch_id),
             product_id: asString(body.product_id),
+            product_ids: Array.isArray(body.product_ids) ? body.product_ids.map(String) : undefined,
             date_from: asString(body.date_from),
             date_to: asString(body.date_to),
             page: body.page !== undefined ? Number(body.page) : undefined,

@@ -316,20 +316,12 @@ export const productsRepository = {
             values.push(newUnit);
             where += ` AND (measure_unit IS NULL OR LOWER(measure_unit::text) = LOWER($${values.length}::text) OR COALESCE(amount, 0) = 0)`;
         }
-        // For ml / g and the like the stock is a measured quantity, so another bottle size only changes how many bottles it
-        // makes. For items counted in pieces, a sale removes (units sold x unit size), so a new size would change what the
-        // stored number means.
-        const changesUnitSize = keys.includes("bottle_size");
-        if (changesUnitSize) {
-            values.push(patch.bottle_size ?? null);
-            where += ` AND (LOWER(COALESCE(measure_unit::text, '')) IN ('ml', 'l', 'g', 'kg', 'oz', 'lb') OR bottle_size IS NOT DISTINCT FROM $${values.length}::numeric OR COALESCE(amount, 0) = 0)`;
-        }
         const { rows } = await pool.query(
             `UPDATE products SET ${setParts.join(", ")} WHERE ${where} RETURNING ${PRODUCT_COLUMNS}`,
             values
         );
-        if (!rows[0] && (newUnit || changesUnitSize)) {
-            throw new AppError(409, "The unit (and, for items counted in pieces, the unit size) can't be changed while this product has stock. Reduce the stock to 0 with a Stock Ledger adjustment, make the change, then add the stock again.", "UNIT_CHANGE_WITH_STOCK");
+        if (!rows[0] && newUnit) {
+            throw new AppError(409, "The unit can't be changed while this product has stock. Reduce the stock to 0 with a Stock Ledger adjustment, make the change, then add the stock again.", "UNIT_CHANGE_WITH_STOCK");
         }
         return rows[0];
     },

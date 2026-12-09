@@ -46,10 +46,10 @@ describe("saving a product", () => {
 });
 
 describe("unit size", () => {
-    it("is checked inside the same update, and may always stay as it is", async () => {
+    it("can be changed for any unit (pcs included), even while there is stock", async () => {
         await productsRepository.update("p1", { bottle_size: 500 }, "s1");
-        expect(sql()).toMatch(/bottle_size IS NOT DISTINCT FROM \$4::numeric OR COALESCE\(amount, 0\) = 0/);
-        expect(query.mock.calls[0][1]).toEqual([500, "p1", "s1", 500]);
+        expect(sql()).not.toMatch(/bottle_size IS NOT DISTINCT FROM/);
+        expect(query.mock.calls[0][1]).toEqual([500, "p1", "s1"]);
     });
 });
 
