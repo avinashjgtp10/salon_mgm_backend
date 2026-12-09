@@ -13,6 +13,7 @@ import { PLATFORM_BILLING_CURRENCY } from "../../config/currency";
 import { currencyForCountry } from "../subscription-pricing/country-currency";
 import { loadBasePlans, subscriptionPricingService } from "../subscription-pricing/pricing.service";
 import { cancelPendingReplacements, stopRecurring } from "../billing-issues/billing-issues";
+import { chargeableCountryPrices } from "../subscription-durations/duration-country-price";
 // salons.service reaches this file through subscription-checkout.service; each only uses the other inside functions, so the cycle is safe.
 import { salonsService } from "../salons/salons.service";
 
@@ -124,6 +125,9 @@ export const salonSubscriptionService = {
         // The same order checkout uses: the owner's country, else the salon's, else India.
         const billing = currencyForCountry(saved.user_country) ?? currencyForCountry(saved.salon_country);
         if (!billing || billing.country === "IN") return listed;
+        // A duration option (3 / 6 / 12 months) can have its own price for this country: that is the amount, as a salon there would pay it.
+        const own = (await chargeableCountryPrices(billing.country)).get(plan.id);
+        if (own) return { subtotal: own.price, currency: own.currency };
         const base = (await loadBasePlans()).find((p) => p.id === plan.id);
         if (!base) return listed;
         const { quote } = await subscriptionPricingService.quote(base.tier, base.cycle, billing.country);

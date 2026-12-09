@@ -3,14 +3,32 @@ import pool from "../../config/database";
 import { billingSchemaReady } from "../subscription-pricing/billing-schema";
 
 export const salonSubscriptionRepository = {
+    // What Super Admin can give a salon: the CURRENT duration options set up under Duration & Pricing (e.g. 3 / 6 / 12 months for each of
+    // Basic, Advance and Growth), plus any custom plan with no tier (like "Manual Grant"). The original fixed monthly / quarterly /
+    // yearly rows (1 / 3 / 12 months) are left out: they are the old plan setup and would otherwise be offered next to the new one.
+    // If the duration columns don't exist yet (that database update not run), the old list is all there is, so it is used as before.
     async listActivePlans() {
-        const { rows } = await pool.query(
-            `SELECT id, name, price, billing_cycle
-             FROM subscription_plans
-             WHERE is_active = TRUE AND slug NOT LIKE 'duration-%'
-             ORDER BY name ASC, price ASC`
-        );
-        return rows;
+        try {
+            const { rows } = await pool.query(
+                `SELECT id, name, price, billing_cycle, tier, duration_label, duration_value, duration_unit
+                 FROM subscription_plans
+                 WHERE is_active = TRUE
+                   AND ((duration_value IS NOT NULL AND is_archived = FALSE) OR tier IS NULL)
+                 ORDER BY CASE tier WHEN 'basic' THEN 1 WHEN 'advance' THEN 2 WHEN 'growth' THEN 3 ELSE 4 END,
+                          (duration_value * CASE duration_unit WHEN 'days' THEN 1 WHEN 'months' THEN 30 ELSE 365 END) ASC NULLS LAST,
+                          name ASC, price ASC`
+            );
+            return rows;
+        } catch (err: any) {
+            if (err?.code !== "42703") throw err;   // 42703 = a column is missing (the duration update has not been run)
+            const { rows } = await pool.query(
+                `SELECT id, name, price, billing_cycle
+                 FROM subscription_plans
+                 WHERE is_active = TRUE AND slug NOT LIKE 'duration-%'
+                 ORDER BY name ASC, price ASC`
+            );
+            return rows;
+        }
     },
 
     async findPlan(planId: string) {
