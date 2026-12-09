@@ -518,6 +518,11 @@ async function computeAvailableSlotsMultiStaff(params: {
     // eligible staff member not already claimed by an earlier line at this
     // same start time.
     function canSatisfyAllAt(start: number): boolean {
+        // One Home Service visit with "any available": a single stylist does every service.
+        if (home && lines.every((l) => !l.staffId)) {
+            const end = start + lines.reduce((sum, l) => sum + l.durationMinutes, 0);
+            return eligibleByLine[0].some((id) => eligibleByLine.every((ids) => ids.includes(id)) && isFree(id, start, end));
+        }
         const claimed = new Set<string>();
         const fixed = lines.map((l, i) => ({ l, i })).filter((x) => x.l.staffId);
         const flexible = lines.map((l, i) => ({ l, i })).filter((x) => !x.l.staffId);
@@ -992,7 +997,23 @@ export const bookingsService = {
                 // an earlier line at this same start time.
                 const order = lines.map((_, i) => i).sort((a, b) => (lines[a].staffId ? -1 : 1) - (lines[b].staffId ? -1 : 1));
 
+                // A Home Service is one visit: with "any available" the same stylist does every service,
+                // for the whole visit, instead of a different one for each.
+                if (home && lines.every((l) => !l.staffId)) {
+                    const everyone = eligibleByLine[0].map((s: any) => String(s.id))
+                        .filter((id) => eligibleByLine.every((rows) => rows.some((s: any) => String(s.id) === id)));
+                    const visitEnd = startMin + lines.reduce((sum, l) => sum + l.durationMinutes, 0);
+                    for (const staffId of everyone) {
+                        const reason = await checkStaffFree(staffId, visitEnd);
+                        if (reason) { lastReason = reason; continue; }
+                        lines.forEach((_, i) => { assignedByLine[i] = staffId; });
+                        break;
+                    }
+                    if (assignedByLine[0] === null) return { saved: null, lastReason };
+                }
+
                 for (const i of order) {
+                    if (assignedByLine[i] !== null) continue;
                     const line = lines[i];
                     const lineEnd = startMin + line.durationMinutes;
                     const candidates = line.staffId ? [line.staffId] : eligibleByLine[i].map((s: any) => String(s.id));
