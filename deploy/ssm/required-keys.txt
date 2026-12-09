@@ -6,9 +6,12 @@
 # Keep in step with src/config/secrets.ts (startup check) and the required() calls in src/config/env.ts.
 
 # Startup secrets (src/config/secrets.ts)
-AI_CREDENTIALS_KEY
 JWT_ACCESS_SECRET
 JWT_REFRESH_SECRET
+
+# Encrypts saved credentials. Not required: without it the backend uses JWT_SECRET, as before the dedicated key existed.
+# Never add a new key to an environment that runs without one: values saved under JWT_SECRET could no longer be read.
+?AI_CREDENTIALS_KEY
 
 # Email: required() in src/config/env.ts throws at startup
 SMTP_HOST
