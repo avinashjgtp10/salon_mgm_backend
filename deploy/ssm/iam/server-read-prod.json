@@ -1,0 +1,14 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadProdSettings",
+      "Effect": "Allow",
+      "Action": ["ssm:GetParametersByPath", "ssm:GetParameters", "ssm:GetParameter"],
+      "Resource": [
+        "arn:aws:ssm:us-east-1:ACCOUNT_ID:parameter/salonox/prod",
+        "arn:aws:ssm:us-east-1:ACCOUNT_ID:parameter/salonox/prod/*"
+      ]
+    }
+  ]
+}

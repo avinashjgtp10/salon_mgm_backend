@@ -1,0 +1,25 @@
+# What a deploy checks before it replaces the running containers.
+#
+#   KEY     required: the backend crashes at startup without it, so the deploy STOPS (old containers keep running).
+#   ?KEY    recommended: the backend starts, but a core feature breaks. The deploy prints a WARNING and goes ahead.
+#
+# Keep in step with src/config/secrets.ts (startup check) and the required() calls in src/config/env.ts.
+
+# Startup secrets (src/config/secrets.ts)
+AI_CREDENTIALS_KEY
+JWT_ACCESS_SECRET
+JWT_REFRESH_SECRET
+
+# Email: required() in src/config/env.ts throws at startup
+SMTP_HOST
+SMTP_PORT
+SMTP_USER
+SMTP_PASS
+EMAIL_FROM
+
+# Database and Redis: the code falls back to localhost defaults, which never work on a server
+?DB_HOST
+?DB_NAME
+?DB_USER
+?DB_PASSWORD
+?REDIS_URL
