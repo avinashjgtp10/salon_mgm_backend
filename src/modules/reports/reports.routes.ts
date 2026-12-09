@@ -6,6 +6,7 @@ import { subscriptionMiddleware } from "../../middleware/subscription.middleware
 import { requirePermission, requireAnyPermission } from "../../middleware/permission.middleware";
 import { reportsController } from "./reports.controller";
 import { hideEnquiryAddress } from "../enquiries/enquiryAddressPrivacy";
+import { supplierPurchaseReportHandler } from "./supplier-purchase.report";
 
 // ======================================================
 // SALES SUMMARY REPORT (independent report API)
@@ -181,6 +182,14 @@ router.post(
     "/stock-movement",
     ...baseGuard, viewReport("view_report_stock_movement"),
     reportsController.getStockMovementReport
+);
+
+// Supplier Purchase Report: per supplier, what was bought in a period and how much is paid (drill down with supplier_id).
+// Uses the Supplier Report's permission: it is the same supplier data, one more view of it.
+router.post(
+    "/supplier-purchase",
+    ...baseGuard, viewReport("view_report_supplier_report"),
+    supplierPurchaseReportHandler
 );
 
 // ======================================================
