@@ -14,7 +14,11 @@ export const mediaController = {
             if (!key) throw new AppError(400, "No media key provided", "VALIDATION_ERROR");
             if (!BUCKET) throw new AppError(404, "Media not found", "NOT_FOUND");
 
-            const data = await s3.getObject({ Bucket: BUCKET, Key: key }).promise();
+            // Videos are fetched in pieces (iPhones refuse to play them otherwise).
+            const range = req.headers.range;
+            const data = await s3.getObject({ Bucket: BUCKET, Key: key, ...(range ? { Range: range } : {}) }).promise();
+            res.set("Accept-Ranges", "bytes");
+            if (range && data.ContentRange) res.status(206).set("Content-Range", data.ContentRange);
 
             res.set("Content-Type", data.ContentType || "application/octet-stream");
             res.set("Cache-Control", "public, max-age=31536000, immutable");

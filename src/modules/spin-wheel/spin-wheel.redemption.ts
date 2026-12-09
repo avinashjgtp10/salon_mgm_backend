@@ -16,7 +16,7 @@ const ifTableExists = async <T>(work: () => Promise<T>, fallback: T): Promise<T>
     } catch (err: any) {
         if (err?.code === "42P01") return fallback;
         if (err?.code === "42703") {
-            logger.warn("[spin-wheel] database is missing a column; run Migration/add_spin_reward_item_targets.sql", { error: err?.message });
+            logger.warn("[spin-wheel] database is missing a column; run the Migration/add_spin_reward_*.sql files", { error: err?.message });
             return fallback;
         }
         throw err;
@@ -33,7 +33,13 @@ async function quoteEntry(salonId: string, clientId: string, entryId: string, bi
     if (entry.expires_at < today) return { ok: false, reason: "This reward has expired" };
     if (entry.valid_from > today) return { ok: false, reason: "This reward can be used from the next visit" };
     const money = await getSalonMoneyFormatter(salonId);
-    return { ...quoteReward(entry, bill, (v) => money(v)), code: entry.code };
+    let rules = entry;
+    if (entry.category_ids?.length && (entry.applies_to === "service" || entry.applies_to === "product")) {
+        const inCategory = await repo.itemIdsInCategories(salonId, entry.applies_to, entry.category_ids);
+        // An empty list would mean "any item", so an emptied category gets an id that matches nothing.
+        rules = { ...entry, item_ids: inCategory.length ? inCategory : ["none"] };
+    }
+    return { ...quoteReward(rules, bill, (v) => money(v)), code: entry.code };
 }
 
 export const spinRedemption = {

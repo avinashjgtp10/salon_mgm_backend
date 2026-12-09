@@ -7,7 +7,7 @@ import { whatsappAutomationRepository } from "./whatsapp-automation.repository";
 import { whatsappAutomationService } from "./whatsapp-automation.service";
 import { AutomationEventType, PURCHASE_EVENTS, PLATFORM_EVENTS, CAPTION_ONLY_EVENTS } from "./whatsapp-automation.types";
 import { getPlatformSalonId } from "../client-announcements/platform-salon";
-import { isPurchaseEventType, validateNamedPlaceholders, toMetaNumberedBody, daysRemainingValue, variablesForLiveBody, DefaultPurchaseEventType, EVENT_VARIABLE_NAMES } from "./wa-automation-defaults";
+import { DEFAULT_PURCHASE_TEMPLATES, isPurchaseEventType, validateNamedPlaceholders, toMetaNumberedBody, daysRemainingValue, variablesForLiveBody, DefaultPurchaseEventType, EVENT_VARIABLE_NAMES } from "./wa-automation-defaults";
 import { submitBodyOnlyTemplate, syncBodyOnlyTemplateStatus } from "../marketing/whatsapp/shared/template-submission.helper";
 import { submitBillReceiptTemplate, sendBillReceiptTemplateMessage, buildSampleReceiptPdf } from "./wa-bill-receipt-template.helper";
 import { salonsRepository } from "../salons/salons.repository";

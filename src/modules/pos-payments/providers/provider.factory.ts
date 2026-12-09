@@ -11,9 +11,11 @@ export const providerFactory = {
   /**
    * A provider client for the salon.
    *
-   * New payments need the provider enabled. Paytm always uses staging.
-   * Follow-ups keep working after disabling the provider, but historical
-   * production transactions are rejected rather than queried on staging.
+   * New payments need the provider enabled. A follow-up is always resolved
+   * against the environment the payment was CREATED in, never the salon's
+   * current one: re-pointing a salon from sandbox to production (or back)
+   * must not send an in-flight payment's status/abort to a gateway that has
+   * never heard of it. Follow-ups keep working after disabling the provider.
    */
   async getProvider(
     salonId: string,
@@ -36,14 +38,14 @@ export const providerFactory = {
       throw new AppError(400, `${provider} is not configured/enabled for this salon`, 'PROVIDER_NOT_CONFIGURED');
     }
     const credentials = (config.credentials ?? {}) as Record<string, string>;
-    // Never query staging for a transaction originally created in production.
-    if (provider === 'paytm' && followUp?.environment === 'production') {
-      throw new AppError(409, 'Paytm production transactions cannot be accessed by this staging-only integration.', 'PAYTM_STAGING_ONLY');
-    }
 
     switch (provider) {
-      case 'paytm':
-        return new PaytmProvider(credentials);
+      case 'paytm': {
+        // Follow-up: the environment the payment was created in. New payment:
+        // the salon's configured one. Only an explicit 'production' counts.
+        const snapshot = followUp?.environment ?? config.environment;
+        return new PaytmProvider(credentials, snapshot === 'production' ? 'production' : 'sandbox');
+      }
       default:
         throw new AppError(400, `Unknown provider: ${provider}`, 'UNKNOWN_PROVIDER');
     }
