@@ -122,18 +122,26 @@ export const supplierPaymentsRepository = {
         const limit = Math.min(200, Math.max(1, filters.limit ?? 20));
         const offset = (page - 1) * limit;
 
+        // For one purchase order: only the payments allocated to its bills.
+        const ids = filters.purchase_ids ?? [];
+        const perOrder = ids.length > 0 && (await hasAllocationTable(pool));
+        const scope = perOrder
+            ? ` AND id IN (SELECT payment_id FROM supplier_payment_allocations WHERE salon_id = $2 AND purchase_id = ANY($3::uuid[]))`
+            : "";
+        const scopeArgs = perOrder ? [ids] : [];
+
         const { rows: countRows } = await pool.query(
-            `SELECT COUNT(*) FROM supplier_payments WHERE supplier_id = $1 AND salon_id = $2`,
-            [supplierId, salonId],
+            `SELECT COUNT(*) FROM supplier_payments WHERE supplier_id = $1 AND salon_id = $2${scope}`,
+            [supplierId, salonId, ...scopeArgs],
         );
         const total = parseInt(countRows[0].count, 10);
 
         const { rows } = await pool.query(
             `SELECT * FROM supplier_payments
-              WHERE supplier_id = $1 AND salon_id = $2
+              WHERE supplier_id = $1 AND salon_id = $2${scope}
               ORDER BY payment_date DESC, created_at DESC
-              LIMIT $3 OFFSET $4`,
-            [supplierId, salonId, limit, offset],
+              LIMIT $${3 + scopeArgs.length} OFFSET $${4 + scopeArgs.length}`,
+            [supplierId, salonId, ...scopeArgs, limit, offset],
         );
 
         // The balance saved with the payment. Older payments have none: it is worked out from the bills that existed
