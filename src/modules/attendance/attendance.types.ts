@@ -11,13 +11,26 @@ export type Attendance = Partial<ReturnType<typeof attendanceActivity>> & {
     check_in: string | null;   // ISO timestamp
     check_in_location: string | null;
     check_out_location: string | null;
+    // Where the device actually was, as sent by the app on each punch. Null on
+    // records made before the coordinates were stored, and on attendance a
+    // manager marked by hand - there is no device position for those.
+    check_in_latitude: number | null;
+    check_in_longitude: number | null;
+    check_out_latitude: number | null;
+    check_out_longitude: number | null;
     check_out: string | null;  // ISO timestamp
     hours_worked: number | null;
     source: AttendanceSource;
     note: string | null;
     // Human-readable place name captured on the staff member's device at the
-    // moment of the punch (e.g. "Lakme Salon, Baramati"). Coordinates are
-    // resolved to this label on the device and deliberately never stored.
+    // moment of the punch (e.g. "Lakme Salon, Baramati").
+    //
+    // This label used to be the only thing kept, on the reasoning that the
+    // device should resolve the position and the server need not store it.
+    // That was wrong twice over: the device geocoder is often slow or silent,
+    // so the label frequently held bare coordinates anyway, and a free-text
+    // label cannot be checked against anything. The coordinates above are now
+    // stored alongside it, and the label is treated as a convenience.
     // Legacy location is retained only for compatibility with older records.
     location?: string | null;
     created_at: string;
@@ -31,6 +44,18 @@ export type Attendance = Partial<ReturnType<typeof attendanceActivity>> & {
     // if the row also happens to carry a stray check-in/check-out (e.g. a
     // half-day leave with a partial clock-in before it was approved).
     on_approved_leave?: boolean;
+};
+
+/**
+ * What the app reports about where a punch happened.
+ *
+ * `location` is the device's own label for the position and may be absent or
+ * may itself be coordinates; the numbers are what can be measured.
+ */
+export type PunchPosition = {
+    location: string | null;
+    latitude: number | null;
+    longitude: number | null;
 };
 
 export type AttendanceSettings = {
@@ -140,6 +165,15 @@ export type TodayStaffRecord = Partial<ReturnType<typeof attendanceActivity>> & 
     check_in: string | null;
     check_in_location: string | null;
     check_out_location: string | null;
+    check_in_latitude: number | null;
+    check_in_longitude: number | null;
+    check_out_latitude: number | null;
+    check_out_longitude: number | null;
+    // Metres between the check-in coordinates and the salon's own position.
+    // Null when either side has no coordinates, which is the honest answer:
+    // an absent distance is not a distance of zero.
+    check_in_distance_m: number | null;
+    check_out_distance_m: number | null;
     check_out: string | null;
     hours_worked: number | null;
     scheduled_hours: number | null;

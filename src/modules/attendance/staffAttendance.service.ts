@@ -3,13 +3,18 @@ import pool from "../../config/database";
 import type { PoolClient } from "pg";
 import { getIO, salonRoom, salonStaffRoom } from "../../config/socket";
 import { attendanceActivity, validateBreak, type AttendanceBreak } from "./attendance.activity";
-import type { Attendance } from "./attendance.types";
+import type { Attendance, PunchPosition } from "./attendance.types";
 import { AppError } from "../../middleware/error.middleware";
 import { ownStaffId } from "../notifications/staffNotificationScope";
 import { attendanceRepository } from "./attendance.repository";
 import { assertNoOpenPreviousSession, notifyAttendanceBreak, notifyAttendancePunch } from "./attendance.service";
 import { salonDate, shiftWindow, type Shift } from "./staffAttendance.rules";
 import { logPunch, snapshotDay, type Snapshot } from "./attendance.undo";
+
+// A punch with nothing known about where it happened. The default, so an
+// internal caller that has no device position behaves as before: it writes
+// nulls, and on checkout COALESCE leaves any recorded coordinates alone.
+const NO_POSITION: PunchPosition = { location: null, latitude: null, longitude: null };
 
 async function assignedShift(staffId: string, date: string, db: Pick<PoolClient, "query"> = pool): Promise<Shift | null> {
   const { rows } = await db.query<Shift>(`SELECT start_time::text, end_time::text, is_available FROM staff_schedules
@@ -98,7 +103,7 @@ async function transition(userId: string, salonId: string, now: Date, action: (c
   return staffAttendanceState(userId, salonId, now);
 }
 
-export async function staffSelfCheckIn(userId: string, salonId: string, now = new Date(), location: string | null = null, punchTime = now) {
+export async function staffSelfCheckIn(userId: string, salonId: string, now = new Date(), position: PunchPosition = NO_POSITION, punchTime = now) {
   let resumed: { record: Attendance; brk: AttendanceBreak } | null = null;
   let punch: { staffId: string; date: string; before: Snapshot | null | undefined } | null = null;
   const next = await transition(userId, salonId, now, async (client, state, record, breaks) => {
@@ -118,11 +123,13 @@ export async function staffSelfCheckIn(userId: string, salonId: string, now = ne
       }
       await assertNoOpenPreviousSession(state.staff_id, state.date);
       punch = { staffId: state.staff_id, date: state.date, before: await snapshotDay(salonId, state.staff_id, state.date, client) };
-      await client.query(`INSERT INTO attendance (salon_id, staff_id, date, check_in, status, source, check_in_location, scheduled_start, scheduled_end)
-        VALUES ($1,$2,$3::date,$4,'present','manual',$5,$6,$7)
+      await client.query(`INSERT INTO attendance (salon_id, staff_id, date, check_in, status, source, check_in_location, check_in_latitude, check_in_longitude, scheduled_start, scheduled_end)
+        VALUES ($1,$2,$3::date,$4,'present','manual',$5,$6,$7,$8,$9)
         ON CONFLICT (salon_id,staff_id,date) DO UPDATE SET check_in = EXCLUDED.check_in,
-        check_in_location = EXCLUDED.check_in_location, scheduled_start = EXCLUDED.scheduled_start, scheduled_end = EXCLUDED.scheduled_end, updated_at = NOW()`,
-        [salonId, state.staff_id, state.date, punchTime.toISOString(), location, state.shift_start, state.shift_end]);
+        check_in_location = EXCLUDED.check_in_location, check_in_latitude = EXCLUDED.check_in_latitude,
+        check_in_longitude = EXCLUDED.check_in_longitude, scheduled_start = EXCLUDED.scheduled_start,
+        scheduled_end = EXCLUDED.scheduled_end, updated_at = NOW()`,
+        [salonId, state.staff_id, state.date, punchTime.toISOString(), position.location, position.latitude, position.longitude, state.shift_start, state.shift_end]);
     }
     if (record) await client.query("UPDATE attendance SET updated_at = NOW() WHERE id = $1", [record.id]);
   }, () => { if (resumed) void notifyAttendanceBreak(resumed.record, resumed.brk, "end"); });
@@ -159,7 +166,7 @@ export async function staffSelfStartBreak(userId: string, salonId: string, body:
   }, () => { if (started) void notifyAttendanceBreak(started.record, started.brk, "start"); });
 }
 
-export async function staffSelfCheckOut(userId: string, salonId: string, now = new Date(), location: string | null = null, punchTime = now) {
+export async function staffSelfCheckOut(userId: string, salonId: string, now = new Date(), position: PunchPosition = NO_POSITION, punchTime = now) {
   let punch: { staffId: string; date: string; before: Snapshot | null | undefined } | null = null;
   const next = await transition(userId, salonId, now, async (client, _state, record, breaks) => {
     if (_state.pending_checkout) throw new AppError(409, "Confirm the pending checkout to use the previous day's assigned schedule end.", "PENDING_CHECKOUT_CONFIRMATION_REQUIRED");
@@ -170,7 +177,12 @@ export async function staffSelfCheckOut(userId: string, salonId: string, now = n
     if (punchTime <= new Date(last)) throw new AppError(400, "Checkout must be after your current check-in.", "INVALID_CHECKOUT");
     const activity = attendanceActivity(record, breaks, punchTime);
     punch = { staffId: _state.staff_id, date: _state.date, before: await snapshotDay(salonId, _state.staff_id, _state.date, client) };
-    await client.query(`UPDATE attendance SET check_out = $2, hours_worked = $3, check_out_location = COALESCE($4, check_out_location), updated_at = NOW() WHERE id = $1`, [record.id, punchTime.toISOString(), Number((activity.total_worked_seconds / 3600).toFixed(2)), location]);
+    await client.query(`UPDATE attendance SET check_out = $2, hours_worked = $3,
+      check_out_location = COALESCE($4, check_out_location),
+      check_out_latitude = COALESCE($5, check_out_latitude),
+      check_out_longitude = COALESCE($6, check_out_longitude),
+      updated_at = NOW() WHERE id = $1`,
+      [record.id, punchTime.toISOString(), Number((activity.total_worked_seconds / 3600).toFixed(2)), position.location, position.latitude, position.longitude]);
   });
   const checkedOut = punch as { staffId: string; date: string; before: Snapshot | null | undefined } | null;
   if (checkedOut) await logPunch({ salonId, ...checkedOut, action: "check_out", source: "app", userId });

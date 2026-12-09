@@ -477,7 +477,12 @@ const SALON_SELECT_WITH_OWNER_CONTACT = `
            s.address, s.address_line2, s.city, s.state, s.country, s.pincode, s.timezone,
            s.currency, s.business_category, s.gst_registration_type, s.created_at, s.updated_at,
            -- Read tolerantly: until Migration/add_salon_language.sql runs there is no column, and that must not break salons.
-           COALESCE(to_jsonb(s) ->> 'language', 'en') AS language
+           COALESCE(to_jsonb(s) ->> 'language', 'en') AS language,
+           -- Same tolerance for Migration/add_salon_coordinates.sql. NUMERIC
+           -- would arrive as a string anyway, so the text form loses nothing.
+           to_jsonb(s) ->> 'latitude'  AS latitude,
+           to_jsonb(s) ->> 'longitude' AS longitude,
+           to_jsonb(s) ->> 'place_id'  AS place_id
     FROM salons s
 `;
 
@@ -488,6 +493,7 @@ const EDITABLE_SALON_COLUMNS = [
     "gst_number", "pan_number", "gst_registration_type",
     "address", "address_line2", "city", "state", "country", "pincode",
     "timezone", "currency", "language", "location_type", "team_type", "team_size", "onboarding_completed",
+    "latitude", "longitude", "place_id",
     "bank_account_holder", "bank_account_number", "bank_account_type", "bank_branch", "bank_ifsc", "bank_name",
 ];
 
@@ -544,9 +550,10 @@ export const salonsRepository = {
             `INSERT INTO salons (
         owner_id, business_name, business_type, slug, description,
         logo_url, banner_url, email, phone, website_url, gst_number, pan_number,
-        address, address_line2, city, state, country, pincode
+        address, address_line2, city, state, country, pincode,
+        latitude, longitude, place_id
       )
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
       RETURNING *`,
             [
                 ownerId,
@@ -567,6 +574,9 @@ export const salonsRepository = {
                 data.state ?? null,
                 data.country ?? null,
                 data.pincode ?? null,
+                data.latitude ?? null,
+                data.longitude ?? null,
+                data.place_id ?? null,
             ]
         );
 

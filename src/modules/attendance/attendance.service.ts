@@ -19,6 +19,7 @@ import {
     StaffPresence,
 } from "./attendance.types";
 import { loadStaffPresence } from "./attendance.presence";
+import { distanceInMetres, getSalonPosition, toCoordinate, type Position } from "./attendance.distance";
 import { logPunch, snapshotDay, type PunchSource } from "./attendance.undo";
 import { shiftWindow, zonedInstant } from "./staffAttendance.rules";
 import { getIO, salonRoom, salonStaffRoom } from "../../config/socket";
@@ -219,6 +220,33 @@ export async function assertNoOpenPreviousSession(staffId: string, date: string)
         { attendance_id: open.id, staff_id: open.staff_id, staff_name: open.staff_name ?? "", date: open.date, check_in: open.check_in },
     );
 }
+
+/**
+ * The coordinate fields of a TodayStaffRecord, read off one attendance row.
+ *
+ * NUMERIC arrives as a string, so every value goes through toCoordinate; a row
+ * with no device position yields nulls throughout, distances included.
+ */
+const punchPositions = (rec: Attendance | null, salon: Position) => {
+    const row = rec as (Attendance & Record<string, unknown>) | null;
+    const checkIn = {
+        latitude: toCoordinate(row?.check_in_latitude),
+        longitude: toCoordinate(row?.check_in_longitude),
+    };
+    const checkOut = {
+        latitude: toCoordinate(row?.check_out_latitude),
+        longitude: toCoordinate(row?.check_out_longitude),
+    };
+
+    return {
+        check_in_latitude: checkIn.latitude,
+        check_in_longitude: checkIn.longitude,
+        check_out_latitude: checkOut.latitude,
+        check_out_longitude: checkOut.longitude,
+        check_in_distance_m: distanceInMetres(checkIn, salon),
+        check_out_distance_m: distanceInMetres(checkOut, salon),
+    };
+};
 
 export const attendanceService = {
 
@@ -618,11 +646,12 @@ export const attendanceService = {
         const date = dateParam || await todayInSalon(salonId);
         const dayOfWeek = new Date(date + "T12:00:00").getDay(); // 0=Sun…6=Sat, noon avoids DST edge cases
 
-        const [allStaff, records, counts, scheduledMap] = await Promise.all([
+        const [allStaff, records, counts, scheduledMap, salonPosition] = await Promise.all([
             attendanceRepository.getActiveSalonStaff(salonId),
             attendanceRepository.findBySalonAndDate(salonId, date),
             attendanceRepository.getDailySummaryCounts(salonId, date),
             attendanceRepository.getScheduledHoursForStaff(salonId, date, dayOfWeek),
+            getSalonPosition(salonId),
         ]);
 
         const recordMap = new Map(records.map(r => [r.staff_id, r]));
@@ -648,6 +677,7 @@ export const attendanceService = {
                 check_out: rec?.check_out ?? null,
                 check_in_location: (rec as Attendance & { check_in_location?: string | null })?.check_in_location ?? null,
                 check_out_location: (rec as Attendance & { check_out_location?: string | null })?.check_out_location ?? null,
+                ...punchPositions(rec ?? null, salonPosition),
                 hours_worked: rec?.hours_worked ?? null,
                 scheduled_hours: scheduledMap.get(s.id)?.scheduled_hours ?? null,
                 shift_start: scheduledMap.get(s.id)?.shift_start ?? null,
