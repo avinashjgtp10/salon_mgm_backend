@@ -148,6 +148,8 @@ export type PaymentAllocation = { purchase_id: string; amount: number };
 export type ListSupplierPaymentsFilters = {
     page?: number;
     limit?: number;
+    /** Only payments that were allocated to these bills (one purchase order's bills). */
+    purchase_ids?: string[];
 };
 
 // ─── Stock Movement ──────────────────────────────────────────────────────────
