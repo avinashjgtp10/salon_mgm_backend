@@ -40,6 +40,12 @@ interface Config {
     url: string;
   };
 
+  googleMaps: {
+    // Browser key for the Maps JavaScript API. Served to the web app by GET /api/v1/public/maps-config,
+    // so it is public by design: restrict it in Google Cloud to our domains (HTTP referrers) and APIs.
+    browserKey: string;
+  };
+
   // Publicly-reachable URL for links handed to external services (e.g. WhatsApp
   // fetching a receipt PDF). In local dev this is the ngrok tunnel, not APP_BASE_URL
   // (a LAN address Meta's servers can't reach). Must end without a trailing slash.
@@ -126,6 +132,10 @@ const config: Config = {
 
   frontend: {
     url: process.env.FRONTEND_URL || 'http://localhost:3001',
+  },
+
+  googleMaps: {
+    browserKey: (process.env.GOOGLE_MAPS_API_KEY || '').trim(),
   },
 
   publicBaseUrl: (process.env.PUBLIC_BASE_URL || process.env.APP_BASE_URL || '').replace(/\/$/, ''),

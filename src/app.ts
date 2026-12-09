@@ -48,6 +48,7 @@ import marketingWebhooksRoutes from './modules/marketing/whatsapp/webhooks/webho
 import marketingInsightsRoutes from './modules/marketing/whatsapp/insights/insights.routes'
 import marketingPricingRoutes from './modules/marketing/whatsapp/pricing/pricing.routes'
 import profileRoutes from "./modules/profile/profile.routes";
+import publicConfigRoutes from "./modules/public-config/public-config.routes";
 import inboxRouter from './modules/marketing/whatsapp/inbox/inbox.routes';
 import salonDashboardRoutes from "./modules/salon-dashboard/salon-dashboard.routes";
 import paymentsRoutes from "./modules/payments/payments.routes";
@@ -240,6 +241,8 @@ app.use("/api/v1/webhooks", marketingWebhooksRoutes);
 // (salon is identified by phone_number_id inside the payload, so this is safe).
 app.use("/webhook", marketingWebhooksRoutes);
 app.use("/api/v1/profile", profileRoutes);
+// Settings the web app reads at runtime (e.g. the Google Maps browser key). Public: the public booking page needs them.
+app.use("/api/v1/public", publicConfigRoutes);
 
 // ── Subscription gate — applied after exempt routes are registered ─────────────
 // With SUBSCRIPTION_ENFORCEMENT=true, every route registered BELOW this line requires an active/trialing subscription

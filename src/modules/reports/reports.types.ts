@@ -1566,6 +1566,8 @@ export interface StockMovementReportFilters {
     product_type?: "retail" | "consumable" | "both";
     branch_id?: string;
     product_id?: string;
+    /** Several products at once (the report's multi-select). Takes priority over product_id. */
+    product_ids?: string[];
     date_from?: string;
     date_to?: string;
     page?: number;
