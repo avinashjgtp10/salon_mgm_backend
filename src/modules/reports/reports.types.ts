@@ -853,6 +853,8 @@ export interface DailySheetReportRow {
     due_amount: number;
     payment_method: string | null;
     payment_reference: string | null;
+    coupon_code?: string | null;
+    coupon_discount_amount?: number;
     status: string;
 }
 
@@ -2612,6 +2614,8 @@ export interface PaymentCollectionReportRow {
     payment_method: string;
     payment_status: "paid" | "partial";
     staff_name: string;
+    coupon_code?: string | null;
+    coupon_discount_amount?: number;
 }
 
 export interface PaymentCollectionReportStats {
