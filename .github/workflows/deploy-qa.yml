@@ -1,4 +1,4 @@
-name: Deploy Backend - PROD
+name: Deploy Backend - QA
 
 on:
   push:
