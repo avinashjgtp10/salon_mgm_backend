@@ -389,9 +389,9 @@ export const bookingsRepository = {
              ) r ON r.staff_id = s.id
              WHERE s.salon_id = $1
                AND s.is_active = true
-               -- Simple rule: every ACTIVE staff member is shown online. The
-               -- "Show in Online Booking" toggle and the service_staff mapping
-               -- no longer hide anyone (the ids parameter is kept only so callers don't change).
+               -- Shown online unless the owner hid them (Online Booking Page > Show staff). The
+               -- service_staff mapping does not hide anyone (the ids parameter is kept only so callers don't change).
+               AND s.show_in_online_booking = true
                AND ($2::uuid[] IS NULL OR TRUE)
              ORDER BY s.first_name ASC`,
             [salonId, ids]
@@ -409,6 +409,7 @@ export const bookingsRepository = {
              FROM staff s
              WHERE s.id = $1 AND s.salon_id = $2
                AND s.is_active = true
+               AND s.show_in_online_booking = true
                AND ($3::uuid[] IS NULL OR TRUE)
              LIMIT 1`,
             [staffId, salonId, ids]

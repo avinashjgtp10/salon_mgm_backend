@@ -6,6 +6,7 @@ import { requirePermission } from "../../middleware/permission.middleware";
 import { uploadMiddleware, videoUploadMiddleware } from "../../middleware/upload.middleware";
 import { marketplaceController } from "./marketplace.controller";
 import { offersController } from "./offers";
+import { staffVisibilityController } from "./staffVisibility";
 import {
   validateUpsertEssentials, validateUpsertAbout,
   validateUpsertWorkingHours,
@@ -62,6 +63,8 @@ router.patch("/images/:imageId/cover", auth, ownerAdminStaff, manageMarketplace,
 router.delete("/images/:imageId",      auth, ownerAdminStaff, manageMarketplace, marketplaceController.deleteImage);
 
 // ── Offers on the booking page ───────────────────────────────────────────────
+router.get("/staff-visibility",  auth, ownerAdminStaff, viewMarketplace,   staffVisibilityController.list);
+router.put("/staff-visibility",  auth, ownerAdminStaff, manageMarketplace, staffVisibilityController.save);
 router.get("/offers",             auth, ownerAdminStaff, viewMarketplace, offersController.list);
 router.post("/offers",            auth, ownerAdminStaff, manageMarketplace, uploadMiddleware.single("image"), offersController.create);
 router.put("/offers/:offerId",    auth, ownerAdminStaff, manageMarketplace, uploadMiddleware.single("image"), offersController.update);
