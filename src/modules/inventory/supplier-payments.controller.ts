@@ -68,7 +68,11 @@ export const supplierPaymentsController = {
 
             const result = await supplierPaymentsService.list(
                 supplierId,
-                { page: asPositiveInt(req.query.page, 1), limit: asPositiveInt(req.query.limit, 20) },
+                {
+                    page: asPositiveInt(req.query.page, 1),
+                    limit: asPositiveInt(req.query.limit, 20),
+                    purchase_ids: String(req.query.purchase_ids ?? "").split(",").map((s) => s.trim()).filter((s) => /^[0-9a-f-]{36}$/i.test(s)),
+                },
                 salonId,
             );
             sendSuccess(res, 200, result, "Payment history fetched successfully");
