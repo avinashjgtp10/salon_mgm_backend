@@ -76,3 +76,29 @@ describe("ordersRepository.listWithPayments", () => {
         expect(queries[0]).toContain("<> 'draft'");
     });
 });
+
+describe("ordersRepository.listWithPayments: bills and due date", () => {
+    it("gives each order its bills and a due date from the payment terms", async () => {
+        orders = [{ ...order("o1", "received", 300), payment_terms_days: 15, supplier_terms_days: 30 }];
+        purchases = [{ id: "p1", supplier_id: "s1", order_id: "o1", total_amount: "300", purchase_date: "2026-12-01" }];
+        const [row] = (await ordersRepository.listWithPayments("salon1")).data as any[];
+        expect(row.purchase_ids).toEqual(["p1"]);
+        expect(row.due_date).toBe("2026-12-16"); // the order's own terms win over the supplier's
+    });
+    it("falls back to the supplier's terms, then to none", async () => {
+        orders = [{ ...order("o1", "received", 100), supplier_terms_days: 7 }, { ...order("o2", "received", 100, "s2") }];
+        purchases = [
+            { id: "p1", supplier_id: "s1", order_id: "o1", total_amount: "100", purchase_date: "2026-12-01" },
+            { id: "p2", supplier_id: "s2", order_id: "o2", total_amount: "100", purchase_date: "2026-12-01" },
+        ];
+        const rows = Object.fromEntries(((await ordersRepository.listWithPayments("salon1")).data as any[]).map((r) => [r.id, r]));
+        expect(rows.o1.due_date).toBe("2026-12-08");
+        expect(rows.o2.due_date).toBe("2026-12-01");
+    });
+    it("has no due date and no bills before the order is received", async () => {
+        orders = [order("o1", "sent", 100)];
+        const [row] = (await ordersRepository.listWithPayments("salon1")).data as any[];
+        expect(row.due_date).toBeNull();
+        expect(row.purchase_ids).toEqual([]);
+    });
+});

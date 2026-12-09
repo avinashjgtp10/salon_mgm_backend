@@ -27,6 +27,14 @@ async function findRepeated(client: { query: (sql: string, values?: unknown[]) =
     return { ...order, items };
 }
 
+/** 'YYYY-MM-DD' plus whole days, as 'YYYY-MM-DD' (no time zone surprises). */
+const addDays = (date: string, days: number): string | null => {
+    const d = new Date(`${date}T00:00:00Z`);
+    if (Number.isNaN(d.getTime())) return null;
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+};
+
 export const ordersRepository = {
     /**
      * Records a purchase order document — header + line items, its own
@@ -393,7 +401,7 @@ export const ordersRepository = {
     async listWithPayments(salonId: string, opts: { includeDrafts?: boolean } = {}): Promise<{ data: Order[]; total: number }> {
         const { rows: orders } = await pool.query(
             `SELECT o.*, o.order_date::text AS order_date, o.delivery_date::text AS delivery_date, o.shipment_date::text AS shipment_date,
-                    sup.name AS supplier_name,
+                    sup.name AS supplier_name, sup.payment_terms_days AS supplier_terms_days,
                     (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id)::int AS item_count
                FROM orders o
                LEFT JOIN suppliers sup ON sup.id = o.supplier_id
@@ -407,7 +415,7 @@ export const ordersRepository = {
         const supplierIds = [...new Set(orders.map((o) => o.supplier_id).filter(Boolean))] as string[];
         const [{ rows: purchases }, { rows: payments }] = await Promise.all([
             pool.query(
-                `SELECT id, supplier_id, order_id, total_amount FROM purchases
+                `SELECT id, supplier_id, order_id, total_amount, purchase_date::text AS purchase_date FROM purchases
                   WHERE salon_id = $1 AND supplier_id = ANY($2::uuid[])
                   ORDER BY purchase_date ASC, created_at ASC`,
                 [salonId, supplierIds],
@@ -433,12 +441,15 @@ export const ordersRepository = {
         for (const [supplier, bills] of bySupplier) {
             allocatePayments(bills, totalPaid.get(supplier) ?? 0, earmarked).forEach((v, k) => paidByBill.set(k, v));
         }
-        const byOrder = new Map<string, { amount_paid: number; billed_total: number }>();
+        const byOrder = new Map<string, { amount_paid: number; billed_total: number; purchase_ids: string[]; first_bill_date: string | null }>();
         for (const p of purchases) {
             if (!p.order_id) continue;
-            const sum = byOrder.get(p.order_id) ?? { amount_paid: 0, billed_total: 0 };
+            const sum = byOrder.get(p.order_id) ?? { amount_paid: 0, billed_total: 0, purchase_ids: [], first_bill_date: null };
             sum.amount_paid += paidByBill.get(p.id) ?? 0;
             sum.billed_total += Number(p.total_amount) || 0;
+            sum.purchase_ids.push(p.id);
+            // purchases come oldest first, so the first one seen is the earliest bill
+            sum.first_bill_date = sum.first_bill_date ?? String(p.purchase_date).slice(0, 10);
             byOrder.set(p.order_id, sum);
         }
 
@@ -451,7 +462,13 @@ export const ordersRepository = {
             const paidAmount = Math.min(billing?.amount_paid ?? 0, payable);
             const pendingAmount = Math.max(0, money(payable - paidAmount));
             const billPaymentStatus = pendingAmount <= 0.5 ? "paid" : paidAmount > 0 ? "partial" : "unpaid";
-            return { ...order, paid_amount: paidAmount, pending_amount: pendingAmount, bill_payment_status: billPaymentStatus };
+            // Due = first bill's date + payment terms (the order's own, else the supplier's, else none). Nothing is due before a bill exists.
+            const terms = Number(order.payment_terms_days ?? order.supplier_terms_days ?? 0) || 0;
+            const dueDate = billing?.first_bill_date ? addDays(billing.first_bill_date, terms) : null;
+            return {
+                ...order, paid_amount: paidAmount, pending_amount: pendingAmount, bill_payment_status: billPaymentStatus,
+                purchase_ids: billing?.purchase_ids ?? [], due_date: dueDate,
+            };
         });
         return { data, total: data.length };
     },

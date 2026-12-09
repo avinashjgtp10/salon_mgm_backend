@@ -1431,6 +1431,19 @@ const staffSalesLinePriceSql = (includeGst: boolean): string =>
 
 // An unpaid booking's amounts divided the same way. Each extra person on a shared service takes their part of it; the
 // booking's main staff member keeps the rest, which for a booking with nothing shared is all of it, as before.
+// "Coupon" in a report's Payment Method filter means: the bill had a coupon applied (the discount is not money collected).
+const COUPON_MODE = "coupon";
+const COUPON_USED_SQL = "COALESCE(NULLIF(TRIM(s.coupon_code), ''), '') <> ''";
+function paymentModeSql(modes: string[], paramIndex: number): { sql: string; values: any[] } {
+  const others = modes.filter((m) => m.trim().toLowerCase() !== COUPON_MODE);
+  const wantsCoupon = others.length !== modes.length;
+  const parts: string[] = [];
+  const values: any[] = [];
+  if (others.length > 0) { parts.push(`s.payment_method = ANY($${paramIndex}::text[])`); values.push(others); }
+  if (wantsCoupon) parts.push(COUPON_USED_SQL);
+  return { sql: `(${parts.join(" OR ")})`, values };
+}
+
 const splitUnbilledByStaffSql = (unbilledSql: string) => `
   SELECT u.id, u.created_at, u.status, u.payment_method, u.client_name, u.client_phone, u.item_description, u.item_types,
     part.staff_id,
@@ -1603,8 +1616,10 @@ _buildSalesSummaryWhere(
     values.push(filters.end_date);
   }
   if (filters.payment_modes && filters.payment_modes.length > 0) {
-    where.push(`s.payment_method = ANY($${idx++}::text[])`);
-    values.push(filters.payment_modes);
+    const mode = paymentModeSql(filters.payment_modes, idx);
+    where.push(mode.sql);
+    values.push(...mode.values);
+    idx += mode.values.length;
   } else if (filters.payment_mode) {
     where.push(`s.payment_method = $${idx++}`);
     values.push(filters.payment_mode);
@@ -2135,10 +2150,13 @@ async getSalesSummaryFiltersAvailable(salonId: string): Promise<SalesSummaryFilt
   ));
 
   const { rows: paymentModeRows } = await safeQuery(() => pool.query(
-    `SELECT DISTINCT payment_method
-     FROM sales
-     WHERE salon_id = $1 AND status <> 'draft' AND payment_method IS NOT NULL
-     ORDER BY payment_method ASC`,
+    `SELECT payment_method FROM (
+       SELECT DISTINCT payment_method FROM sales
+       WHERE salon_id = $1 AND status <> 'draft' AND payment_method IS NOT NULL
+       UNION
+       SELECT 'coupon' WHERE EXISTS (
+         SELECT 1 FROM sales WHERE salon_id = $1 AND status <> 'draft' AND COALESCE(NULLIF(TRIM(coupon_code), ''), '') <> '')
+     ) m ORDER BY payment_method ASC`,
     [salonId]
   ));
 
@@ -3072,8 +3090,10 @@ _buildDailySheetWhere(
     where.push(`EXISTS (SELECT 1 FROM sale_items si2 WHERE si2.sale_id = s.id AND ${lineItemConditions2.join(" AND ")})`);
   }
   if (filters.payment_modes && filters.payment_modes.length > 0) {
-    where.push(`s.payment_method = ANY($${idx++}::text[])`);
-    values.push(filters.payment_modes);
+    const mode = paymentModeSql(filters.payment_modes, idx);
+    where.push(mode.sql);
+    values.push(...mode.values);
+    idx += mode.values.length;
   } else if (filters.payment_mode) {
     where.push(`s.payment_method = $${idx++}`);
     values.push(filters.payment_mode);
@@ -3413,6 +3433,8 @@ async getDailySheetReport(
         COALESCE(pay.latest_due, 0) AS due_amount,
         s.payment_method,
         s.payment_reference,
+        NULLIF(TRIM(s.coupon_code), '') AS coupon_code,
+        COALESCE(s.coupon_discount_amount, 0) AS coupon_discount_amount,
         ${this._STATUS_EXPR} AS status,
         s.created_at AS sort_at
       FROM sales s
@@ -3436,7 +3458,8 @@ async getDailySheetReport(
         -- too, same as sales_side.
         COALESCE(u.total_paid, 0) AS paid_amount,
         COALESCE(u.latest_due, 0) AS due_amount,
-        u.payment_method, NULL::text AS payment_reference, u.status,
+        u.payment_method, NULL::text AS payment_reference,
+        NULL::text AS coupon_code, 0::numeric AS coupon_discount_amount, u.status,
         (SELECT a2.created_at FROM appointments a2 WHERE a2.id = u.appointment_id) AS sort_at
       FROM (${unbilled.sql}) u
     ),
@@ -3478,6 +3501,8 @@ async getDailySheetReport(
         MAX(due_amount) AS due_amount,
         MIN(payment_method) AS payment_method,
         MIN(payment_reference) AS payment_reference,
+        MIN(coupon_code) AS coupon_code,
+        MAX(coupon_discount_amount) AS coupon_discount_amount,
         MIN(status) AS status,
         MIN(sort_at) AS sort_at
       FROM unified
@@ -3540,6 +3565,8 @@ async getDailySheetReport(
     due_amount: Number(row.due_amount ?? 0),
     payment_method: row.payment_method,
     payment_reference: row.payment_reference,
+    coupon_code: row.coupon_code ?? null,
+    coupon_discount_amount: Number(row.coupon_discount_amount ?? 0),
     status: row.status,
   }));
   const effectiveLimit = limit ?? Math.max(total, 1);
@@ -3588,10 +3615,13 @@ async getDailySheetFiltersAvailable(salonId: string): Promise<DailySheetFiltersA
   ));
 
   const { rows: paymentModeRows } = await safeQuery(() => pool.query(
-    `SELECT DISTINCT payment_method
-     FROM sales
-     WHERE salon_id = $1 AND status <> 'draft' AND payment_method IS NOT NULL
-     ORDER BY payment_method ASC`,
+    `SELECT payment_method FROM (
+       SELECT DISTINCT payment_method FROM sales
+       WHERE salon_id = $1 AND status <> 'draft' AND payment_method IS NOT NULL
+       UNION
+       SELECT 'coupon' WHERE EXISTS (
+         SELECT 1 FROM sales WHERE salon_id = $1 AND status <> 'draft' AND COALESCE(NULLIF(TRIM(coupon_code), ''), '') <> '')
+     ) m ORDER BY payment_method ASC`,
     [salonId]
   ));
 
@@ -10171,8 +10201,16 @@ async getPaymentCollectionReportRows(
       appointment_id, client_id, payment_date, customer_name, contact,
       invoice_number, total_amount, paid_amount, due_amount,
       payment_method, payment_status, staff_name,
+      cp.coupon_code, cp.coupon_discount_amount,
       COUNT(*) OVER() AS total_count
     FROM filtered
+    -- The coupon on the bill, if any: shown beside the payment, never counted as money collected.
+    LEFT JOIN LATERAL (
+      SELECT NULLIF(TRIM(s.coupon_code), '') AS coupon_code, COALESCE(s.coupon_discount_amount, 0) AS coupon_discount_amount
+      FROM sales s
+      WHERE s.appointment_id = filtered.appointment_id AND s.salon_id = $1
+      ORDER BY s.created_at DESC LIMIT 1
+    ) cp ON true
     -- Invoice-wise descending, so the newest invoices lead.
     ORDER BY invoice_number DESC NULLS LAST, payment_date DESC NULLS LAST, due_amount DESC, customer_name ASC
     ${limitClause}
@@ -10193,6 +10231,8 @@ async getPaymentCollectionReportRows(
     payment_method: row.payment_method,
     payment_status: row.payment_status === "partial" ? "partial" : "paid",
     staff_name: row.staff_name,
+    coupon_code: row.coupon_code ?? null,
+    coupon_discount_amount: Number(row.coupon_discount_amount ?? 0),
   }));
   const effectiveLimit = limit ?? Math.max(total, 1);
   return {

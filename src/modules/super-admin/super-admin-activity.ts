@@ -53,12 +53,6 @@ type Rule = {
   describe?: (body: any) => Record<string, unknown> | null;
 };
 
-// Which payment settings were submitted. Names only: a key or secret is never written to the log.
-const GATEWAY_FIELDS: [string, string][] = [["key_id", "Key ID"], ["key_secret", "Key Secret"], ["webhook_secret", "Webhook Secret"], ["subscription_currencies", "Currencies"]];
-const changedGatewayFields = (body: any) => {
-  const names = GATEWAY_FIELDS.filter(([k]) => String(body?.[k] ?? "").trim()).map(([, label]) => label);
-  return names.length ? { changed: names.join(", ") } : null;
-};
 
 // Deletes and data clears are not listed: they already have their own, richer log (deleted_account_log / salon_cleanup_log).
 const RULES: Rule[] = [
@@ -78,9 +72,6 @@ const RULES: Rule[] = [
   { method: "PUT", re: /^\/salon-permissions\/([^/]+)$/, action: "salon_permissions_updated", entity: "salon", idGroup: 1 },
   { method: "PATCH", re: /^\/demo-requests\/([^/]+)\/status$/, action: "demo_request_status_changed", entity: "demo_request", idGroup: 1, keep: ["status"] },
   { method: "POST", re: /^\/salons\/([^/]+)\/invoices$/, action: "salon_invoice_created", entity: "invoice", idGroup: 1 },
-  { method: "GET", re: /^\/payment-gateway\/reveal$/, action: "payment_keys_viewed", entity: "payment_gateway", idGroup: 0 },
-  { method: "PUT", re: /^\/payment-gateway$/, action: "payment_keys_changed", entity: "payment_gateway", idGroup: 0, describe: changedGatewayFields },
-  { method: "DELETE", re: /^\/payment-gateway$/, action: "payment_keys_deleted", entity: "payment_gateway", idGroup: 0 },
   { method: "POST", re: /^\/billing-issues\/([^/]+)\/resolve$/, action: "billing_issue_resolved", entity: "billing_issue", idGroup: 1, keep: ["note"] },
   { method: "POST", re: /^\/billing-issues\/([^/]+)\/retry-stop$/, action: "billing_issue_stop_retried", entity: "billing_issue", idGroup: 1 },
 ];

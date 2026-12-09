@@ -84,6 +84,10 @@ export interface Order {
     paid_amount?: number;
     pending_amount?: number;
     bill_payment_status?: "paid" | "partial" | "unpaid";
+    // Only from the My Orders list (listWithPayments): the bills (purchase ids) this order produced, and when payment is due
+    // ('YYYY-MM-DD', null until a bill exists).
+    purchase_ids?: string[];
+    due_date?: string | null;
 }
 
 export interface CreateOrderItemDTO {
