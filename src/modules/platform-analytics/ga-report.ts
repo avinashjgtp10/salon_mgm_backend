@@ -53,7 +53,7 @@ const cache = new Map<string, { report: GaReport; expiresAt: number }>();
 export interface GaRealtime { ready: boolean; active_users: number; pages: { page: string; users: number }[] }
 const realtimeCache = new Map<string, { data: GaRealtime; expiresAt: number }>();
 
-async function accessToken(email: string, keyEnc: string): Promise<string> {
+async function accessToken(email: string, keyEnc: string, forSalon: boolean): Promise<string> {
     if (token && token.email === email && token.expiresAt > Date.now()) return token.value;
     try {
         const assertion = jwt.sign(
@@ -69,7 +69,9 @@ async function accessToken(email: string, keyEnc: string): Promise<string> {
         token = { value: data.access_token, email, expiresAt: Date.now() + 50 * 60_000 };
         return token.value;
     } catch {
-        throw new AppError(424, "Google did not accept the service account key. It needs to be saved again in Super Admin.", "UPSTREAM_ERROR");
+        throw new AppError(424, forSalon
+            ? "Reports are not available right now. Please contact SalonOx support."
+            : "Google did not accept the service account key. Save the key again.", "UPSTREAM_ERROR");
     }
 }
 
@@ -95,7 +97,9 @@ async function fetchReport(propertyId: string, bearer: string, email: string, da
     } catch (err: any) {
         const status = err?.response?.status;
         const reason = String(err?.response?.data?.error?.message ?? "").slice(0, 400);
-        if (status === 403) throw new AppError(424, `Google refused access. Add ${email} as a Viewer on this property, and check that the Analytics Data API is enabled.${reason ? ` Google says: ${reason}` : ""}`, "UPSTREAM_ERROR");
+        if (status === 403) throw new AppError(424, path
+            ? `Google refused access. Add ${email} as a Viewer on this property.`
+            : `Google refused access. Add ${email} as a Viewer on this property, and check that the Analytics Data API is enabled.${reason ? ` Google says: ${reason}` : ""}`, "UPSTREAM_ERROR");
         if (status === 400 || status === 404) throw new AppError(424, "Google could not find that property. Check the Property ID.", "UPSTREAM_ERROR");
         if (status === 429) throw new AppError(424, "Google's report limit is reached for now. Try again later.", "UPSTREAM_ERROR");
         throw new AppError(424, "Could not reach Google Analytics. Try again.", "UPSTREAM_ERROR");
@@ -134,7 +138,7 @@ async function build(propertyId: string | null, path: string | null, rawDays: un
     const key = `${email}|${propertyId}|${path}|${days}`;
     let hit = cache.get(key);
     if (!hit || hit.expiresAt < Date.now()) {
-        const report = await fetchReport(propertyId, await accessToken(email, row!.ga_service_key_enc!), email, days, path);
+        const report = await fetchReport(propertyId, await accessToken(email, row!.ga_service_key_enc!, path !== null), email, days, path);
         if (cache.size > 500) cache.clear();
         hit = { report, expiresAt: Date.now() + CACHE_TTL_MS };
         cache.set(key, hit);
@@ -161,7 +165,7 @@ async function realtime(propertyId: string | null, title: string | null): Promis
     const key = `${email}|${propertyId}|${title}`;
     const hit = realtimeCache.get(key);
     if (hit && hit.expiresAt > Date.now()) return hit.data;
-    const bearer = await accessToken(email, row!.ga_service_key_enc!);
+    const bearer = await accessToken(email, row!.ga_service_key_enc!, title !== null);
     const filter = title ? { dimensionFilter: { filter: { fieldName: "unifiedScreenName", stringFilter: { matchType: "EXACT", value: title } } } } : {};
     const run = async (body: object): Promise<any[]> => {
         try {
@@ -173,7 +177,7 @@ async function realtime(propertyId: string | null, title: string | null): Promis
             return data.rows ?? [];
         } catch (err: any) {
             const reason = String(err?.response?.data?.error?.message ?? "").slice(0, 400);
-            throw new AppError(424, `Could not read live numbers from Google Analytics.${reason ? ` Google says: ${reason}` : ""}`, "UPSTREAM_ERROR");
+            throw new AppError(424, `Could not read live numbers from Google Analytics.${reason && !title ? ` Google says: ${reason}` : ""}`, "UPSTREAM_ERROR");
         }
     };
     // The total is asked for on its own: one person on two pages would be counted twice by adding the pages up.

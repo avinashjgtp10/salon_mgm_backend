@@ -15,6 +15,7 @@ import { authRepository } from "./auth.repository";
 import { deviceTokensRepository } from "../notifications/deviceTokens.repository";
 import type { ClientType } from "./auth.types";
 import { clientActivityTracker, type ActivityPlatform } from "../client-activity/client-activity.tracker";
+import { activityLogsRepository } from "../activity-logs/activity-logs.repository";
 
 // Roles that may hold several sessions at once: super-admins work across
 // many tabs, and public-booking `client` accounts have no salon seat to
@@ -78,6 +79,8 @@ export async function issueSessionTokens(opts: {
       userId, salonId: salonId ?? null, platform: clientType === "mobile" ? "app" : "web",
       ip: opts.meta?.ip ?? null, userAgent: opts.meta?.userAgent ?? null,
     });
+    // Also shown to the salon in Settings > Activity Log.
+    void activityLogsRepository.recordSession({ userId, role, salonId, action: "login", ip: opts.meta?.ip ?? null });
   }
   const accessToken = jwt.sign(
     { userId, role, salonId: salonId ?? null, sid: String(row.id) },

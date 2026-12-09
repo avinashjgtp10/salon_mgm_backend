@@ -2,7 +2,6 @@ import { templatesRepository } from '../templates/templates.repository'
 import { AppError } from '../../../../middleware/error.middleware'
 import { webhooksRepository } from './webhooks.repository'
 import { inboxService } from '../inbox/inbox.service'
-import { flowsService } from '../flows/flows.service'
 import { inboxRepository } from '../inbox/inbox.repository'
 import { whatsappAutomationService } from '../../../whatsapp-automation/whatsapp-automation.service'
 import { notificationsService } from '../../../notifications/notifications.service'
@@ -211,16 +210,6 @@ export const webhooksService = {
     const receivedAt = Date.now()
     const senderName = contact?.profile?.name ?? msg.from
 
-    // Booking form submitted - handled end to end (thread line, enquiry,
-    // notification, confirmation) by the flows service.
-    if (msg.type === 'interactive' && msg.interactive?.type === 'nfm_reply') {
-      await flowsService.handleBookingResponse(
-        salonId, msg.from, contact?.profile?.name ?? null, msg.id,
-        msg.interactive.nfm_reply?.response_json ?? '{}'
-      )
-      return
-    }
-
     // The customer reacted to one of our messages with an emoji (or removed it).
     if (msg.type === 'reaction') {
       await inboxService.handleInboundReaction(salonId, msg.reaction?.message_id ?? '', msg.reaction?.emoji ?? '')
@@ -257,10 +246,6 @@ export const webhooksService = {
     }
     if (!messageBody && !mediaId) return
 
-    // Read BEFORE this message is stored: tells the auto-send rule below whether
-    // this reply re-opens a closed 24h window.
-    const prevInboundAt = await flowsService.getLastInboundAt(salonId, msg.from).catch(() => null)
-
     await inboxService.handleInboundMessage({
       salonId,
       phone: msg.from,
@@ -287,12 +272,6 @@ export const webhooksService = {
         stack: err?.stack,
       })
     })
-
-    // Auto-send the booking form on a window-reopening reply (if the salon
-    // enabled it).
-    flowsService.autoSendOnReply(salonId, msg.from, prevInboundAt).catch((err: any) =>
-      logger.warn('Booking form auto-send failed', { salonId, message: err?.message })
-    )
 
     // The AI receptionist answers real clients only: never a delivery whose signature didn't verify, in either mode.
     // Not awaited; it never throws.

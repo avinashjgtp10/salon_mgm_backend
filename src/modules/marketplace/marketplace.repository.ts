@@ -4,7 +4,7 @@ import {
   MarketplaceImage, MarketplaceFeature,
   UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody,
-  UpsertFeaturesBody, UpsertBookingPolicyBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody,
+  UpsertFeaturesBody, UpsertBookingPolicyBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
 // See bookings.repository.ts for why this guard exists — same unrun-migration
@@ -123,6 +123,17 @@ export const marketplaceProfileRepo = {
     return rows[0] || null;
   },
 
+  // Google Ads settings. Same contract as upsertTheme.
+  async upsertGoogleAds(salonId: string, data: UpsertGoogleAdsBody): Promise<MarketplaceProfile | null> {
+    const { rows } = await pool.query(
+      `UPDATE marketplace_profiles
+         SET google_ads_tag_id = $1, google_ads_conversion_label = $2, google_ads_enabled = $3, updated_at = NOW()
+       WHERE salon_id = $4 RETURNING *`,
+      [data.google_ads_tag_id, data.google_ads_conversion_label, data.google_ads_enabled, salonId]
+    );
+    return rows[0] || null;
+  },
+
   async upsertBookingPolicy(salonId: string, data: UpsertBookingPolicyBody): Promise<MarketplaceProfile | null> {
     const BASE_SET = `
            max_advance_days          = COALESCE($1, max_advance_days),
@@ -135,6 +146,18 @@ export const marketplaceProfileRepo = {
       data.cancellation_notice_hours ?? null,
       data.slot_interval_minutes     ?? null,
     ];
+
+    // Also on its own, for the same reason.
+    if (data.min_notice_minutes !== undefined) {
+      try {
+        await pool.query(
+          `UPDATE marketplace_profiles SET min_notice_minutes = $1, updated_at = NOW() WHERE salon_id = $2`,
+          [data.min_notice_minutes, salonId]
+        );
+      } catch (err: any) {
+        if (err?.code !== UNDEFINED_COLUMN) throw err;
+      }
+    }
 
     // Written on its own, so a database without this column still saves every other setting.
     if (data.show_staff_on_booking_page !== undefined) {

@@ -57,7 +57,7 @@ export const inboxController = {
       const phone   = decodeURIComponent(req.params.phone as string)
       const message = req.body.message as string
       // Paused BEFORE sending, so an assistant reply being prepared right now is dropped. Only staff actions pause it:
-      // this is done here, not in inboxService, which the booking form and the assistant also send through.
+      // this is done here, not in inboxService, which the assistant also sends through.
       const undoPause = await receptionistService.pauseForStaffUndoable(salonId, phone)
       // A reply that never went out must not leave the assistant silenced.
       const data    = await inboxService.sendReply(salonId, phone, message).catch(async (err) => { await undoPause(); throw err })

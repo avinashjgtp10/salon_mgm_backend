@@ -5,7 +5,6 @@ jest.mock('./webhooks.repository', () => ({ webhooksRepository: { findSalonByPho
 jest.mock('../../../wa-receptionist/receptionist.service', () => ({ receptionistService: {} }))
 jest.mock('../inbox/inbox.service', () => ({ inboxService: {} }))
 jest.mock('../inbox/inbox.repository', () => ({ inboxRepository: {} }))
-jest.mock('../flows/flows.service', () => ({ flowsService: {} }))
 jest.mock('../../../whatsapp-automation/whatsapp-automation.service', () => ({ whatsappAutomationService: {} }))
 jest.mock('../../../notifications/notifications.service', () => ({ notificationsService: {} }))
 jest.mock('../../../service-chains/service-chains.runner', () => ({ applyChainDeliveryStatus: jest.fn() }))

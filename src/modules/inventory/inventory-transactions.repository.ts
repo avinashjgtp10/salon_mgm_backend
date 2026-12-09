@@ -35,7 +35,7 @@ async function applyMovement(
   direction: "deduct" | "return",
   externalClient?: PoolClient
 ): Promise<void> {
-  const { reason, items, salonId, branchId, referenceId, userId, allowNegative = false } = params;
+  const { reason, items, salonId, branchId, referenceId, userId, allowNegative = false, occurredAt } = params;
   if (!items.length) return;
 
   const client = externalClient ?? (await pool.connect());
@@ -121,12 +121,13 @@ async function applyMovement(
         reason: params.ledger?.reason ?? null,
         notes: buildNote(params),
         createdBy: userId,
+        occurredAt,
       });
       if (moved > 0) await client.query(
-        `INSERT INTO stock_movements (branch_id, product_id, movement_type, quantity, notes, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+        `INSERT INTO stock_movements (branch_id, product_id, movement_type, quantity, notes, created_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, NOW()))`,
         // The chosen reason is part of the note: Product Inventory's stock history shows this column.
-        [branchId, productId, direction === "deduct" ? "out" : "in", moved, [params.ledger?.reason, buildNote(params)].filter(Boolean).join(" · "), userId]
+        [branchId, productId, direction === "deduct" ? "out" : "in", moved, [params.ledger?.reason, buildNote(params)].filter(Boolean).join(" · "), userId, occurredAt ?? null]
       );
     }
 
@@ -146,12 +147,12 @@ async function applyMovement(
         if (!productInfo.has(item.product_id)) continue;
         const { rows: inserted } = await client.query(
           `INSERT INTO consumable_usage
-             (salon_id, branch_id, product_id, booking_id, qty, unit, used_by, service_row_id, service_id, direction, source)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+             (salon_id, branch_id, product_id, booking_id, qty, unit, used_by, service_row_id, service_id, direction, source, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, COALESCE($12::timestamptz, NOW())) RETURNING id`,
           [
             salonId, branchId, item.product_id, referenceId ?? null, item.qty,
             item.unit ?? null, userId, item.service_row_id ?? null, item.service_id ?? null,
-            direction, params.referenceType,
+            direction, params.referenceType, occurredAt ?? null,
           ]
         );
         if (tracked) await setDeductedQty(client, inserted[0]?.id, actual.get(item) ?? 0);
