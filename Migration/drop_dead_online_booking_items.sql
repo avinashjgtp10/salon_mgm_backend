@@ -29,13 +29,6 @@ BEGIN
     CREATE TABLE IF NOT EXISTS _removed_marketplace_profile_columns AS
       SELECT id, salon_id, tagline, business_phone_country_code FROM marketplace_profiles;
   END IF;
-
-  -- The "show in online booking" switch: online booking stopped reading it, so keep who had it off.
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND table_name = 'staff' AND column_name = 'show_in_online_booking') THEN
-    CREATE TABLE IF NOT EXISTS _removed_staff_show_in_online_booking AS
-      SELECT id AS staff_id, salon_id, show_in_online_booking FROM staff WHERE show_in_online_booking = FALSE;
-  END IF;
 END $$;
 
 -- ── Drops ────────────────────────────────────────────────────────────────────
@@ -46,8 +39,7 @@ ALTER TABLE marketplace_profiles
   DROP COLUMN IF EXISTS tagline,
   DROP COLUMN IF EXISTS business_phone_country_code;
 
-ALTER TABLE staff
-  DROP COLUMN IF EXISTS show_in_online_booking;
+-- staff.show_in_online_booking is in use again (Online Booking Page > Show staff), so it is NOT dropped.
 
 -- marketplace_notifications is unused on dev, but the old branch feature/marketplace (June) writes to it.
 -- Uncomment once that branch is abandoned:
