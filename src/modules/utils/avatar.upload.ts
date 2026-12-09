@@ -6,6 +6,9 @@ import logger from "../../config/logger";
 // ── S3 client ─────────────────────────────────────────────────────────────────
 export const s3 = new AWS.S3({
   region: process.env.AWS_REGION || "us-east-1",
+  // Without these a bad connection or bad keys can leave a request waiting forever.
+  maxRetries: 1,
+  httpOptions: { connectTimeout: 10_000, timeout: 60_000 }, // timeout = no data moving for 60s
   // If no explicit keys are set the SDK falls back to the EC2 instance's
   // IAM role credentials automatically (recommended on EC2)
   ...(process.env.AWS_ACCESS_KEY_ID && {
