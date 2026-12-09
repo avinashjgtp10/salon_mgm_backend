@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import logger from "../../config/logger";
 import { getIO, salonRoom } from "../../config/socket";
 import { activityLogsRepository } from "./activity-logs.repository";
-import { buildDescription, labelFrom, parseActivity, parseDownload, toIPv4, type ParsedActivity } from "./activity-logs.rules";
+import { buildDescription, labelFrom, parseActivity, toIPv4, type ParsedActivity } from "./activity-logs.rules";
 
 type RecordLabel = Awaited<ReturnType<typeof activityLogsRepository.findRecordLabel>>;
 
@@ -42,7 +42,7 @@ async function record(req: Request, parsed: ParsedActivity, responseBody: any, b
  * controllers need no logging code. Logging never fails or changes the request itself.
  */
 export async function activityLogger(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const parsed = parseActivity(req.method, req.originalUrl || "") ?? parseDownload(req.method, req.originalUrl || "");
+  const parsed = parseActivity(req.method, req.originalUrl || "");
   if (!parsed) return next();
 
   // Read now, while the connection is certainly open. req.ip honours the proxy header (app.set("trust proxy", 1)).

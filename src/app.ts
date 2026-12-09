@@ -45,6 +45,7 @@ import marketingTemplatesRoutes from './modules/marketing/whatsapp/templates/tem
 import marketingCampaignsRoutes from './modules/marketing/whatsapp/campaigns/campaigns.routes'
 import marketingConfigRoutes from './modules/marketing/whatsapp/config/config.routes'
 import marketingWebhooksRoutes from './modules/marketing/whatsapp/webhooks/webhooks.routes'
+import marketingFlowsRoutes from './modules/marketing/whatsapp/flows/flows.routes'
 import marketingInsightsRoutes from './modules/marketing/whatsapp/insights/insights.routes'
 import marketingPricingRoutes from './modules/marketing/whatsapp/pricing/pricing.routes'
 import profileRoutes from "./modules/profile/profile.routes";
@@ -67,7 +68,6 @@ import legacyReportsRoutes from "./modules/reports/legacyReports.routes";
 import blockedTimesRoutes from "./modules/blocked_times/blocked_times.routes";
 import assetsRoutes from "./modules/assets/assets.routes";
 import bedsRoutes from "./modules/beds/beds.routes";
-import upkeepRoutes from "./modules/upkeep/upkeep.routes";
 import reviewsRoutes from './modules/reviews/reviews.routes'
 import reviewsPublicRoutes from './modules/reviews/reviews.public.routes'
 import botRoutes from "./modules/bot/bot.routes";
@@ -282,6 +282,7 @@ app.use('/api/v1/marketing/dashboard', marketingDashboardRoutes);
 app.use('/api/v1/templates', marketingTemplatesRoutes)
 app.use('/api/v1/campaigns', marketingCampaignsRoutes)
 app.use('/api/v1/wa-config', marketingConfigRoutes)
+app.use('/api/v1/wa-flows', marketingFlowsRoutes)
 app.use('/api/v1/wa-insights', marketingInsightsRoutes)
 app.use('/api/v1/wa-pricing', marketingPricingRoutes)
 app.use('/api/v1/reviews', reviewsRoutes)
@@ -307,7 +308,6 @@ app.use("/api/v1/booking-payments/tabby", tabbyPublicRoutes);
 app.use("/api/v1/blocked-times", blockedTimesRoutes);
 app.use("/api/v1/assets", assetsRoutes);
 app.use("/api/v1/beds", bedsRoutes);
-app.use("/api/v1/upkeep", upkeepRoutes);
 app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/bot", botRoutes);
 app.use("/api/v1/ai-assistant", aiAssistantRoutes);

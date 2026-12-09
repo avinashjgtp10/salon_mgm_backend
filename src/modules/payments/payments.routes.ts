@@ -5,7 +5,6 @@ import { paymentsController } from './payments.controller';
 import { validateCreatePayment } from './payments.validator';
 import { requireAnyPermission, requirePermission } from '../../middleware/permission.middleware';
 import { requirePaidBillEditPermission } from '../appointments/appointments.guards';
-import { requireOwnRecord } from "../../middleware/salon-record";
 
 const router = Router();
 
@@ -13,7 +12,6 @@ router.post(
   '/',
   authMiddleware,
   roleMiddleware('salon_owner', 'admin', 'staff'),
-  requireOwnRecord('appointments', (req) => req.body?.appointment_id),
   validateCreatePayment,
   paymentsController.create
 );

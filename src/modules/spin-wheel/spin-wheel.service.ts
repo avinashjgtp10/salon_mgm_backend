@@ -47,13 +47,7 @@ function parseReward(raw: any, index: number) {
     if (kind === "percent" && value > 100) throw bad(`${label}: a percentage can't be above 100`);
 
     const appliesTo: AppliesTo = kind !== "no_prize" && ITEM_TYPES.includes(raw.applies_to) ? raw.applies_to : "bill";
-    // A category reward names categories instead of single items.
-    const categoryIds: string[] = needsValue && (appliesTo === "service" || appliesTo === "product") && Array.isArray(raw.category_ids)
-        ? [...new Set<string>(raw.category_ids.filter(uuid))].slice(0, 50)
-        : [];
-    const image = text(raw.image_url, 600);
-    if (image && !/^\/(api\/v1\/media|uploads)\//.test(image)) throw bad(`${label}: upload the reward image again`);
-    const itemIds: string[] = appliesTo === "bill" || categoryIds.length || !Array.isArray(raw.item_ids)
+    const itemIds: string[] = appliesTo === "bill" || !Array.isArray(raw.item_ids)
         ? []
         : [...new Set<string>(raw.item_ids.filter(uuid))].slice(0, 100);
     if (kind === "free_item") {
@@ -73,9 +67,7 @@ function parseReward(raw: any, index: number) {
         applies_to: appliesTo,
         item_ids: itemIds,
         // The chosen items' names, shown to the winner and in "add this to the bill" messages.
-        item_name: itemIds.length || categoryIds.length ? text(raw.item_name, 200) : null,
-        category_ids: categoryIds,
-        image_url: image,
+        item_name: itemIds.length ? text(raw.item_name, 200) : null,
         probability,
         stock,
         min_bill: kind === "no_prize" ? 0 : minBill,

@@ -46,8 +46,6 @@ export type MarketplaceProfile = {
   // Booking policy
   max_advance_days: number;
   min_notice_hours: number;
-  // Extra minutes on top of the hours; absent until add_marketplace_min_notice_minutes.sql has run.
-  min_notice_minutes?: number;
   cancellation_notice_hours: number;
   slot_interval_minutes: number;
   // Theme — "#rrggbb" accent for the public booking page; null = built-in default.
@@ -70,10 +68,6 @@ export type MarketplaceProfile = {
   ga_measurement_id?: string | null;
   ga_enabled?: boolean;
   ga_require_consent?: boolean;
-  // Google Ads booking conversion — optional until Migration/add_google_ads.sql has run.
-  google_ads_tag_id?: string | null;
-  google_ads_conversion_label?: string | null;
-  google_ads_enabled?: boolean;
   // Status
   is_published: boolean;
   created_at: string;
@@ -108,14 +102,6 @@ export type UpsertGoogleAnalyticsBody = {
   ga_require_consent: boolean;
 };
 
-export type UpsertGoogleAdsBody = {
-  /** "AW-123456789"; null = none saved. */
-  google_ads_tag_id: string | null;
-  /** Case-sensitive, as Google Ads gives it; null = none saved. */
-  google_ads_conversion_label: string | null;
-  google_ads_enabled: boolean;
-};
-
 export type UpsertThemeBody = {
   /** "#rrggbb", or null to go back to the default colour. */
   theme_color: string | null;
@@ -138,7 +124,6 @@ export type UpsertAboutBody = {
 export type UpsertBookingPolicyBody = {
   max_advance_days?: number;
   min_notice_hours?: number;
-  min_notice_minutes?: number;
   cancellation_notice_hours?: number;
   slot_interval_minutes?: number;
   allow_same_day_booking?: boolean;

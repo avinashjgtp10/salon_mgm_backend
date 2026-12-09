@@ -481,15 +481,6 @@ router.post(
     ordersController.create
 );
 
-// One call for the My Orders page: all orders + paid/pending/payment status. Same access as the Orders list.
-router.post(
-    "/orders/my-orders",
-    authMiddleware,
-    roleMiddleware("salon_owner", "admin", "staff"),
-    viewOrders,
-    ordersController.listMine
-);
-
 router.get(
     "/orders",
     authMiddleware,

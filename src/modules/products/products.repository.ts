@@ -58,12 +58,6 @@ const buildProductOrderBy = (filters: ProductListFilters, p: string): string => 
 };
 
 export const productsRepository = {
-    /** How many services use this product as a consumable (the same count the Consumable Inventory list shows as "Assigned Services"). */
-    async countAssignedServices(productId: string): Promise<number> {
-        const { rows } = await pool.query(`SELECT COUNT(*)::int AS n FROM service_consumables WHERE product_id = $1`, [productId]);
-        return rows[0]?.n ?? 0;
-    },
-
     async findById(id: string, salonId: string): Promise<Product | null> {
         const { rows } = await pool.query(
             `SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = $1 AND salon_id = $2`,

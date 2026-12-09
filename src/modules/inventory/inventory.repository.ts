@@ -280,20 +280,6 @@ export const suppliersRepository = {
     async delete(id: string, salonId: string): Promise<void> {
         await pool.query(`DELETE FROM suppliers WHERE id = $1 AND salon_id = $2`, [id, salonId]);
     },
-
-    /** How many records of each kind still point at this supplier (all FK blockers for delete). */
-    async countDependents(id: string): Promise<{ payments: number; bills: number; orders: number; products: number }> {
-        const { rows } = await pool.query(
-            `SELECT
-                (SELECT COUNT(*)::int FROM supplier_payments WHERE supplier_id = $1) AS payments,
-                (SELECT COUNT(*)::int FROM purchases WHERE supplier_id = $1) AS bills,
-                (SELECT COUNT(*)::int FROM orders WHERE supplier_id = $1) AS orders,
-                (SELECT COUNT(*)::int FROM product_suppliers WHERE supplier_id = $1)
-                  + (SELECT COUNT(*)::int FROM supplier_products WHERE supplier_id = $1) AS products`,
-            [id]
-        );
-        return rows[0];
-    },
 };
 
 // ─── Stock Movements ──────────────────────────────────────────────────────────

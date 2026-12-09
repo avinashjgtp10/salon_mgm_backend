@@ -1,13 +1,8 @@
 // Turns a write request ("DELETE /api/v1/clients/<id>") into a readable activity ("Deleted client").
 // Pure functions only (no database, no Express) so they can be unit tested.
 
-export type ActivityAction = "add" | "edit" | "update" | "delete" | "login" | "logout" | "download";
-export const ACTIVITY_ACTIONS: ActivityAction[] = ["add", "edit", "update", "delete", "login", "logout", "download"];
-
-/** Module shown for sign-in / sign-out entries. */
-export const ACCOUNT_MODULE = "Account";
-/** Module shown for files the browser built itself (reports and exports made on screen). */
-export const DOWNLOAD_MODULE = "Downloads";
+export type ActivityAction = "add" | "edit" | "update" | "delete";
+export const ACTIVITY_ACTIONS: ActivityAction[] = ["add", "edit", "update", "delete"];
 
 interface ModuleInfo { module: string; noun: string }
 
@@ -53,7 +48,7 @@ const MODULES: Record<string, ModuleInfo> = {
   "payment-settings": { module: "Settings", noun: "payment settings" },
 };
 
-export const ACTIVITY_MODULES = [...new Set([...Object.values(MODULES).map((m) => m.module), ACCOUNT_MODULE, DOWNLOAD_MODULE])];
+export const ACTIVITY_MODULES = [...new Set(Object.values(MODULES).map((m) => m.module))];
 
 // POST requests that only read, check or send something. They change no record, so they are not activities.
 const IGNORED_SEGMENT = /^(search|list-view|summary-bundle|validate|check|calculate|preview|export|quote|availability|verify|otp|send[a-z-]*|resend[a-z-]*|email-summary|upload[a-z-]*|push|sync|test|read|read-all|mark-read|held-stock|lookup|dry-run)$/i;
@@ -134,40 +129,9 @@ export function parseActivity(method: string, url: string): ParsedActivity | nul
   };
 }
 
-const PAST: Record<ActivityAction, string> = {
-  add: "Added", edit: "Edited", update: "Updated", delete: "Deleted", login: "Signed in", logout: "Signed out", download: "Downloaded",
-};
-
-/** A file download: GET /<module>/export, /<module>/export/csv, /<module>/download/pdf, /<id>/receipt-pdf ... */
-const DOWNLOAD_SEGMENT = /^(export|download|csv|excel|xlsx|pdf|[a-z]+-(pdf|csv|excel|xlsx))$/;
-const FILE_TYPES: Record<string, string> = { csv: "CSV", excel: "Excel", xlsx: "Excel", pdf: "PDF" };
-
-export function parseDownload(method: string, url: string): ParsedActivity | null {
-  if (method.toUpperCase() !== "GET") return null;
-  const match = /^\/api\/v\d+\/([a-z0-9_-]+)(\/.*)?$/i.exec(url.split("?")[0]);
-  if (!match) return null;
-  const info = MODULES[match[1].toLowerCase()];
-  if (!info) return null;
-  const segments = (match[2] ?? "").split("/").filter(Boolean).map((s) => s.toLowerCase());
-  const words = segments.filter((s) => !ID_SEGMENT.test(s));
-  if (!words.some((s) => DOWNLOAD_SEGMENT.test(s))) return null;
-  // The type is in the path (/export/csv) or in the query (/export?format=excel).
-  const queryFormat = /[?&]format=([a-z]+)/i.exec(url)?.[1]?.toLowerCase();
-  const format = words.map((w) => FILE_TYPES[w.replace(/^.*-/, "")] ?? FILE_TYPES[w]).find(Boolean) ?? (queryFormat ? FILE_TYPES[queryFormat] : null) ?? null;
-  return {
-    action: "download", module: info.module, resource: match[1].toLowerCase(), noun: info.noun,
-    verb: format, entityId: segments.find((s) => ID_SEGMENT.test(s)) ?? null, isRecordUrl: false,
-  };
-}
+const PAST: Record<ActivityAction, string> = { add: "Added", edit: "Edited", update: "Updated", delete: "Deleted" };
 
 export function buildDescription(parsed: ParsedActivity, label: string | null): string {
-  if (parsed.action === "download") return `Downloaded ${parsed.noun} file${parsed.verb ? ` (${parsed.verb})` : ""}`;
-  // Permission and role changes read as what they are, not as a generic update.
-  const changed = /\bpermission/.test(parsed.noun) ? "permissions" : /\brole$/.test(parsed.noun) && parsed.resource === "staff" ? "role" : null;
-  if (changed) {
-    const target = parsed.noun.replace(/\s+(permissions?|role)$/, "");
-    return `Changed ${changed} of ${target}${label ? ` "${label}"` : ""}${parsed.verb ? ` (${parsed.verb.replace(/-/g, " ")})` : ""}`;
-  }
   let text = `${PAST[parsed.action]} ${parsed.noun}`;
   if (label) text += ` "${label}"`;
   if (parsed.verb) text += ` (${parsed.verb.replace(/-/g, " ")})`;

@@ -5,7 +5,6 @@ import { AppError } from "../../middleware/error.middleware";
 import { productInventoryRepository } from "./product-inventory.repository";
 import { CreateOrderDTO, ListOrderFilters, Order, OrderItem, OrderSignature, ReceiveOrderDTO } from "./orders.types";
 import { purchasesRepository } from "./purchases.repository";
-import { allocatePayments, loadAllocations } from "./payment-allocation";
 
 // Schema (orders, order_items, order_signatures, salons.next_order_seq) is
 // NOT self-migrated from here — per project policy, schema changes are never
@@ -382,80 +381,6 @@ export const ordersRepository = {
         return { data: rows, total };
     },
 
-    /**
-     * Every order of the salon with its payment figures, for the My Orders page, in a fixed number of queries (3) however many orders
-     * there are. Replaces the page's old "list, then getById for each row" pattern.
-     *
-     * The paid / pending / status figures are exactly the ones getById() gives: payments of a supplier clear that supplier's purchases
-     * oldest first (same order as purchasesRepository.getOrderPaymentSummary), and each order takes the share that landed on the
-     * purchase(s) created when it was received. That rule is repeated here in memory, once per supplier, instead of once per order.
-     */
-    async listWithPayments(salonId: string, opts: { includeDrafts?: boolean } = {}): Promise<{ data: Order[]; total: number }> {
-        const { rows: orders } = await pool.query(
-            `SELECT o.*, o.order_date::text AS order_date, o.delivery_date::text AS delivery_date, o.shipment_date::text AS shipment_date,
-                    sup.name AS supplier_name,
-                    (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id)::int AS item_count
-               FROM orders o
-               LEFT JOIN suppliers sup ON sup.id = o.supplier_id
-              WHERE o.salon_id = $1 ${opts.includeDrafts === false ? `AND o.status <> 'draft'` : ""}
-              ORDER BY o.created_at DESC`,
-            [salonId],
-        );
-        if (!orders.length) return { data: [], total: 0 };
-
-        // Only orders that were received (fully or partly) have a purchase, so only their suppliers need the payment calculation.
-        const supplierIds = [...new Set(orders.map((o) => o.supplier_id).filter(Boolean))] as string[];
-        const [{ rows: purchases }, { rows: payments }] = await Promise.all([
-            pool.query(
-                `SELECT id, supplier_id, order_id, total_amount FROM purchases
-                  WHERE salon_id = $1 AND supplier_id = ANY($2::uuid[])
-                  ORDER BY purchase_date ASC, created_at ASC`,
-                [salonId, supplierIds],
-            ),
-            pool.query(
-                `SELECT supplier_id, COALESCE(SUM(amount), 0)::float8 AS total_paid
-                   FROM supplier_payments
-                  WHERE salon_id = $1 AND supplier_id = ANY($2::uuid[])
-                  GROUP BY supplier_id`,
-                [salonId, supplierIds],
-            ),
-        ]);
-
-        // Share each supplier's payments over that supplier's bills (same rule as everywhere: bills named in a payment first, then
-        // oldest first), and add up what lands on each order.
-        const totalPaid = new Map<string, number>(payments.map((p) => [p.supplier_id, Number(p.total_paid) || 0]));
-        const earmarked = await loadAllocations(pool, salonId, supplierIds);
-        const bySupplier = new Map<string, { id: string; total: number }[]>();
-        for (const p of purchases) {
-            bySupplier.set(p.supplier_id, [...(bySupplier.get(p.supplier_id) ?? []), { id: p.id, total: Number(p.total_amount) || 0 }]);
-        }
-        const paidByBill = new Map<string, number>();
-        for (const [supplier, bills] of bySupplier) {
-            allocatePayments(bills, totalPaid.get(supplier) ?? 0, earmarked).forEach((v, k) => paidByBill.set(k, v));
-        }
-        const byOrder = new Map<string, { amount_paid: number; billed_total: number }>();
-        for (const p of purchases) {
-            if (!p.order_id) continue;
-            const sum = byOrder.get(p.order_id) ?? { amount_paid: 0, billed_total: 0 };
-            sum.amount_paid += paidByBill.get(p.id) ?? 0;
-            sum.billed_total += Number(p.total_amount) || 0;
-            byOrder.set(p.order_id, sum);
-        }
-
-        const data = orders.map((order) => {
-            const billing = byOrder.get(order.id);
-            const totalPrice = Number(order.total_price) || 0;
-            const billedTotal = billing ? Math.round(billing.billed_total * 100) / 100 : 0;
-            // Same rules as getById: a received order is owed what was billed; otherwise the rest of the order is still to come.
-            const payable = order.status === "received" && billing ? billedTotal : totalPrice;
-            const paidAmount = Math.min(billing?.amount_paid ?? 0, payable);
-            const pendingAmount = Math.max(0, money(payable - paidAmount));
-            const billPaymentStatus = pendingAmount <= 0.5 ? "paid" : paidAmount > 0 ? "partial" : "unpaid";
-            return { ...order, paid_amount: paidAmount, pending_amount: pendingAmount, bill_payment_status: billPaymentStatus };
-        });
-        return { data, total: data.length };
-    },
-
     async getById(id: string, salonId: string): Promise<Order | null> {
         const { rows: orderRows } = await pool.query(
             // The three dates as the plain 'YYYY-MM-DD' they were saved as (these later columns replace the ones in o.*).
@@ -634,27 +559,6 @@ export const ordersRepository = {
                     )
                     : null;
                 stockedIds = purchaseResult?.productIds ?? [];
-
-                // Prices and stock type accepted at delivery, saved with it (one transaction, one request).
-                for (const line of data.items) {
-                    if (!(line.received_qty > 0)) continue;
-                    const orderItem = itemsById.get(line.order_item_id.toLowerCase())!;
-                    const sets: string[] = [];
-                    const vals: unknown[] = [];
-                    if (line.unit_price !== undefined && line.unit_price > 0) { vals.push(line.unit_price); sets.push(`supply_price = $${vals.length}`); }
-                    if (line.retail_price !== undefined && line.retail_price !== null) { vals.push(line.retail_price); sets.push(`retail_price = $${vals.length}`); }
-                    if (line.product_type) { vals.push(line.product_type); sets.push(`product_type = $${vals.length}`); }
-                    if (sets.length) {
-                        vals.push(orderItem.product_id, salonId);
-                        await client.query(`UPDATE products SET ${sets.join(", ")}, updated_at = NOW() WHERE id = $${vals.length - 1} AND salon_id = $${vals.length}`, vals);
-                    }
-                    if (line.unit_price !== undefined && line.unit_price > 0) {
-                        await client.query(
-                            `UPDATE product_suppliers SET price = $1, updated_at = NOW() WHERE product_id = $2 AND supplier_id = $3 AND salon_id = $4`,
-                            [line.unit_price, orderItem.product_id, order.supplier_id, salonId],
-                        );
-                    }
-                }
 
                 // History entry for this delivery (one row per Receive click).
                 await client.query(

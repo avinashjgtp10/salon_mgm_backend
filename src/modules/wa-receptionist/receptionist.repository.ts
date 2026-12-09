@@ -268,7 +268,7 @@ export const receptionistRepository = {
         }
     },
 
-    async finishReply(id: string, action: "reply" | "booking_step" | "booked" | "changed" | "followup" | "handoff" | "skipped" | "failed"): Promise<void> {
+    async finishReply(id: string, action: "reply" | "booking_form" | "booking_step" | "booked" | "changed" | "followup" | "handoff" | "skipped" | "failed"): Promise<void> {
         await pool.query(`UPDATE wa_receptionist_replies SET action = $2 WHERE id = $1`, [id, action]);
     },
 
@@ -293,4 +293,13 @@ export const receptionistRepository = {
         return rows;
     },
 
+    async bookingFormSentRecently(salonId: string, phone: string, withinMinutes: number): Promise<boolean> {
+        const { rows } = await pool.query(
+            `SELECT 1 FROM wa_messages m JOIN wa_conversations c ON c.id = m.conversation_id
+             WHERE c.salon_id = $1 AND c.contact_phone = $2 AND m.direction = 'OUTBOUND'
+               AND m.body = '📋 Booking form sent' AND m.sent_at > NOW() - make_interval(mins => $3) LIMIT 1`,
+            [salonId, phone, withinMinutes]
+        );
+        return rows.length > 0;
+    },
 };

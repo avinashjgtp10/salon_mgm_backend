@@ -6,7 +6,7 @@
  *
  * Set credentials via env vars or edit the defaults below:
  *   SUPER_ADMIN_EMAIL=admin@salonox.com
- *   SUPER_ADMIN_PASSWORD=<choose one>
+ *   SUPER_ADMIN_PASSWORD=ChangeMe@123
  *   SUPER_ADMIN_NAME=Super Admin
  */
 
@@ -18,11 +18,7 @@ import bcrypt from "bcrypt";
 import pool from "../config/database";
 
 const EMAIL    = process.env.SUPER_ADMIN_EMAIL    ?? "admin@salonox.com";
-const PASSWORD = process.env.SUPER_ADMIN_PASSWORD ?? "";
-if (!PASSWORD) {
-  console.error("Set SUPER_ADMIN_PASSWORD before running this script.");
-  process.exit(1);
-}
+const PASSWORD = process.env.SUPER_ADMIN_PASSWORD ?? "ChangeMe@123";
 const NAME     = process.env.SUPER_ADMIN_NAME     ?? "Super Admin";
 
 async function seedSuperAdmin() {
@@ -68,6 +64,7 @@ async function seedSuperAdmin() {
     console.log(`   ID    : ${user.id}`);
     console.log(`   Email : ${user.email}`);
     console.log(`   Role  : ${user.role}`);
+    console.log(`   Pass  : ${PASSWORD}`);
     console.log("\n⚠️  Change the password after first login!\n");
 
   } catch (err: any) {

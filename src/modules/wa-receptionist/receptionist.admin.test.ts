@@ -12,6 +12,7 @@ jest.mock("./receptionist.followup.repository", () => ({ followUpRepository: { r
 jest.mock("../../middleware/moduleLock.middleware", () => ({ isModuleLocked: jest.fn().mockResolvedValue(false) }));
 jest.mock("../bookings/bookings.repository", () => ({ bookingsRepository: { findSalonById: jest.fn().mockResolvedValue({ id: "s1" }) } }));
 jest.mock("../ai-credentials/ai-credentials.service", () => ({ lunoxAccessState: jest.fn() }));
+jest.mock("../marketing/whatsapp/flows/flows.service", () => ({ flowsService: { getBookingFlow: jest.fn().mockResolvedValue({ flow: null }) } }));
 jest.mock("../marketing/whatsapp/inbox/inbox.repository", () => ({ chatPhone: (p: string) => `+${p.replace(/\D/g, "")}` }));
 jest.mock("../marketing/whatsapp/config/config.repository", () => ({ configRepository: { findBySalonId: jest.fn().mockResolvedValue({ app_secret: "x" }) } }));
 

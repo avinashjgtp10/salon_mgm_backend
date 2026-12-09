@@ -108,8 +108,6 @@ export const validateUpsertBookingPolicy = (req: Request, _res: Response, next: 
       throw new AppError(400, "min_notice_hours must be a non-negative integer", "VALIDATION_ERROR");
     if (b.min_notice_hours !== undefined && b.min_notice_hours > 720)
       throw new AppError(400, "min_notice_hours cannot exceed 720 (30 days)", "VALIDATION_ERROR");
-    if (!isOptPosInt(b.min_notice_minutes) || (b.min_notice_minutes !== undefined && b.min_notice_minutes > 59))
-      throw new AppError(400, "min_notice_minutes must be a whole number from 0 to 59", "VALIDATION_ERROR");
     if (!isOptPosInt(b.cancellation_notice_hours))
       throw new AppError(400, "cancellation_notice_hours must be a non-negative integer", "VALIDATION_ERROR");
     if (!isOptPosInt(b.slot_interval_minutes))
@@ -250,30 +248,6 @@ export const validateUpsertGoogleAnalytics = (req: Request, _res: Response, next
     if (b.ga_enabled && !id)
       throw new AppError(400, "Add a Measurement ID before turning tracking on", "VALIDATION_ERROR");
     req.body = { ga_measurement_id: id, ga_enabled: b.ga_enabled, ga_require_consent: b.ga_require_consent };
-    return next();
-  } catch (err) { return next(err); }
-};
-
-// ─── Google Ads ───────────────────────────────────────────────────────────────
-
-export const validateUpsertGoogleAds = (req: Request, _res: Response, next: NextFunction) => {
-  try {
-    const b = req.body ?? {};
-    for (const key of ["google_ads_tag_id", "google_ads_conversion_label"]) {
-      if (b[key] !== undefined && b[key] !== null && typeof b[key] !== "string")
-        throw new AppError(400, `${key} must be text`, "VALIDATION_ERROR");
-    }
-    const tagId: string | null = (b.google_ads_tag_id ?? "").trim().toUpperCase() || null;
-    const label: string | null = (b.google_ads_conversion_label ?? "").trim() || null;
-    if (tagId && !/^AW-\d{6,15}$/.test(tagId))
-      throw new AppError(400, "Enter only the tag ID, which looks like AW-123456789", "VALIDATION_ERROR");
-    if (label && !/^[A-Za-z0-9_-]{4,64}$/.test(label))
-      throw new AppError(400, "Enter only the conversion label, which is the part after the slash", "VALIDATION_ERROR");
-    if (typeof b.google_ads_enabled !== "boolean")
-      throw new AppError(400, "google_ads_enabled must be a boolean", "VALIDATION_ERROR");
-    if (b.google_ads_enabled && (!tagId || !label))
-      throw new AppError(400, "Add the tag ID and conversion label before turning tracking on", "VALIDATION_ERROR");
-    req.body = { google_ads_tag_id: tagId, google_ads_conversion_label: label, google_ads_enabled: b.google_ads_enabled };
     return next();
   } catch (err) { return next(err); }
 };

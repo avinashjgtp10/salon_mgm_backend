@@ -115,12 +115,6 @@ function deriveStatus(row: AlertCandidateRow): InventoryAlertStatus | null {
   return null;
 }
 
-/** The expiry date as shown in notifications: dd-MM-yyyy (the database gives yyyy-mm-dd). Anything else is shown as it came. */
-export function formatExpiryDate(date: string | null): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date ?? ""));
-  return m ? `${m[3]}-${m[2]}-${m[1]}` : String(date ?? "");
-}
-
 function buildNotificationCopy(row: AlertCandidateRow, status: InventoryAlertStatus, currency: string, t: Translator): { title: string; body: string } {
   switch (status) {
     case "out_of_stock":
@@ -134,7 +128,7 @@ function buildNotificationCopy(row: AlertCandidateRow, status: InventoryAlertSta
         body: t("notify.inventory.low.body", { name: row.name, remaining: describeRemaining(row, currency, t), threshold: describeThreshold(row, currency) }),
       };
     case "expired": {
-      return { title: t("notify.inventory.expired.title"), body: t("notify.inventory.expired.body", { name: row.name, date: formatExpiryDate(row.expiry_date) }) };
+      return { title: t("notify.inventory.expired.title"), body: t("notify.inventory.expired.body", { name: row.name, date: String(row.expiry_date) }) };
     }
     case "expiring_soon": {
       const expiry = new Date(row.expiry_date as string);
@@ -143,7 +137,7 @@ function buildNotificationCopy(row: AlertCandidateRow, status: InventoryAlertSta
       const daysLeft = Math.max(0, Math.floor((expiry.getTime() - today.getTime()) / 86_400_000));
       return {
         title: t("notify.inventory.expiring.title"),
-        body: t(daysLeft === 1 ? "notify.inventory.expiringOne" : "notify.inventory.expiringMany", { name: row.name, date: formatExpiryDate(row.expiry_date), days: daysLeft }),
+        body: t(daysLeft === 1 ? "notify.inventory.expiringOne" : "notify.inventory.expiringMany", { name: row.name, date: String(row.expiry_date), days: daysLeft }),
       };
     }
   }

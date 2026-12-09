@@ -1,4 +1,4 @@
-// WhatsApp AI receptionist: answers simple client questions from saved salon data, passes booking requests to the team (staff still
+// WhatsApp AI receptionist: answers simple client questions from saved salon data, sends the booking form (staff still
 // confirm every booking), and otherwise hands the chat to a person. It has no tools and cannot change anything.
 // Off unless the salon's row in wa_receptionist_settings says enabled.
 import logger from "../../config/logger";
@@ -7,6 +7,7 @@ import { llmClient } from "../ai-assistant/llm.client";
 import { isLunoxEnabled } from "../ai-credentials/ai-credentials.service";
 import { branchesRepository } from "../branches/branches.repository";
 import { linkBuilderService } from "../link-builder/link-builder.service";
+import { flowsService } from "../marketing/whatsapp/flows/flows.service";
 import { inboxService } from "../marketing/whatsapp/inbox/inbox.service";
 import { chatPhone } from "../marketing/whatsapp/inbox/inbox.repository";
 import { isModuleLocked } from "../../middleware/moduleLock.middleware";
@@ -22,9 +23,11 @@ import { asksForDiscount, asksServiceList, asksToBook, changeRequest, describeHo
 import { servicesForQuestion, topCategories } from "./receptionist.catalog";
 
 // A booking takes several messages, so the per-chat limit leaves room for one with some changes of mind.
-export const LIMITS = { perChatPerHour: 20, perSalonPerDay: 200, maxServices: 60, maxProducts: 40, maxPackages: 20, maxMemberships: 20, maxStaff: 40, history: 8 };
+export const LIMITS = { perChatPerHour: 20, perSalonPerDay: 200, maxServices: 60, maxProducts: 40, maxPackages: 20, maxMemberships: 20, maxStaff: 40, history: 8, formRepeatMinutes: 60 };
 export const BOOKING_ABANDONED = "No problem, I haven't booked anything. Message me whenever you'd like to book.";
 export const CHANGE_ABANDONED = "No problem, I haven't changed your booking.";
+// Without booking in chat, these must reach a person: a new-booking form can't change or cancel anything.
+const WANTS_CHANGE = /\b(cancel\w*|re-?schedul\w*|postpone\w*|prepone\w*|change|move|shift)\b/i;
 const NO_WORDS: Extraction = { intent: "other", service: null, date: null, time: null, stylist: null, name: null };
 // A client often sends a thought in several messages; wait briefly, then answer only the newest. Kept short so replies
 // feel immediate: messages sent further apart than this each get their own answer.
@@ -55,6 +58,7 @@ export function serviceListMessage(services: Array<{ name: string; category_name
 // Said by code, so an off-topic message is never answered or played along with.
 export const offTopicMessage = (salonName: string) =>
     `I can only help with ${salonName}: services, prices, packages, memberships, products, our team, timings and bookings. What can I help you with?`;
+const FORM_ALREADY_SENT = "I've sent you our booking form above. Fill it in and our team will confirm your appointment.";
 const introduction = (salonName: string) => `Hi! This is ${salonName}'s automated assistant. `;
 
 // "Hi!", "Hello there," or "Good morning 👋" at the start of a reply. The punctuation is required, so "Hi Meera" stays.
@@ -459,8 +463,25 @@ async function handle(salonId: string, msg: InboundMessage, timer: StepTimer): P
             if (!said) return await handoff("handoff");
             if (said.intent !== "other" && said.intent !== "abandon") return await bookingTurn(await act(bookingCtx, null, said.intent, said));
         }
-        // A booking, change or cancellation the assistant can't do here (booking in chat is off or unavailable).
-        if (decision.action === "booking_form") return await handoff("handoff");
+        // Asked to change or cancel, and the assistant can't do it here (booking in chat is off or unavailable).
+        if (decision.action === "booking_form" && WANTS_CHANGE.test(msg.text) && !bookingCtx) return await handoff("handoff");
+
+        if (decision.action === "booking_form") {
+            if (!(await stillOurs())) return;
+            if (await repo.bookingFormSentRecently(salonId, phone, LIMITS.formRepeatMinutes)) {
+                await deliver(intro + FORM_ALREADY_SENT);
+            } else {
+                if (!(await flowsService.getBookingFlow(salonId)).flow) return await handoff("handoff");
+                if (intro) await sendToClient(salonId, msg.from, `${intro}Here is our booking form. Our team will confirm your appointment.`);
+                const message = await flowsService.sendBookingFlow(salonId, msg.from);
+                try {
+                    getIO().to(`salon:${salonId}`).emit("inbox:message", { salonId, contactPhone: phone, contactName: null, message });
+                } catch { /* live push is best-effort */ }
+            }
+            if (intro) await repo.markIntroduced(salonId, phone);
+            await repo.finishReply(claim.id, "booking_form");
+            return;
+        }
 
         // Words such as "free" or "offer" are allowed when the salon wrote them: in the FAQ, in the name of an item the
         // reply mentions, or as the price of a free service it names.

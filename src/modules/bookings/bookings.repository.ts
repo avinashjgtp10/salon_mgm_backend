@@ -30,7 +30,6 @@ export const SALON_TIMEZONE = DEFAULT_SALON_TIMEZONE;
 const DEFAULT_BOOKING_POLICY = {
     max_advance_days: 30,
     min_notice_hours: 0,
-    min_notice_minutes: 0,
     cancellation_notice_hours: 0,
     slot_interval_minutes: 15,
     // Same-day booking is allowed unless a salon turns it off — the permissive
@@ -184,7 +183,7 @@ export const bookingsRepository = {
                  WHERE profile_id = $1
                    AND NULLIF(TRIM(COALESCE(image_url, '')), '') IS NOT NULL
                  ORDER BY is_cover DESC, sort_order ASC NULLS LAST, created_at ASC
-                 LIMIT 15`, // 10 photos + 5 videos
+                 LIMIT 12`,
                 [marketplaceProfileId]
             );
             return rows.map((r) => r.image_url as string);
@@ -310,26 +309,6 @@ export const bookingsRepository = {
             const id = String(row?.ga_measurement_id ?? "");
             if (!row?.ga_enabled || !/^G-[A-Z0-9]{4,16}$/.test(id)) return null;
             return { id, require_consent: row.ga_require_consent !== false };
-        } catch (err: any) {
-            if (err?.code === UNDEFINED_TABLE || err?.code === UNDEFINED_COLUMN) return null;
-            throw err;
-        }
-    },
-
-    // The salon's Google Ads booking conversion for its public booking page; null when off, incomplete,
-    // or not migrated (Migration/add_google_ads.sql).
-    async findGoogleAds(salonId: string): Promise<{ tag_id: string; label: string } | null> {
-        try {
-            const { rows } = await pool.query(
-                `SELECT google_ads_tag_id, google_ads_conversion_label, google_ads_enabled
-                 FROM marketplace_profiles WHERE salon_id = $1`,
-                [salonId]
-            );
-            const row = rows[0];
-            const tagId = String(row?.google_ads_tag_id ?? "");
-            const label = String(row?.google_ads_conversion_label ?? "");
-            if (!row?.google_ads_enabled || !/^AW-\d{6,15}$/.test(tagId) || !/^[A-Za-z0-9_-]{4,64}$/.test(label)) return null;
-            return { tag_id: tagId, label };
         } catch (err: any) {
             if (err?.code === UNDEFINED_TABLE || err?.code === UNDEFINED_COLUMN) return null;
             throw err;
