@@ -3,6 +3,7 @@ import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { appointmentsService } from "../appointments/appointments.service";
 import { attendanceService } from "../attendance/attendance.service";
+import type { PunchPosition } from "../attendance/attendance.types";
 import { staffAttendanceState, staffSelfCheckIn, staffSelfCheckOut, staffSelfStartBreak, staffSelfCompletePendingCheckOut, staffSelfBulkCheckOut } from "../attendance/staffAttendance.service";
 import { notificationsService } from "../notifications/notifications.service";
 import {
@@ -84,17 +85,31 @@ function selectedPunchTime(value: unknown, now: Date): Date {
   return time;
 }
 
-const punchLocation = (body: unknown): string | null => {
+// Where the app says the staff member was at the punch: the coordinates, and
+// the address text its own geocoder made of them.
+//
+// The coordinates are the part worth keeping, because they can be measured
+// against the salon's own position - the only way to answer whether someone
+// punched in at work. The text is whatever the device managed to resolve,
+// which is sometimes nothing, so it still falls back to the coordinates and
+// check_in_location stays populated exactly as it was before.
+const punchPosition = (body: unknown): PunchPosition => {
   const input = (body && typeof body === "object" ? body : {}) as {
     location?: unknown; latitude?: unknown; longitude?: unknown;
   };
-  const text = typeof input.location === "string" ? input.location.trim() : "";
-  if (text) return text.slice(0, MAX_LOCATION_LENGTH);
   const latitude = Number(input.latitude);
   const longitude = Number(input.longitude);
   const validCoordinates = Number.isFinite(latitude) && Number.isFinite(longitude) &&
     Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
-  return validCoordinates ? `${latitude}, ${longitude}` : null;
+  const text = typeof input.location === "string" ? input.location.trim() : "";
+
+  return {
+    location: text
+      ? text.slice(0, MAX_LOCATION_LENGTH)
+      : validCoordinates ? `${latitude}, ${longitude}` : null,
+    latitude: validCoordinates ? latitude : null,
+    longitude: validCoordinates ? longitude : null,
+  };
 };
 
 export const mobileStaffController = {
@@ -236,7 +251,7 @@ export const mobileStaffController = {
     try {
       const { userId, salonId } = getStaff(req);
       const now = new Date();
-      const state = await staffSelfCheckIn(userId, salonId, now, punchLocation(req.body), selectedPunchTime(req.body?.punch_time, now));
+      const state = await staffSelfCheckIn(userId, salonId, now, punchPosition(req.body), selectedPunchTime(req.body?.punch_time, now));
       return sendSuccess(res, 200, { self_attendance: state }, "Checked in successfully");
     } catch (err) { return next(err); }
   },
@@ -259,7 +274,7 @@ export const mobileStaffController = {
       const now = new Date();
       const state = pendingId
         ? await staffSelfCompletePendingCheckOut(userId, salonId, pendingId)
-        : await staffSelfCheckOut(userId, salonId, now, punchLocation(req.body), selectedPunchTime(req.body?.punch_time, now));
+        : await staffSelfCheckOut(userId, salonId, now, punchPosition(req.body), selectedPunchTime(req.body?.punch_time, now));
       return sendSuccess(res, 200, { self_attendance: state }, "Checked out successfully");
     } catch (err) { return next(err); }
   },

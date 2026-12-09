@@ -74,6 +74,15 @@ const ECR_STATUS_RETRYABLE_CODES = new Set(['0010', '0030', '0404']);
 
 // Abort result codes (resultInfo.resultCodeId).
 const ECR_ABORT_REQUESTED_CODE = '1845';   // resultCode "R" — requested, outcome still unverified
+// 1852 "Transaction Abort requested, please check final status on edc
+// machine." — resultStatus SUCCESS. The same meaning as 1845: Paytm has taken
+// the abort, the machine decides the final outcome. Verified against
+// production on 2026-12-09 aborting a real in-flight sale (PAY-00026); all
+// three production hosts answer it identically. Unmapped it fell through to
+// "unrecognised abort response" → UNKNOWN, so Cancel showed "Cancellation Not
+// Yet Confirmed" forever and the request was flagged for review even though
+// the abort had actually been accepted.
+const ECR_ABORT_REQUESTED_ALT_CODE = '1852';
 const ECR_ABORT_NOT_ABORTABLE_CODE = '1843';
 const ECR_ABORT_NOT_FOUND_CODE = '1844';
 // Staging answers an unknown merchantTransactionId with 1851 "No txn found to
@@ -213,7 +222,9 @@ function interpretAbortResponse(data: any, merchantTransactionId: string): Provi
     logger.warn('[pos-payments/paytm] abort hit a Paytm internal error (0012) — retryable', logContext);
     return { outcome: 'UNKNOWN', retryable: true, raw };
   }
-  if (code === ECR_ABORT_REQUESTED_CODE || (!code && resultCode === 'R')) return { outcome: 'ABORT_REQUESTED', raw };
+  if (code === ECR_ABORT_REQUESTED_CODE || code === ECR_ABORT_REQUESTED_ALT_CODE || (!code && resultCode === 'R')) {
+    return { outcome: 'ABORT_REQUESTED', raw };
+  }
 
   logger.warn('[pos-payments/paytm] unrecognised abort response', logContext);
   return { outcome: 'UNKNOWN', raw: { ...raw, reason: 'unrecognised response' } };
