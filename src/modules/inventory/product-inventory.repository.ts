@@ -75,6 +75,9 @@ export interface ListProductInventoryFilters {
      *  bell's "view product" click-through, which needs that one row (with
      *  its live status/expiry) regardless of what page it'd normally fall on. */
     product_id?: string;
+    /** Also list consumable-only products. Off for Product Inventory (resale stock); on for ordering stock, where a salon must be able to
+     *  reorder what it burns in services too. */
+    include_consumables?: boolean;
     page?: number;
     limit?: number;
 }
@@ -176,7 +179,7 @@ export const productInventoryRepository = {
         filters: ListProductInventoryFilters,
         salonId: string,
     ): Promise<{ data: ProductInventoryRow[]; total: number }> {
-        const conditions: string[] = [`p.salon_id = $1`, RETAIL_SCOPE, `COALESCE(p.is_active, TRUE) = TRUE`];
+        const conditions: string[] = [`p.salon_id = $1`, filters.include_consumables ? `TRUE` : RETAIL_SCOPE, `COALESCE(p.is_active, TRUE) = TRUE`];
         const values: unknown[] = [salonId];
         let idx = 2;
 
@@ -279,13 +282,15 @@ export const productInventoryRepository = {
      *  dropdowns can never offer a value that matches nothing. */
     async filterOptions(
         salonId: string,
+        options: { includeConsumables?: boolean } = {},
     ): Promise<{ categories: Array<{ id: string; name: string }>; brands: Array<{ id: string; name: string }> }> {
+        const scope = options.includeConsumables ? `TRUE` : RETAIL_SCOPE;
         const [cats, brands] = await Promise.all([
             pool.query(
                 `SELECT DISTINCT sc.id, sc.name
                    FROM products p
                    JOIN service_categories sc ON sc.id = p.category_id
-                  WHERE p.salon_id = $1 AND ${RETAIL_SCOPE} AND COALESCE(p.is_active, TRUE) = TRUE
+                  WHERE p.salon_id = $1 AND ${scope} AND COALESCE(p.is_active, TRUE) = TRUE
                   ORDER BY sc.name`,
                 [salonId],
             ),
@@ -293,7 +298,7 @@ export const productInventoryRepository = {
                 `SELECT DISTINCT pb.id, pb.name
                    FROM products p
                    JOIN product_brands pb ON pb.id = p.brand_id
-                  WHERE p.salon_id = $1 AND ${RETAIL_SCOPE} AND COALESCE(p.is_active, TRUE) = TRUE
+                  WHERE p.salon_id = $1 AND ${scope} AND COALESCE(p.is_active, TRUE) = TRUE
                   ORDER BY pb.name`,
                 [salonId],
             ),
