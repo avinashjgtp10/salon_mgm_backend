@@ -39,7 +39,7 @@ it('tests a production salon against the production host', async () => {
   savedWith('production');
   const result = await paymentSettingsService.testConnection('salon', 'paytm');
   expect((axios.post as jest.Mock).mock.calls[0][0])
-    .toBe('https://securegw-edc.paytmpayments.in/ecr/V2/payment/status');
+    .toBe('https://securegw-edc.paytm.in/ecr/V2/payment/status');
   expect(result.message).toContain('Live (production)');
 });
 
