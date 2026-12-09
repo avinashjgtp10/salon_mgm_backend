@@ -118,7 +118,7 @@ def parse_env_file(path, lenient=False):
             elif len(val) >= 2 and val[0] == val[-1] == '"':
                 val = val[1:-1].replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
             else:
-                val = re.split(r"\s+#", val, 1)[0].rstrip()
+                val = re.split(r"\s+#", val, maxsplit=1)[0].rstrip()
             values[key] = val
     return values
 
