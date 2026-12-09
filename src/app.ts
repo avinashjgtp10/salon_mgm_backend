@@ -27,6 +27,8 @@ import packagesRoutes from "./modules/packages/packages.routes";
 import clientPackagesRoutes from "./modules/client-packages/client-packages.routes";
 import redemptionOtpRoutes from "./modules/redemption-otp/redemption-otp.routes";
 import serviceChainsRoutes from "./modules/service-chains/service-chains.routes";
+import spinWheelRoutes, { spinWheelPublicRoutes } from "./modules/spin-wheel/spin-wheel.routes";
+import giftCardsRoutes from "./modules/gift-cards/gift-cards.routes";
 import productsRoutes from "./modules/products/products.routes";
 import appointmentsRoutes from "./modules/appointments/appointments.routes";
 import calendarRoutes from "./modules/calendar/calendar.routes";
@@ -43,16 +45,20 @@ import marketingTemplatesRoutes from './modules/marketing/whatsapp/templates/tem
 import marketingCampaignsRoutes from './modules/marketing/whatsapp/campaigns/campaigns.routes'
 import marketingConfigRoutes from './modules/marketing/whatsapp/config/config.routes'
 import marketingWebhooksRoutes from './modules/marketing/whatsapp/webhooks/webhooks.routes'
-import marketingFlowsRoutes from './modules/marketing/whatsapp/flows/flows.routes'
 import marketingInsightsRoutes from './modules/marketing/whatsapp/insights/insights.routes'
 import marketingPricingRoutes from './modules/marketing/whatsapp/pricing/pricing.routes'
 import profileRoutes from "./modules/profile/profile.routes";
+import publicConfigRoutes from "./modules/public-config/public-config.routes";
 import inboxRouter from './modules/marketing/whatsapp/inbox/inbox.routes';
 import salonDashboardRoutes from "./modules/salon-dashboard/salon-dashboard.routes";
 import paymentsRoutes from "./modules/payments/payments.routes";
+import refundsRoutes from "./modules/refunds/refunds.routes";
 import posPaymentsRoutes from "./modules/pos-payments/pos-payments.routes";
 import paymentSettingsRoutes from "./modules/payment-settings/payment-settings.routes";
 import paymentMethodsRoutes from "./modules/payment-methods/payment-methods.routes";
+import tabbyRoutes from "./modules/tabby/tabby.routes";
+import tabbyWebhookRoutes from "./modules/tabby/tabby.webhook";
+import tabbyPublicRoutes from "./modules/tabby/tabby.public";
 import couponsRoutes from "./modules/coupons/coupons.routes";
 import couponDesignsRoutes from "./modules/coupon-designs/coupon-designs.routes";
 import brandKitRoutes from "./modules/brand-kit/brand-kit.routes";
@@ -61,10 +67,13 @@ import reportsRoutes from "./modules/reports/reports.routes";
 import legacyReportsRoutes from "./modules/reports/legacyReports.routes";
 import blockedTimesRoutes from "./modules/blocked_times/blocked_times.routes";
 import assetsRoutes from "./modules/assets/assets.routes";
+import bedsRoutes from "./modules/beds/beds.routes";
+import upkeepRoutes from "./modules/upkeep/upkeep.routes";
 import reviewsRoutes from './modules/reviews/reviews.routes'
 import reviewsPublicRoutes from './modules/reviews/reviews.public.routes'
 import botRoutes from "./modules/bot/bot.routes";
 import aiAssistantRoutes from "./modules/ai-assistant/ai-assistant.routes";
+import waReceptionistRoutes from "./modules/wa-receptionist/receptionist.routes";
 import botQuestionsRoutes from "./modules/bot/bot-questions.routes";
 import waAutomationRoutes from "./modules/whatsapp-automation/whatsapp-automation.routes";
 import waScheduledMessagesRoutes from "./modules/whatsapp-automation/wa-scheduled-messages.routes";
@@ -88,6 +97,8 @@ import { ensureCashManagementTables } from "./modules/cash-management/cash-manag
 import digitalMenuRoutes from "./modules/digital-menu/digital-menu.routes";
 import { ensureTable as ensureDigitalMenuTables } from "./modules/digital-menu/digital-menu.repository";
 import superAdminRoutes from "./modules/super-admin/super-admin.routes";
+import { platformAnalyticsPublicRoutes } from "./modules/platform-analytics/platform-analytics.routes";
+import translationGlossaryRoutes from "./modules/translation-glossary/translation-glossary.routes";
 import branchOwnerRoutes from "./modules/branch-owner/branch-owner.routes";
 import { ensureBranchOwnerTables } from "./modules/branch-owner/branch-owner.repository";
 import demoRequestsRoutes from "./modules/demo-requests/demo-requests.routes";
@@ -101,13 +112,13 @@ import deploymentAnnouncementsRoutes from "./modules/deployment-announcements/de
 import appVersionRoutes from "./modules/app-version/app-version.routes";
 import enquiriesRoutes from "./modules/enquiries/enquiries.routes";
 import mediaRoutes from "./modules/media/media.routes";
-import { emailService } from "./modules/utils/email.service";
+import activityLogsRoutes from "./modules/activity-logs/activity-logs.routes";
+import { activityLogger } from "./modules/activity-logs/activity-logs.middleware";
 import swaggerUi from "swagger-ui-express";
 import path from "path";
-import { dateLocale } from "./config/currency";
 
 // ── Subscription gate ──────────────────────────────────────────────────────────
-//import { subscriptionMiddleware } from "./middleware/subscription.middleware";
+import { enforceSubscription } from "./middleware/subscription.middleware";
 
 const app: Application = express();
 app.set("trust proxy", 1);
@@ -204,6 +215,9 @@ if (config.env === "development") {
   app.use(morgan("dev"));
 }
 
+// Salon Activity Log: records successful add/edit/update/delete requests. Must come before the routes.
+app.use(activityLogger);
+
 // Health check
 app.get("/health", (_req, res) => {
   res.json({
@@ -211,51 +225,6 @@ app.get("/health", (_req, res) => {
     message: "Server is healthy",
     timestamp: new Date().toISOString(),
   });
-});
-
-// ── Test email endpoint (development only) ─────────────────────────────────────
-app.get("/api/v1/test-email", async (_req, res) => {
-  const smtpInfo = {
-    host: config.smtp.host,
-    port: config.smtp.port,
-    user: config.smtp.user,
-    from: config.smtp.from,
-    passLen: config.smtp.pass?.length ?? 0,
-  };
-  logger.info("[test-email] SMTP config:", smtpInfo);
-
-  try {
-    // Step 1: verify SMTP connection
-    try {
-      await emailService.verifyConnection();
-      logger.info("[test-email] SMTP connection verified OK");
-    } catch (verifyErr: any) {
-      logger.error("[test-email] SMTP verify FAILED:", verifyErr?.message ?? verifyErr);
-      return res.status(500).json({
-        success: false,
-        step: "smtp_verify",
-        error: verifyErr?.message ?? "SMTP connection failed",
-        smtpInfo,
-      });
-    }
-
-    // Step 2: send test email — use query param ?to=owner@email.com or defaults to smtp user for diagnostics only
-    const testTo = ((_req as any).query?.to as string) || config.smtp.user;
-    await emailService.sendNewAppointmentEmail({
-      to:            testTo,
-      salonName:     "Test Salon",
-      clientName:    "Test Client",
-      services:      "Haircut, Styling",
-      date:          new Date().toLocaleDateString(dateLocale()),
-      time:          new Date().toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }),
-      appointmentId: "TEST-001",
-    });
-    logger.info("[test-email] Test email sent successfully to", testTo);
-    return res.json({ success: true, message: `Test email sent to ${testTo}`, smtpInfo });
-  } catch (err: any) {
-    logger.error("[test-email] sendMail FAILED:", err?.message ?? err);
-    return res.status(500).json({ success: false, step: "send_mail", error: err?.message ?? "Unknown error", smtpInfo });
-  }
 });
 
 // ✅ API ROUTES (MUST be before 404)
@@ -272,11 +241,13 @@ app.use("/api/v1/webhooks", marketingWebhooksRoutes);
 // (salon is identified by phone_number_id inside the payload, so this is safe).
 app.use("/webhook", marketingWebhooksRoutes);
 app.use("/api/v1/profile", profileRoutes);
+// Settings the web app reads at runtime (e.g. the Google Maps browser key). Public: the public booking page needs them.
+app.use("/api/v1/public", publicConfigRoutes);
 
 // ── Subscription gate — applied after exempt routes are registered ─────────────
-// Every route registered BELOW this line requires an active/trialing subscription.
-// Routes above (auth, billing, subscriptions, webhooks, profile) are always accessible.
-//app.use(subscriptionMiddleware);
+// With SUBSCRIPTION_ENFORCEMENT=true, every route registered BELOW this line requires an active/trialing subscription
+// (it does nothing otherwise). Routes above (auth, billing, subscriptions, webhooks, profile) are always accessible.
+app.use(enforceSubscription);
 
 app.use("/api/v1/users", usersRoutes);
 app.use("/api/v1/categories", categoriesRoutes);
@@ -297,6 +268,10 @@ app.use("/api/v1/packages", packagesRoutes);
 app.use("/api/v1/client-packages", clientPackagesRoutes);
 app.use("/api/v1/redemption-otp", redemptionOtpRoutes);
 app.use("/api/v1/service-chains", serviceChainsRoutes);
+// Public spin page first: the salon router below asks for a login on everything.
+app.use("/api/v1/spin-wheel/public", spinWheelPublicRoutes);
+app.use("/api/v1/spin-wheel", spinWheelRoutes);
+app.use("/api/v1/gift-cards", giftCardsRoutes);
 app.use("/api/v1/products", productsRoutes);
 app.use("/api/v1/appointments", appointmentsRoutes);
 app.use("/api/v1/bookings", bookingsRoutes);
@@ -310,7 +285,6 @@ app.use('/api/v1/marketing/dashboard', marketingDashboardRoutes);
 app.use('/api/v1/templates', marketingTemplatesRoutes)
 app.use('/api/v1/campaigns', marketingCampaignsRoutes)
 app.use('/api/v1/wa-config', marketingConfigRoutes)
-app.use('/api/v1/wa-flows', marketingFlowsRoutes)
 app.use('/api/v1/wa-insights', marketingInsightsRoutes)
 app.use('/api/v1/wa-pricing', marketingPricingRoutes)
 app.use('/api/v1/reviews', reviewsRoutes)
@@ -322,15 +296,25 @@ app.use("/api/v1/dashboard", salonDashboardRoutes);
 app.use("/api/v1/coupons", couponsRoutes);
 app.use("/api/v1/coupon-designs", couponDesignsRoutes);
 app.use("/api/v1/brand-kit", brandKitRoutes);
+// Public (no login): Tabby calls this, authenticated by the per-salon secret header.
+// Mounted BEFORE paymentsRoutes so that router's auth never sees it.
+app.use("/api/v1/payments/tabby", tabbyWebhookRoutes);
 app.use("/api/v1/payments", paymentsRoutes);
+app.use("/api/v1/refunds", refundsRoutes);
 app.use("/api/v1/pos-payments", posPaymentsRoutes);
 app.use("/api/v1/payment-settings", paymentSettingsRoutes);
 app.use("/api/v1/payment-methods", paymentMethodsRoutes);
+app.use("/api/v1/payment-gateways/tabby", tabbyRoutes);
+// Public (no login): the booking page's "Pay with Tabby" calls.
+app.use("/api/v1/booking-payments/tabby", tabbyPublicRoutes);
 app.use("/api/v1/blocked-times", blockedTimesRoutes);
 app.use("/api/v1/assets", assetsRoutes);
+app.use("/api/v1/beds", bedsRoutes);
+app.use("/api/v1/upkeep", upkeepRoutes);
 app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/bot", botRoutes);
 app.use("/api/v1/ai-assistant", aiAssistantRoutes);
+app.use("/api/v1/wa-receptionist", waReceptionistRoutes);
 app.use("/api/v1/bot-questions", botQuestionsRoutes);
 app.use("/api/report", reportsRoutes);
 app.use("/api/v1/reports", legacyReportsRoutes);
@@ -347,6 +331,8 @@ app.use("/api/v1/ewallet", ewalletRoutes);
 app.use("/api/v1/reward-points", rewardPointsRoutes);
 app.use("/api/v1/referral", referralRoutes);
 app.use("/api/v1/super-admin", superAdminRoutes);
+app.use("/api/v1/platform-analytics", platformAnalyticsPublicRoutes);
+app.use("/api/v1/translation-glossary", translationGlossaryRoutes);
 app.use("/api/v1/branch-owner", branchOwnerRoutes);
 app.use("/api/v1/demo-requests", demoRequestsRoutes);
 app.use("/api/v1/support", supportRoutes);
@@ -367,6 +353,7 @@ app.use("/api/v1/deployment-announcements", deploymentAnnouncementsRoutes);
 app.use("/api/v1/app", appVersionRoutes);
 app.use("/api/v1/enquiries", enquiriesRoutes);
 app.use("/api/v1/media", mediaRoutes);
+app.use("/api/v1/activity-logs", activityLogsRoutes);
 
 const swaggerDocument = require(path.join(__dirname, "../docs/api/swagger-gen.json"));
 app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocument));

@@ -2,8 +2,10 @@ import { Request, Response, NextFunction } from "express";
 import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { stockLedgerService } from "./stock-ledger.service";
+import { assertSalonLinks } from "./salon-links";
 import {
     CreateStockLedgerEntryBody,
+    CreateStockTransferBody,
     UpdateStockLedgerEntryBody,
     ListStockLedgerFilters,
     StockLedgerTransactionType,
@@ -27,6 +29,7 @@ export const stockLedgerController = {
             const salonId = getSalonId(req);
             if (!userId) throw new AppError(401, "Unauthorized", "UNAUTHORIZED");
 
+            await assertSalonLinks(salonId, { branches: [req.body.branch_id], suppliers: [req.body.supplier_id] });
             const entry = await stockLedgerService.create({
                 requesterUserId: userId,
                 requesterRole: role,
@@ -34,6 +37,24 @@ export const stockLedgerController = {
                 body: req.body as CreateStockLedgerEntryBody,
             });
             sendSuccess(res, 201, entry, "Stock ledger entry created successfully");
+        } catch (err) { next(err); }
+    },
+
+    async createTransfer(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const userId = req.user?.userId;
+            const salonId = getSalonId(req);
+            if (!userId) throw new AppError(401, "Unauthorized", "UNAUTHORIZED");
+
+            const result = await stockLedgerService.createTransfer({
+                requesterUserId: userId,
+                requesterRole: req.user?.role,
+                salonId,
+                body: req.body as CreateStockTransferBody,
+            });
+            // 200 for a repeat of a transfer that is already saved: nothing new was created.
+            sendSuccess(res, result.already_applied ? 200 : 201, result,
+                result.already_applied ? "Stock transfer was already recorded" : "Stock transfer recorded successfully");
         } catch (err) { next(err); }
     },
 
@@ -101,16 +122,9 @@ export const stockLedgerController = {
     async update(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
         try {
             const salonId = getSalonId(req);
+            await assertSalonLinks(salonId, { suppliers: [req.body.supplier_id] });
             const updated = await stockLedgerService.update(String(req.params.id), req.body as UpdateStockLedgerEntryBody, salonId);
             sendSuccess(res, 200, updated, "Stock ledger entry updated successfully");
-        } catch (err) { next(err); }
-    },
-
-    async delete(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
-        try {
-            const salonId = getSalonId(req);
-            await stockLedgerService.delete(String(req.params.id), salonId);
-            sendSuccess(res, 200, null, "Stock ledger entry deleted successfully");
         } catch (err) { next(err); }
     },
 };

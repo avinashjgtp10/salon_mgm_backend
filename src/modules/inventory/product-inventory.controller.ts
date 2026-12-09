@@ -20,7 +20,7 @@ export const productInventoryController = {
     async list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
         try {
             const salonId = getSalonId(req);
-            const { search, category_id, brand_id, stock_status, product_id } = req.query;
+            const { search, category_id, brand_id, stock_status, product_id, include_consumables } = req.query;
             const result = await productInventoryRepository.list(
                 {
                     search: (search as string) || undefined,
@@ -28,6 +28,7 @@ export const productInventoryController = {
                     brand_id: (brand_id as string) || undefined,
                     stock_status: stock_status === "low" ? "low" : "all",
                     product_id: (product_id as string) || undefined,
+                    include_consumables: include_consumables === "true" || include_consumables === "1",
                     page: asPositiveInt(req.query.page, 1),
                     limit: asPositiveInt(req.query.limit, 20),
                 },
@@ -42,7 +43,7 @@ export const productInventoryController = {
     async filterOptions(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
         try {
             const salonId = getSalonId(req);
-            sendSuccess(res, 200, await productInventoryRepository.filterOptions(salonId));
+            sendSuccess(res, 200, await productInventoryRepository.filterOptions(salonId, { includeConsumables: req.query.include_consumables === "true" || req.query.include_consumables === "1" }));
         } catch (err) {
             next(err);
         }

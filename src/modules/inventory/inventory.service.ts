@@ -11,6 +11,7 @@ import {
     consumableUsageRepository,
 } from "./inventory.repository";
 import { inventoryTransactionsRepository } from "./inventory-transactions.repository";
+import { assertSalonLinks } from "./salon-links";
 import { AppointmentServiceConsumableRow, InventoryTransactionItem } from "./inventory-transactions.types";
 import {
     Supplier,
@@ -97,6 +98,17 @@ export const suppliersService = {
         logger.info("suppliersService.delete called", { supplierId, requesterUserId, requesterRole });
         const existing = await suppliersRepository.findById(supplierId, salonId);
         if (!existing) throw new AppError(404, "Supplier not found", "NOT_FOUND");
+        // Pre-check instead of letting Postgres reject with a generic FK error, so the
+        // user is told exactly which records block the delete and where to remove them.
+        const dep = await suppliersRepository.countDependents(supplierId);
+        const blockers: string[] = [];
+        if (dep.payments) blockers.push(`${dep.payments} recorded payment(s) - open the supplier's Payments tab and delete them (the amount becomes owed again)`);
+        if (dep.bills) blockers.push(`${dep.bills} purchase bill(s) - delete them from the supplier's Bills tab`);
+        if (dep.orders) blockers.push(`${dep.orders} order(s) - delete or cancel them under Order Stock`);
+        if (dep.products) blockers.push(`${dep.products} linked product(s) - unlink them from the products`);
+        if (blockers.length) {
+            throw new AppError(409, `This supplier can't be deleted yet. Remove these first: ${blockers.join("; ")}.`, "SUPPLIER_IN_USE", dep);
+        }
         await suppliersRepository.delete(supplierId, salonId);
         logger.info("suppliersService.delete success", { supplierId });
     },
@@ -199,11 +211,13 @@ export const stockReconciliationService = {
         salonId: string;
         search?: string;
         categoryId?: string;
+        dateFrom?: string;
+        dateTo?: string;
     }): Promise<StockReconciliationRow[]> {
-        const { branchId, salonId, search, categoryId } = params;
+        const { branchId, salonId, search, categoryId, dateFrom, dateTo } = params;
         if (!branchId) throw new AppError(400, "branch_id is required", "VALIDATION_ERROR");
         logger.info("stockReconciliationService.list called", { branchId, salonId });
-        return stockReconciliationRepository.list(branchId, salonId, search, categoryId);
+        return stockReconciliationRepository.list(branchId, salonId, search, categoryId, dateFrom, dateTo);
     },
 };
 
@@ -217,7 +231,11 @@ export const consumableUsageService = {
     }): Promise<{ recorded: number }> {
         const { requesterUserId, salonId, body } = params;
         if (!body.branch_id) throw new AppError(400, "branch_id is required", "VALIDATION_ERROR");
-        if (!body.items?.length) throw new AppError(400, "items are required", "VALIDATION_ERROR");
+        if (!Array.isArray(body.items) || !body.items.length) throw new AppError(400, "items are required", "VALIDATION_ERROR");
+        if (body.items.some((i) => !(typeof i?.qty === "number" && Number.isFinite(i.qty) && i.qty > 0))) {
+            throw new AppError(400, "Every usage quantity must be a number greater than 0", "VALIDATION_ERROR");
+        }
+        await assertSalonLinks(salonId, { branches: [body.branch_id] });
         logger.info("consumableUsageService.save called", { branchId: body.branch_id, count: body.items.length });
         const recorded = await consumableUsageRepository.create(body, salonId, requesterUserId);
         logger.info("consumableUsageService.save success", { recorded });
@@ -229,6 +247,13 @@ export const consumableUsageService = {
 // Orchestration only — the transaction/locking/validation logic all lives in
 // inventoryTransactionsRepository above. This layer just knows how to turn
 // appointment_service_consumables rows into inventory-engine calls.
+
+/** The sale's date when it is in the past, so usage is recorded on that day; nothing for today or a future booking (those are "now"). */
+export function pastDateOrUndefined(scheduledAt?: Date | string | null): Date | undefined {
+    if (!scheduledAt) return undefined;
+    const when = new Date(scheduledAt);
+    return Number.isNaN(when.getTime()) || when.getTime() >= Date.now() ? undefined : when;
+}
 
 export const appointmentConsumablesService = {
     // Resolves which branch to attribute a stock movement to when the caller
@@ -271,7 +296,7 @@ export const appointmentConsumablesService = {
     // own first-time-paid edge case has no shared transaction to join; see
     // its call site for why that's an accepted, logged-not-silent tradeoff).
     async completeAppointment(
-        params: { rows: AppointmentServiceConsumableRow[]; salonId: string; branchId: string; bookingId: string; userId: string },
+        params: { rows: AppointmentServiceConsumableRow[]; salonId: string; branchId: string; bookingId: string; userId: string; scheduledAt?: Date | string | null },
         txClient?: PoolClient
     ): Promise<void> {
         const items = appointmentConsumablesService.collectServiceRowItems(params.rows);
@@ -279,6 +304,8 @@ export const appointmentConsumablesService = {
         await inventoryTransactionsRepository.deduct(
             {
                 reason: "consumable_usage",
+                // A sale dated in the past (Quick Sale on an earlier date) uses stock on THAT date, not today.
+                occurredAt: pastDateOrUndefined(params.scheduledAt),
                 items,
                 salonId: params.salonId,
                 branchId: params.branchId,
@@ -317,7 +344,8 @@ export const appointmentConsumablesService = {
 
         for (const [k, row] of newMap) {
             const priorQty = Number(priorMap.get(k)?.actual_qty ?? 0);
-            const newQty = Number(row.actual_qty);
+            // Never below 0: a negative figure would otherwise "give back" more than was ever used.
+            const newQty = Math.max(0, Number(row.actual_qty) || 0);
             const delta = newQty - priorQty;
             const item: InventoryTransactionItem = {
                 product_id: row.product_id,

@@ -211,7 +211,7 @@ export const branchOwnerService = {
           if (!dest) throw new AppError(404, "Destination product not found", "NOT_FOUND");
       } else {
           // No match picked — create the equivalent product in the destination salon.
-          const created = await branchOwnerRepository.createProductInSalon(dest_salon_id, {
+          const created = await branchOwnerRepository.createProductInSalon(dest_salon_id, source.id, {
               name: source.name,
               barcode: source.barcode,
               measure_unit: source.measure_unit,

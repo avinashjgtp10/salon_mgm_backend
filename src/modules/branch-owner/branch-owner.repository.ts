@@ -1,5 +1,9 @@
+import { ledgerReason } from "../inventory/stock-ledger.write";
 import { randomUUID } from "crypto";
-import pool, { safeQuery } from "../../config/database";
+import { safeQuery } from "../../config/database";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import pool from "../refunds/refunds.netPool";
+import { walletRevenueRows } from "../ewallet/ewallet.collections";
 import { lowStockThresholdSql } from "../inventory/low-stock.sql";
 
 // A branch owner's salons can sit in different timezones, so every "local day"
@@ -14,7 +18,7 @@ const salonTz = (salonIdExpr: string) =>
 // partial deposit with no completed sale yet counts as collected — all dated by
 // the appointment's scheduled visit (sale/payment creation only as a fallback).
 // Expects a `my_salons(salon_id)` CTE in scope.
-const REVENUE_EVENTS_CTES = `
+const revenueEventsCtes = async () => `
       sales_rows AS (
         SELECT s.salon_id, COALESCE(a.scheduled_at, s.created_at) AS event_at,
           CASE
@@ -48,6 +52,8 @@ const REVENUE_EVENTS_CTES = `
         SELECT salon_id, event_at, amount FROM sales_rows
         UNION ALL
         SELECT salon_id, event_at, amount FROM open_partial_rows
+        UNION ALL
+        SELECT salon_id, event_at, amount FROM (${await walletRevenueRows("IN (SELECT salon_id FROM my_salons)")}) wr
       )`;
 
 export const branchOwnerRepository = {
@@ -136,6 +142,8 @@ export const branchOwnerRepository = {
             AND NOT EXISTS (
               SELECT 1 FROM sales s2 WHERE s2.appointment_id = p.appointment_id AND s2.status = 'completed'
             )
+          UNION ALL
+          SELECT salon_id, amount, event_at FROM (${await walletRevenueRows("IN (SELECT salon_id FROM branch_owner_salons WHERE branch_owner_id = $1)")}) wr
         ) revenue_events
         -- Salon's business day is Asia/Kolkata (IST), not the DB session's
         -- UTC — bare DATE(event_at) = CURRENT_DATE rolled over at UTC
@@ -287,6 +295,8 @@ export const branchOwnerRepository = {
           SELECT salon_id, event_at, amount FROM sales_rows
           UNION ALL
           SELECT salon_id, event_at, amount FROM open_partial_rows
+          UNION ALL
+          SELECT salon_id, event_at, amount FROM (${await walletRevenueRows("IN (SELECT salon_id FROM my_salons)")}) wr
         )
         SELECT
           COALESCE((SELECT SUM(amount) FROM revenue_events), 0)::numeric AS total_revenue,
@@ -401,7 +411,7 @@ export const branchOwnerRepository = {
         SELECT salon_id FROM branch_owner_salons
         WHERE branch_owner_id = $1 AND ($3::uuid IS NULL OR salon_id = $3::uuid)
       ),
-      ${REVENUE_EVENTS_CTES},
+      ${await revenueEventsCtes()},
       anchor AS (
         SELECT COALESCE(MAX((NOW() AT TIME ZONE COALESCE(NULLIF(z.timezone, ''), 'Asia/Kolkata'))::date), (NOW() AT TIME ZONE 'Asia/Kolkata')::date) AS today
         FROM my_salons m JOIN salons z ON z.id = m.salon_id
@@ -431,7 +441,7 @@ export const branchOwnerRepository = {
         SELECT salon_id FROM branch_owner_salons
         WHERE branch_owner_id = $1 AND ($3::uuid IS NULL OR salon_id = $3::uuid)
       ),
-      ${REVENUE_EVENTS_CTES},
+      ${await revenueEventsCtes()},
       anchor AS (
         SELECT COALESCE(MAX((NOW() AT TIME ZONE COALESCE(NULLIF(z.timezone, ''), 'Asia/Kolkata'))::date), (NOW() AT TIME ZONE 'Asia/Kolkata')::date) AS today
         FROM my_salons m JOIN salons z ON z.id = m.salon_id
@@ -557,11 +567,20 @@ export const branchOwnerRepository = {
       LEFT JOIN clients c ON c.id = a.client_id
       LEFT JOIN staff st ON st.id = a.staff_id
       LEFT JOIN LATERAL (
-        SELECT STRING_AGG(
-          DISTINCT NULLIF(TRIM(COALESCE(svc.value->>'staff_name', '')), ''),
-          ', ' ORDER BY NULLIF(TRIM(COALESCE(svc.value->>'staff_name', '')), '')
-        ) AS service_staff_names
-        FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
+        SELECT STRING_AGG(DISTINCT listed.name, ', ' ORDER BY listed.name) AS service_staff_names
+        FROM (
+          SELECT NULLIF(TRIM(COALESCE(svc.value->>'staff_name', '')), '') AS name
+          FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
+          UNION ALL
+          -- extra staff sharing a service are saved as ids only
+          SELECT NULLIF(TRIM(CONCAT_WS(' ', person.first_name, person.last_name)), '')
+          FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
+          CROSS JOIN LATERAL jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(svc.value->'co_staff_ids') = 'array'
+              THEN svc.value->'co_staff_ids' ELSE '[]'::jsonb END
+          ) AS extra(id)
+          JOIN staff person ON person.id::text = extra.id
+        ) listed
       ) staff_rollup ON TRUE
       WHERE EXISTS (
         SELECT 1 FROM branch_owner_salons bos
@@ -667,15 +686,22 @@ export const branchOwnerRepository = {
     return rows[0] ?? null;
   },
 
-  async createProductInSalon(salonId: string, template: {
+  async createProductInSalon(salonId: string, sourceProductId: string, template: {
     name: string; barcode: string | null; measure_unit: string; category_id: string | null;
     supplier_id: string | null; supply_price: number; retail_price: number | null; markup_percentage: number | null;
   }): Promise<{ id: string }> {
+    // Category, supplier and brand ids belong to one salon: the destination's record of the same name is linked, or none.
+    const sameName = (table: string, column: string) =>
+      `(SELECT d.id FROM ${table} d JOIN ${table} s ON LOWER(TRIM(d.name)) = LOWER(TRIM(s.name))
+          WHERE s.id = src.${column} AND d.salon_id = $1 LIMIT 1)`;
     const { rows } = await pool.query(
-      `INSERT INTO products (salon_id, name, barcode, measure_unit, category_id, supplier_id, supply_price, retail_price, markup_percentage, amount, is_active, product_type, tax_type, retail_sales_enabled)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, true, 'retail', 'no_tax', true)
+      `INSERT INTO products (salon_id, name, barcode, measure_unit, category_id, supplier_id, brand_id, supply_price, retail_price, markup_percentage,
+                             bottle_size, amount, is_active, product_type, tax_type, retail_sales_enabled)
+       SELECT $1, $2, $3, $4, ${sameName("service_categories", "category_id")}, ${sameName("suppliers", "supplier_id")}, ${sameName("product_brands", "brand_id")},
+              $5, $6, $7, src.bottle_size, 0, true, 'retail', 'no_tax', true
+         FROM products src WHERE src.id = $8
        RETURNING id`,
-      [salonId, template.name, template.barcode, template.measure_unit, template.category_id, template.supplier_id, template.supply_price, template.retail_price, template.markup_percentage]
+      [salonId, template.name, template.barcode, template.measure_unit, template.supply_price, template.retail_price, template.markup_percentage, sourceProductId]
     );
     return rows[0];
   },
@@ -737,7 +763,7 @@ export const branchOwnerRepository = {
         `INSERT INTO stock_ledger (salon_id, branch_id, product_id, transaction_type, reference, quantity, balance_after, reason, created_by,
                                    transfer_group_id, source_branch_id, destination_branch_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-        [salonId, branchId, productId, type, reference, signedQty, balanceAfter, reason, createdBy,
+        [salonId, branchId, productId, type, reference, signedQty, balanceAfter, ledgerReason(type, reason), createdBy,
          transferGroupId, sourceBranchId, destBranchId]
       );
 

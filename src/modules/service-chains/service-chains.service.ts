@@ -47,7 +47,7 @@ async function validate(salonId: string, input: ChainInput): Promise<ChainInput>
       const delay = Number(x?.delay_minutes)
       if (!Number.isInteger(delay) || delay < 10 || delay > 43200) throw bad(`${w}: the wait must be 10 minutes to 30 days`)
       if (!UUID.test(String(x?.template_id ?? ''))) throw bad(`${w}: choose a WhatsApp template`)
-      return { delay_minutes: delay, template_id: x.template_id, variable_map: cleanMap(w, x.variable_map, allowStepService) }
+      return { id: x.id, delay_minutes: delay, template_id: x.template_id, variable_map: cleanMap(w, x.variable_map, allowStepService) }
     })
   }
 
@@ -60,7 +60,7 @@ async function validate(salonId: string, input: ChainInput): Promise<ChainInput>
     const skipDays = s.skip_if_bought_days === null || s.skip_if_bought_days === undefined || String(s.skip_if_bought_days) === '' ? null : Number(s.skip_if_bought_days)
     if (skipDays !== null && (!Number.isInteger(skipDays) || skipDays < 1 || skipDays > 730)) throw bad(`${where}: "skip if bought" must be 1 to 730 days`)
     return {
-      service_id: s.service_id, day_offset: day, skip_if_bought_days: skipDays, template_id: s.template_id,
+      id: s.id, service_id: s.service_id, day_offset: day, skip_if_bought_days: skipDays, template_id: s.template_id,
       variable_map: cleanMap(where, s.variable_map, true),
       substeps: cleanSubs(where, s.substeps, true),
     }
@@ -148,9 +148,9 @@ async function sanitizeDraft(salonId: string, input: ChainInput): Promise<ChainI
   }
   const subs = (raw: SubStepInput[] | undefined): SubStepInput[] =>
     (Array.isArray(raw) ? raw : []).slice(0, 10).map((x) => ({
-      delay_minutes: clampInt(x?.delay_minutes, 10, 43200, 60), template_id: uuid(x?.template_id), variable_map: cleanMap(x?.variable_map) }))
+      id: x?.id, delay_minutes: clampInt(x?.delay_minutes, 10, 43200, 60), template_id: uuid(x?.template_id), variable_map: cleanMap(x?.variable_map) }))
   const steps: ChainStepInput[] = (Array.isArray(input.steps) ? input.steps : []).slice(0, 20).map((s) => ({
-    service_id: uuid(s?.service_id),
+    id: s?.id, service_id: uuid(s?.service_id),
     day_offset: clampInt(s?.day_offset, 0, 365, 0),
     skip_if_bought_days: s?.skip_if_bought_days ? clampInt(s.skip_if_bought_days, 1, 730, 30) : null,
     template_id: uuid(s?.template_id),
@@ -218,33 +218,50 @@ async function loadSteps(chainId: string) {
 // Rows are stored flat, in send order: the starting service's sub-steps, then each step followed by its own sub-steps
 // (step_order is unique per chain). parent_step_id ties a sub-step to its step; the starting service's sub-steps have none.
 type FlatRow = {
-  is_sub: boolean; parentIdx: number | null; service_id: string | null; day_offset: number; delay_minutes: number | null; skip_days: number | null
+  id?: string; is_sub: boolean; parentIdx: number | null; service_id: string | null; day_offset: number; delay_minutes: number | null; skip_days: number | null
   template_id: string | null; variable_map: Record<string, ChainVariableField>
 }
 function flatten(input: ChainInput): FlatRow[] {
   const out: FlatRow[] = input.start_substeps.map((x) => ({
-    is_sub: true, parentIdx: null, service_id: null, day_offset: 0, delay_minutes: x.delay_minutes, skip_days: null, template_id: x.template_id, variable_map: x.variable_map }))
+    id: x.id, is_sub: true, parentIdx: null, service_id: null, day_offset: 0, delay_minutes: x.delay_minutes, skip_days: null, template_id: x.template_id, variable_map: x.variable_map }))
   for (const s of input.steps) {
     const at = out.length
-    out.push({ is_sub: false, parentIdx: null, service_id: s.service_id, day_offset: s.day_offset, delay_minutes: null, skip_days: s.skip_if_bought_days, template_id: s.template_id, variable_map: s.variable_map })
+    out.push({ id: s.id, is_sub: false, parentIdx: null, service_id: s.service_id, day_offset: s.day_offset, delay_minutes: null, skip_days: s.skip_if_bought_days, template_id: s.template_id, variable_map: s.variable_map })
     for (const x of s.substeps) {
-      out.push({ is_sub: true, parentIdx: at, service_id: null, day_offset: 0, delay_minutes: x.delay_minutes, skip_days: null, template_id: x.template_id, variable_map: x.variable_map })
+      out.push({ id: x.id, is_sub: true, parentIdx: at, service_id: null, day_offset: 0, delay_minutes: x.delay_minutes, skip_days: null, template_id: x.template_id, variable_map: x.variable_map })
     }
   }
   return out
+}
+
+// Which saved row each incoming row continues. Never by position: that would hand a scheduled message another step's
+// template after a step is added, removed or moved. Matched by the id the editor sends back; a save without any ids
+// (an older screen) falls back to identical content.
+function matchSteps(rows: FlatRow[], existing: any[]): Array<string | undefined> {
+  const free = new Map<string, any>(existing.map((e) => [e.id, e]))
+  const take = (id: string | undefined) => { if (id) free.delete(id); return id }
+  if (rows.some((r) => r.id)) {
+    return rows.map((r) => take(r.id && free.get(r.id)?.is_sub === r.is_sub ? r.id : undefined))
+  }
+  const same = (e: any, r: FlatRow) =>
+    e.is_sub === r.is_sub && (e.service_id ?? null) === (r.service_id ?? null) && (e.template_id ?? null) === (r.template_id ?? null) &&
+    Number(e.day_offset ?? 0) === Number(r.day_offset ?? 0) && Number(e.delay_minutes ?? 0) === Number(r.delay_minutes ?? 0)
+  return rows.map((r) => take([...free.values()].find((e) => same(e, r))?.id))
 }
 
 async function writeSteps(client: { query: typeof pool.query }, chainId: string, input: ChainInput) {
   const rows = flatten(input)
   // Update in place (not delete + insert) so messages already scheduled against a step keep their link.
   const { rows: existing } = await client.query(
-    `SELECT id FROM service_chain_steps WHERE chain_id = $1 ORDER BY step_order`, [chainId])
+    `SELECT id::text, is_sub, service_id::text, template_id::text, day_offset, delay_minutes
+     FROM service_chain_steps WHERE chain_id = $1 ORDER BY step_order`, [chainId])
+  const reused = matchSteps(rows, existing)
   // Park old orders out of the way first: (chain_id, step_order) is unique.
   await client.query(`UPDATE service_chain_steps SET step_order = step_order + 1000 WHERE chain_id = $1`, [chainId])
   const ids: string[] = []
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
-    const reuse = existing[i]?.id
+    const reuse = reused[i]
     const args = [i + 1, r.service_id, r.day_offset, r.delay_minutes, r.is_sub, r.template_id, JSON.stringify(r.variable_map), r.skip_days]
     if (reuse) {
       await client.query(

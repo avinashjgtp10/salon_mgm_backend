@@ -1,4 +1,5 @@
 import pool from "../../config/database";
+import { safeColumns } from "../../config/sql-columns";
 import { AppError } from "../../middleware/error.middleware";
 import {
   AddOnGroup,
@@ -293,8 +294,9 @@ export const servicesRepository = {
           salon_id, name, category_id, treatment_type, description,
           price_type, price, duration_minutes,
           online_booking, commission_enabled, resource_required, is_active,
-          commission_rate, commission_kind, reminder_after_days, gender_preference
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+          commission_rate, commission_kind, reminder_after_days, gender_preference,
+          home_service_enabled, home_service_price, home_service_travel_minutes
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
         RETURNING *, duration_minutes AS duration`,
         [
           salonId,
@@ -315,6 +317,9 @@ export const servicesRepository = {
           data.commission_kind ?? null,
           data.reminder_after_days ?? null,
           data.gender_preference ?? "unisex",
+          data.home_service_enabled ?? false,
+          data.home_service_price ?? null,
+          data.home_service_travel_minutes ?? null,
         ]
       );
       await client.query("COMMIT");
@@ -342,6 +347,8 @@ export const servicesRepository = {
       // Explicit null clears a configured reminder the same way.
       "reminder_after_days",
       "gender_preference",
+      // Explicit nulls clear the price and travel time when Home Service is turned off.
+      "home_service_enabled", "home_service_price", "home_service_travel_minutes",
     ]);
 
     const raw = patch as Record<string, unknown>;
@@ -464,7 +471,8 @@ export const servicesRepository = {
     return rows[0];
   },
 
-  async updateAddOnGroup(groupId: string, patch: UpdateAddOnGroupBody): Promise<AddOnGroup> {
+  async updateAddOnGroup(groupId: string, body: UpdateAddOnGroupBody): Promise<AddOnGroup> {
+    const patch = safeColumns(body, { block: ["id", "service_id", "created_at", "updated_at"] });
     const keys = Object.keys(patch) as (keyof UpdateAddOnGroupBody)[];
     if (!keys.length) {
       const { rows } = await pool.query(`SELECT * FROM service_add_on_groups WHERE id = $1`, [groupId]);
@@ -494,7 +502,8 @@ export const servicesRepository = {
     return rows[0];
   },
 
-  async updateAddOnOption(optionId: string, patch: UpdateAddOnOptionBody): Promise<AddOnOption> {
+  async updateAddOnOption(optionId: string, body: UpdateAddOnOptionBody): Promise<AddOnOption> {
+    const patch = safeColumns(body, { block: ["id", "add_on_group_id", "created_at", "updated_at"] });
     const keys = Object.keys(patch) as (keyof UpdateAddOnOptionBody)[];
     if (!keys.length) {
       const { rows } = await pool.query(`SELECT * FROM service_add_on_options WHERE id = $1`, [optionId]);
@@ -668,8 +677,7 @@ export const bundlesRepository = {
   },
 
   async update(id: string, patch: UpdateBundleBody, salonId: string): Promise<Bundle> {
-    const normalized: Record<string, unknown> = { ...patch };
-    delete normalized.service_ids;
+    const normalized: Record<string, unknown> = safeColumns(patch, { block: ["id", "salon_id", "service_ids", "created_at", "updated_at"] });
 
     const keys = Object.keys(normalized);
     if (!keys.length) {

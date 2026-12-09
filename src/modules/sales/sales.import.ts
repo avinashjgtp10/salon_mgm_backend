@@ -18,6 +18,9 @@
 //      (sales_import_batches, keyed by salon_id + file hash) rather than by
 //      inferring "this row looks like that row" from content — two real,
 //      distinct bills can legitimately share the same date/client/amount.
+//      The same record holds the progress (see sales.import.batch.ts): a large
+//      file is imported a slice of rows per request, and one that stopped
+//      half-way continues from the next row instead of starting again.
 //   2. Client/staff matching auto-creates on no match (client: phone/name +
 //      normal onboarding fields; staff: name only, everything else left
 //      genuinely null rather than fabricated) — see the Client/Staff blocks
@@ -47,12 +50,12 @@ import { salesRepository } from "./sales.repository";
 import { paymentsRepository } from "../payments/payments.repository";
 import { commissionCalculationService } from "../commission/commissionCalculation.service";
 import { tipCalculationService } from "../tips/tipCalculation.service";
-import { stockLedgerService } from "../inventory/stock-ledger.service";
 import { clientsService } from "../clients/clients.service";
 import { CreateClientBody } from "../clients/clients.types";
 import { clientPhoneKey } from "../clients/clients.phone";
 import { salonsRepository } from "../salons/salons.repository";
 import { dialCodeFor } from "../../config/phoneRules";
+import { AppError } from "../../middleware/error.middleware";
 import { staffRepository } from "../staff/staff.repository";
 import { rolesRepository } from "../roles/roles.repository";
 import { ensureDefaultRole } from "../roles/roles.service";
@@ -66,7 +69,12 @@ import {
     matchCatalogItem,
     CatalogEntry,
     MISSING_STAFF_PLACEHOLDER_NAME,
+    INVALID_DATE,
+    parseDateCell,
+    parseAmountCell,
+    isConnectionError,
 } from "./sales.import.logic";
+import { importBatches, withImportLock } from "./sales.import.batch";
 
 // ─── Row shape ────────────────────────────────────────────────────────────
 interface ImportRow {
@@ -115,52 +123,16 @@ function normalizeHeaderKey(h: string): string {
         .trim();
 }
 
-function buildRow(get: (aliases: string[]) => any): ImportRow {
+function buildRow(get: (aliases: string[]) => any, date1904 = false): ImportRow {
     const row: any = {};
     for (const key of Object.keys(COLUMN_ALIASES) as (keyof ImportRow)[]) {
         const raw = get(COLUMN_ALIASES[key]);
-        if (key === "date") { row[key] = parseDateCell(raw); continue; }
-        if (NUMBER_FIELDS.has(key)) {
-            const str = raw == null ? "" : String(raw).trim();
-            row[key] = str === "" ? undefined : parseFloat(str);
-            continue;
-        }
+        if (key === "date") { row[key] = parseDateCell(raw, date1904); continue; }
+        if (NUMBER_FIELDS.has(key)) { row[key] = parseAmountCell(raw); continue; }
         const str = raw == null ? "" : String(raw).trim();
         row[key] = str === "" ? undefined : str;
     }
     return row as ImportRow;
-}
-
-const INVALID_DATE = "__invalid__";
-// Excel-serial-day epoch: day 0 = 1899-12-30 (Excel's own, off-by-two-days
-// "1900 leap year bug" included, matching how Excel/xlsx itself counts).
-const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
-function parseDateCell(value: any): string | undefined {
-    if (value == null || value === "") return undefined;
-    if (value instanceof Date) {
-        if (isNaN(value.getTime())) return INVALID_DATE;
-        return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
-    }
-    // Raw Excel serial date — happens when a date-formatted cell's number
-    // format isn't one `XLSX.read(..., { cellDates: true })` recognizes as a
-    // date, so it comes back as the underlying number instead of a Date.
-    // Sanity-bounded to roughly 1950-2150 (serials ~18300-91300) so a stray
-    // numeric value that isn't actually a date (e.g. someone pastes an
-    // amount into the Date column) reports as invalid rather than being
-    // silently misread as some far-future/past date.
-    if (typeof value === "number" && Number.isFinite(value) && value > 18300 && value < 91300) {
-        const d = new Date(EXCEL_EPOCH_MS + value * 86400000);
-        if (!isNaN(d.getTime())) {
-            return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
-        }
-    }
-    const str = String(value).trim();
-    if (!str) return undefined;
-    let m = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-    if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
-    m = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-    if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-    return INVALID_DATE;
 }
 
 // Files exported by other software (not authored in Excel itself) sometimes
@@ -196,27 +168,19 @@ function recomputeSheetRange(ws: XLSX.WorkSheet): void {
     });
 }
 
-// cellDates: true — makes XLSX hand back JS Date objects for date-formatted
-// cells instead of raw serial numbers, so the `instanceof Date` branch in
-// parseDateCell handles the common case directly; parseDateCell's own
-// serial-number branch is the fallback for cells that aren't cleanly typed
-// as dates. Read once and reused by both the real parse and the debug
-// sample below, rather than re-reading the workbook twice.
-function readExcelRawRows(buffer: Buffer): Record<string, any>[] {
-    const wb = XLSX.read(buffer, { type: "buffer", cellDates: true });
+// Date cells are read as their serial numbers (no `cellDates`) and converted by parseDateCell.
+function readExcelRows(buffer: Buffer): ImportRow[] {
+    const wb = XLSX.read(buffer, { type: "buffer" });
     const ws = wb.Sheets[wb.SheetNames[0]];
     recomputeSheetRange(ws);
-    return XLSX.utils.sheet_to_json(ws, { defval: null }) as Record<string, any>[];
-}
-
-function parseExcelRows(raw: Record<string, any>[]): ImportRow[] {
-    return raw.map((r) => {
+    const date1904 = !!wb.Workbook?.WBProps?.date1904;
+    return (XLSX.utils.sheet_to_json(ws, { defval: null }) as Record<string, any>[]).map((r) => {
         const lowered: Record<string, any> = {};
         for (const [k, v] of Object.entries(r)) lowered[normalizeHeaderKey(k)] = v;
         return buildRow((aliases) => {
             for (const a of aliases) if (lowered[a] != null && lowered[a] !== "") return lowered[a];
             return undefined;
-        });
+        }, date1904);
     });
 }
 
@@ -289,36 +253,53 @@ interface ImportResult {
     new_clients: number;
     new_staff: number;
     duplicate_batch: boolean;
+    // Rows of this file handled by an earlier run that stopped part-way (and how many of those failed): not read again.
+    already_processed: number;
+    already_failed: number;
+    // Where the next slice starts, and whether the whole file has now been handled.
+    next_row: number;
+    done: boolean;
+    // Bills that were created but whose payment record could not be saved (or dated).
+    payment_missing_rows: number[];
     issues: ImportIssue[];
     preview?: RowPreview[];
     preview_truncated?: boolean;
 }
 
+interface ImportParams {
+    file: Buffer;
+    filename: string;
+    salonId: string;
+    requesterUserId: string;
+    dry_run: boolean;
+    // How many rows to import in this request. Left out, every remaining row is imported.
+    batch_size?: number;
+}
+
 export const salesImportService = {
-    async importSales(params: {
-        file: Buffer;
-        filename: string;
-        salonId: string;
-        requesterUserId: string;
-        dry_run: boolean;
-    }): Promise<ImportResult> {
-        const { file, filename, salonId, requesterUserId, dry_run } = params;
+    async importSales(params: ImportParams): Promise<ImportResult> {
+        const fileHash = crypto.createHash("sha256").update(params.file).digest("hex");
+        if (params.dry_run) return salesImportService.runImport(params, fileHash);
+        return withImportLock(params.salonId, fileHash, () => salesImportService.runImport(params, fileHash));
+    },
+
+    async runImport(params: ImportParams, fileHash: string): Promise<ImportResult> {
+        const { file, filename, salonId, requesterUserId, dry_run, batch_size } = params;
 
         const result: ImportResult = {
             total: 0, success: 0, failed: 0, skipped: 0,
             total_bill_amount: 0, total_tax_amount: 0, total_billed: 0,
-            new_clients: 0, new_staff: 0, duplicate_batch: false, issues: [],
+            new_clients: 0, new_staff: 0, duplicate_batch: false,
+            already_processed: 0, already_failed: 0, next_row: 0, done: true,
+            payment_missing_rows: [], issues: [],
         };
         const previewRows: RowPreview[] = [];
 
         // ── Duplicate-file check (batch-level, not row-level — see file
         // header comment for why row-content hashing is the wrong tool here) ──
-        const fileHash = crypto.createHash("sha256").update(file).digest("hex");
-        const { rows: existingBatch } = await pool.query(
-            `SELECT id FROM sales_import_batches WHERE salon_id = $1 AND file_hash = $2 LIMIT 1`,
-            [salonId, fileHash]
-        );
-        if (existingBatch[0]) {
+        const existingBatch = await importBatches.find(salonId, fileHash);
+        const isComplete = !!existingBatch && existingBatch.processed >= existingBatch.totalRows;
+        if (isComplete) {
             result.duplicate_batch = true;
             if (!dry_run) {
                 // Real run of a file already imported — refuse outright rather
@@ -331,9 +312,17 @@ export const salesImportService = {
 
         // ── Parse ──────────────────────────────────────────────────────────
         const isExcel = filename.toLowerCase().endsWith(".xlsx") || filename.toLowerCase().endsWith(".xls");
-        const rows = isExcel ? parseExcelRows(readExcelRawRows(file)) : await parseCSV(file);
+        const rows = isExcel ? readExcelRows(file) : await parseCSV(file);
         result.total = rows.length;
         if (rows.length === 0) return result;
+
+        // A file that stopped part-way continues after the last row it handled. The preview checks the same remaining rows.
+        const start = existingBatch && !isComplete ? existingBatch.processed : 0;
+        const end = !dry_run && batch_size ? Math.min(rows.length, start + batch_size) : rows.length;
+        result.already_processed = start;
+        result.already_failed = start > 0 ? existingBatch!.failed : 0;
+        result.next_row = end;
+        result.done = end >= rows.length;
 
         // Looked up (or created, if this salon has never had one before) once
         // per import, not per row — every staff member this import
@@ -410,9 +399,12 @@ export const salesImportService = {
         // still fails loudly instead of guessing.
         const serviceAliasMap = new Map<string, string>();
 
-        const importedSaleIds: string[] = [];
+        // Created before the first bill, so an import that is cut off is still on record.
+        const batchId = dry_run
+            ? null
+            : existingBatch?.id ?? await importBatches.create({ salonId, filename, fileHash, uploadedBy: requesterUserId, totalRows: rows.length });
 
-        for (let i = 0; i < rows.length; i++) {
+        for (let i = start; i < end; i++) {
             const row = rows[i];
             const rowNum = i + 2; // +1 for 1-index, +1 for the header row
 
@@ -425,6 +417,7 @@ export const salesImportService = {
                 payment_method: row.paymentMethod ?? null,
                 status: "failed",
             };
+            const failedBefore = result.failed;
             const fail = (reason: string, suggestion?: string) => {
                 result.failed++;
                 result.issues.push({ row: rowNum, status: "failed", reason, suggestion });
@@ -449,6 +442,10 @@ export const salesImportService = {
                 // existing client into a duplicate record. ───────────────
                 if (!row.clientPhone) {
                     fail("Client Phone is required", "Add the client's phone number in the Client Phone column.");
+                    continue;
+                }
+                if (/\de\+\d/i.test(row.clientPhone)) {
+                    fail("Client Phone was saved in scientific notation", "Format the phone column as Text or Number (no decimals) and save the file again.");
                     continue;
                 }
                 let matchedClient: { id: string; name: string } | undefined;
@@ -495,6 +492,7 @@ export const salesImportService = {
                             matchedClient = { id: createdClient.id, name: (createdClient as any).full_name ?? row.clientName.trim() };
                             result.new_clients++;
                         } catch (createErr: any) {
+                            if (isConnectionError(createErr)) throw createErr;
                             fail(`Could not auto-create client "${row.clientName}": ${createErr?.message || "unknown error"}`);
                             continue;
                         }
@@ -632,6 +630,7 @@ export const salesImportService = {
                                 };
                                 result.new_staff++;
                             } catch (createErr: any) {
+                                if (isConnectionError(createErr)) throw createErr;
                                 fail(`Could not auto-create staff "${staffNameInput}": ${createErr?.message || "unknown error"}`);
                                 matchedStaffs.length = 0;
                                 break;
@@ -671,8 +670,16 @@ export const salesImportService = {
                     fail("Missing or invalid amount", "Add a value (0 or greater) in the Amount column.");
                     continue;
                 }
+                if (Number.isNaN(row.discount) || Number.isNaN(row.tax)) {
+                    fail("Invalid discount or tax", "Use numbers only in the Discount and Tax columns, or leave them blank.");
+                    continue;
+                }
                 const discount = row.discount && row.discount > 0 ? row.discount : 0;
                 const tax = row.tax && row.tax > 0 ? row.tax : 0;
+                if (discount > row.amount || tax > row.amount - discount) {
+                    fail("Discount or tax is more than the bill amount", "Amount is the final total including tax, before discount.");
+                    continue;
+                }
 
                 // ── Payment method ────────────────────────────────────────
                 let paymentMethod: PaymentMethod = "cash";
@@ -799,11 +806,6 @@ export const salesImportService = {
                         include_gst: false,
                     },
                 });
-                // scheduled_at above sets the appointment's visit date, but
-                // "Booked Date" in the Appointment Detail Report reads
-                // appointments.created_at, which the INSERT always stamps as
-                // NOW() — backdate it to match, same as the sale/payment below.
-                await pool.query(`UPDATE appointments SET created_at = $2 WHERE id = $1`, [appointment.id, row.date]);
 
                 // ── Create the sale + payment record ─────────────────────
                 // Reuses salesRepository.create() as-is (same transactional,
@@ -818,6 +820,11 @@ export const salesImportService = {
                 // see the file header's "no partial invoices" rule.
                 let sale;
                 try {
+                    // scheduled_at above sets the appointment's visit date, but
+                    // "Booked Date" in the Appointment Detail Report reads
+                    // appointments.created_at, which the INSERT always stamps as
+                    // NOW() — backdate it to match, same as the sale/payment below.
+                    await pool.query(`UPDATE appointments SET created_at = $2 WHERE id = $1`, [appointment.id, row.date]);
                     sale = await salesRepository.create({
                         salon_id: salonId,
                         client_id: matchedClient!.id,
@@ -830,14 +837,24 @@ export const salesImportService = {
                         notes: row.notes || undefined,
                         created_at: row.date,
                         items: saleItemsInput,
-                    }, requesterUserId);
+                    }, requesterUserId, "reject", batchId!);
                 } catch (saleErr) {
                     await appointmentsRepository.deleteById(appointment.id).catch(() => {});
                     throw saleErr;
                 }
 
+                // The bill now exists: record that before anything else, so continuing the import can never create it again.
+                const saleId = sale.id;
+                const markImported = () => importBatches.rowImported(batchId!, saleId, totalSale);
+                await markImported().catch(markImported);
+                result.success++;
+                result.total_bill_amount += billAmount;
+                result.total_tax_amount += tax;
+                result.total_billed += totalSale;
+
                 // Mirrors salesService.checkout()'s side-effect chain for a
-                // fully-paid bill — payment record, commission, stock, tip —
+                // fully-paid bill — payment record, commission, tip — but NOT stock (a historical bill's products left
+                // the shelf long ago, so current stock stays as it is), and
                 // deliberately WITHOUT the WhatsApp receipt / notification
                 // sends a live checkout fires, since those don't make sense
                 // for a historical backfill.
@@ -868,29 +885,32 @@ export const salesImportService = {
                         [appointment.id, row.date]
                     );
                 } catch (payErr: any) {
+                    result.payment_missing_rows.push(rowNum);
                     logger.error("[sales/import] payment record creation failed:", { saleId: sale.id, error: payErr?.message ?? payErr });
                 }
 
-                const items = await salesRepository.findItemsBySaleId(sale.id);
-                commissionCalculationService.calculateForSale({
-                    salonId, saleId: sale.id, appointmentId: appointment.id,
-                    fallbackStaffId: matchedStaff!.id, items,
-                }).catch(() => {});
-                tipCalculationService.earnForSale(sale.id, salonId).catch(() => {});
-                stockLedgerService.deductForSale({
-                    salonId, branchId: null, saleId: sale.id,
-                    invoiceNumber: sale.invoice_number, createdBy: requesterUserId,
-                    items: items.map((it) => ({ item_type: it.item_type, item_id: it.item_id, quantity: Number(it.quantity) || 0 })),
-                }).catch(() => {});
-
-                importedSaleIds.push(sale.id);
-                result.success++;
-                result.total_bill_amount += billAmount;
-                result.total_tax_amount += tax;
-                result.total_billed += totalSale;
+                // One row at a time (not fired and forgotten): thousands of these at once used up every database connection.
+                try {
+                    const items = await salesRepository.findItemsBySaleId(sale.id);
+                    await commissionCalculationService.calculateForSale({
+                        salonId, saleId: sale.id, appointmentId: appointment.id,
+                        fallbackStaffId: matchedStaff!.id, items,
+                    });
+                    // Commission belongs to the day of the bill, not to the payroll month the file happens to be imported in.
+                    await pool.query(`UPDATE commission_earned SET earned_at = $2 WHERE sale_id = $1`, [sale.id, row.date]);
+                    await tipCalculationService.earnForSale(sale.id, salonId);
+                } catch (extraErr: any) {
+                    logger.error("[sales/import] commission/tip step failed:", { saleId: sale.id, row: rowNum, error: extraErr?.message ?? extraErr });
+                }
             } catch (err: any) {
+                if (isConnectionError(err)) {
+                    logger.error("[sales/import] stopped, database unreachable:", { row: rowNum, error: err?.message ?? err });
+                    throw new AppError(503, "The database connection was lost. The rows already imported are saved; import the same file again to continue.", "IMPORT_INTERRUPTED");
+                }
                 fail(err?.message || "Unexpected error");
                 logger.error("[sales/import] row processing failed:", { row: rowNum, error: err?.message ?? err });
+            } finally {
+                if (batchId && result.failed > failedBefore) await importBatches.rowFailed(batchId);
             }
         }
 
@@ -899,19 +919,8 @@ export const salesImportService = {
             result.preview_truncated = result.total > PREVIEW_ROW_CAP;
         }
 
-        // ── Record the batch + tag every created sale with it ────────────
-        if (!dry_run && importedSaleIds.length > 0) {
-            const { rows: batchRows } = await pool.query(
-                `INSERT INTO sales_import_batches
-                    (salon_id, filename, file_hash, uploaded_by, total_rows, success_count, failed_count, skipped_count, total_billed)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-                [salonId, filename, fileHash, requesterUserId, result.total, result.success, result.failed, result.skipped, result.total_billed]
-            );
-            await pool.query(
-                `UPDATE sales SET import_batch_id = $1 WHERE id = ANY($2::uuid[])`,
-                [batchRows[0].id, importedSaleIds]
-            );
-        }
+        // A file from which nothing at all was saved stays importable (e.g. after adding the missing services).
+        if (batchId && result.done) await importBatches.dropIfNothingSaved(batchId);
 
         return result;
     },

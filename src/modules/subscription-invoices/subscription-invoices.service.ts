@@ -74,8 +74,10 @@ export const subscriptionInvoicesService = {
 
     // A bill for money received outside Razorpay (bank transfer / cash). `with_gst: false` makes an invoice without GST:
     // 0% / ₹0 tax and the total equals the amount. Anything else (including leaving it out) is a GST invoice.
-    async createManual(body: any, createdBy: string | null) {
-        const withGst = body?.with_gst !== false && body?.with_gst !== "false";
+    // `currency` is set by the server only (never read from the request): a bill in another currency carries no Indian GST.
+    async createManual(body: any, createdBy: string | null, currency: string = PLATFORM_BILLING_CURRENCY) {
+        const overseas = currency !== PLATFORM_BILLING_CURRENCY;
+        const withGst = !overseas && body?.with_gst !== false && body?.with_gst !== "false";
         const subtotal = Number(body?.subtotal);
         if (!body?.salon_id || typeof body.salon_id !== "string") throw new AppError(400, "salon_id is required", "VALIDATION_ERROR");
         if (!Number.isFinite(subtotal) || subtotal <= 0 || subtotal > 100_000_000) {
@@ -98,12 +100,16 @@ export const subscriptionInvoicesService = {
         const issuedRaw = dateOrNull(body.issued_date, "issued_date");
         const issuedAt = issuedRaw ? new Date(`${issuedRaw}T00:00:00.000Z`) : new Date();
         if (!(await repo.salonExists(body.salon_id))) throw new AppError(404, "Salon not found", "NOT_FOUND");
+        // Without the currency column the amount would be stored, and shown, as rupees.
+        if (overseas && !(await billingSchemaReady())) {
+            throw new AppError(503, "Invoices in another currency need the country billing database update.", "BILLING_SCHEMA_MISSING");
+        }
 
         const id = await inTransaction((db) => repo.createManual(db, {
             salonId: body.salon_id, planName, billingCycle: cycle, periodStart, periodEnd, subtotal, gstPercent: withGst ? GST_PERCENT : 0,
             paymentMode: String(body.payment_mode ?? "Bank Transfer").slice(0, 40),
             transactionId: body.transaction_id ? String(body.transaction_id).slice(0, 80) : null,
-            issuedAt, createdBy,
+            issuedAt, createdBy, currency,
         }));
         this.emailInvoice(id).catch(() => undefined);
         return repo.findById(id);

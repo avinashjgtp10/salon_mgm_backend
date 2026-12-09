@@ -24,6 +24,8 @@ export type AppointmentServiceItem = {
     service_id: string;
     staff_id?: string | null;
     staff_name?: string | null;
+    // Beds module: bed this row holds for the appointment window (bed_bookings mirrors it).
+    bed_id?: string | null;
     name: string;
     price: number;
     quantity: number;
@@ -253,6 +255,16 @@ export type Appointment = {
     // Payment" collection brings it back to 'paid', reopening the (now
     // fully paid) booking edits through this same path again if needed.
     reopened_from_paid: boolean;
+    // Home Service: set at booking time and never switched afterwards.
+    is_home_service?: boolean;
+    home_service_address?: string | null;
+    // Staff leave this many minutes before scheduled_at.
+    home_service_travel_minutes?: number | null;
+    // The map pin the client confirmed online; all null otherwise. NUMERIC arrives as a string.
+    home_service_latitude?: string | null;
+    home_service_longitude?: string | null;
+    home_service_location?: Record<string, string> | null;
+    home_service_location_confirmed_at?: string | null;
 };
 
 // ─── Request body types ──────────────────────────────────────────────────────
@@ -294,6 +306,9 @@ export type CreateAppointmentBody = {
     // through the internal Calendar — see bookings.repository.ts's
     // createAppointment for where it's originally set true.
     is_any_staff?: boolean;
+    is_home_service?: boolean;
+    home_service_address?: string | null;
+    home_service_travel_minutes?: number | null;
 };
 
 export type UpdateAppointmentBody = Partial<Omit<CreateAppointmentBody, "salon_id">>;

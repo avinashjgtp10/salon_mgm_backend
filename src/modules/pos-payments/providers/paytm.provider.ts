@@ -22,19 +22,41 @@ export type PaytmCredentials = {
   merchantKey: string;
 };
 
-// Staging-only Paytm EDC integration. Sale/Status use the supplied staging
-// documentation host; Abort retains its existing staging endpoint.
-// All three live on securegw-stage.paytm.in — the host Paytm supplied with the
-// staging credentials. The paytmpayments.in host these first two used answers
-// a bare HTTP 404 on both paths (verified 2026-11-14): no ECR envelope, no
-// resultInfo, so testConnection reported "could not reach Paytm (HTTP 404)"
-// and every sale would have failed the same way. Not to be confused with
-// Paytm's own result code 0404 ("transaction doesn't exist"), which arrives
-// inside a 200 body and is the expected answer to a connection probe.
-const ECR_ENDPOINTS = {
-  sale: 'https://securegw-stage.paytm.in/ecr/payment/request',
-  status: 'https://securegw-stage.paytm.in/ecr/V2/payment/status',
-  abort: 'https://securegw-stage.paytm.in/ecr/abort/txn',
+export type PaytmEnvironment = 'sandbox' | 'production';
+
+// Sandbox hosts are verified working. All three live on securegw-stage.paytm.in
+// — the host Paytm supplied with the staging credentials. The paytmpayments.in
+// host sale/status used until 2026-11-14 answers a bare HTTP 404 on both paths:
+// no ECR envelope, no resultInfo, so testConnection reported "could not reach
+// Paytm (HTTP 404)" and every sale would have failed the same way. Not to be
+// confused with Paytm's own result code 0404 ("transaction doesn't exist"),
+// which arrives inside a 200 body and is the expected answer to a probe.
+//
+// Production hosts VERIFIED 2026-12-08 against the client's live MID/TID:
+// Status Enquiry on securegw-edc.paytmpayments.in answered 0404 ("transaction
+// doesn't exist") and Abort on securegw-edc.paytm.com answered 1851 ("No txn
+// found to abort") — both mean Paytm parsed the ECR envelope and verified the
+// checksum against the live Merchant Key, so signing and routing are correct.
+// The hosts are deliberately NOT uniform — sale is on paytmpayments.in,
+// status on paytm.in, abort on paytm.com. That looks like three typos and is
+// not; these are the hosts Paytm documents. Do not "tidy" them onto one
+// domain. (securegw-edc.paytmpayments.in also answers Status identically —
+// verified 2026-12-09 — but it is an undocumented alias, so the documented
+// paytm.in host is the one used here.)
+// Sale shares the status host and was not exercised, because a Sale would
+// queue a real charge on a real terminal; confirm it with one minimal test
+// payment at the counter before the client takes live money.
+const ECR_ENDPOINTS: Record<PaytmEnvironment, { sale: string; status: string; abort: string }> = {
+  sandbox: {
+    sale: 'https://securegw-stage.paytm.in/ecr/payment/request',
+    status: 'https://securegw-stage.paytm.in/ecr/V2/payment/status',
+    abort: 'https://securegw-stage.paytm.in/ecr/abort/txn',
+  },
+  production: {
+    sale: 'https://securegw-edc.paytmpayments.in/ecr/payment/request',
+    status: 'https://securegw-edc.paytm.in/ecr/V2/payment/status',
+    abort: 'https://securegw-edc.paytm.com/ecr/abort/txn',
+  },
 };
 const ECR_CHANNEL_ID = 'EDC';
 const ECR_VERSION = '3.1';
@@ -52,8 +74,21 @@ const ECR_STATUS_RETRYABLE_CODES = new Set(['0010', '0030', '0404']);
 
 // Abort result codes (resultInfo.resultCodeId).
 const ECR_ABORT_REQUESTED_CODE = '1845';   // resultCode "R" — requested, outcome still unverified
+// 1852 "Transaction Abort requested, please check final status on edc
+// machine." — resultStatus SUCCESS. The same meaning as 1845: Paytm has taken
+// the abort, the machine decides the final outcome. Verified against
+// production on 2026-12-09 aborting a real in-flight sale (PAY-00026); all
+// three production hosts answer it identically. Unmapped it fell through to
+// "unrecognised abort response" → UNKNOWN, so Cancel showed "Cancellation Not
+// Yet Confirmed" forever and the request was flagged for review even though
+// the abort had actually been accepted.
+const ECR_ABORT_REQUESTED_ALT_CODE = '1852';
 const ECR_ABORT_NOT_ABORTABLE_CODE = '1843';
 const ECR_ABORT_NOT_FOUND_CODE = '1844';
+// Staging answers an unknown merchantTransactionId with 1851 "No txn found to
+// abort." (verified against securegw-stage.paytm.in on 2026-11-27) — the same
+// meaning as 1844, and reported as UNKNOWN before it was mapped here.
+const ECR_ABORT_NO_TXN_CODE = '1851';
 const ECR_ABORT_SERVER_ERROR_CODE = '0012'; // safe to retry the abort later
 
 // Axios error codes meaning the request never left this machine, so Paytm
@@ -182,12 +217,14 @@ function interpretAbortResponse(data: any, merchantTransactionId: string): Provi
     return { outcome: 'UNKNOWN', raw: { ...raw, reason: 'merchantTransactionId mismatch' } };
   }
   if (code === ECR_ABORT_NOT_ABORTABLE_CODE) return { outcome: 'NOT_ABORTABLE', raw };
-  if (code === ECR_ABORT_NOT_FOUND_CODE) return { outcome: 'NOT_FOUND', raw };
+  if (code === ECR_ABORT_NOT_FOUND_CODE || code === ECR_ABORT_NO_TXN_CODE) return { outcome: 'NOT_FOUND', raw };
   if (code === ECR_ABORT_SERVER_ERROR_CODE) {
     logger.warn('[pos-payments/paytm] abort hit a Paytm internal error (0012) — retryable', logContext);
     return { outcome: 'UNKNOWN', retryable: true, raw };
   }
-  if (code === ECR_ABORT_REQUESTED_CODE || (!code && resultCode === 'R')) return { outcome: 'ABORT_REQUESTED', raw };
+  if (code === ECR_ABORT_REQUESTED_CODE || code === ECR_ABORT_REQUESTED_ALT_CODE || (!code && resultCode === 'R')) {
+    return { outcome: 'ABORT_REQUESTED', raw };
+  }
 
   logger.warn('[pos-payments/paytm] unrecognised abort response', logContext);
   return { outcome: 'UNKNOWN', raw: { ...raw, reason: 'unrecognised response' } };
@@ -265,8 +302,9 @@ export function interpretConnectionProbe(data: any, tid: string): { ok: boolean;
 export class PaytmProvider implements PaymentProvider {
   private readonly ecrUrls: { sale: string; status: string; abort: string };
   private readonly creds: PaytmCredentials;
+  private readonly environment: PaytmEnvironment;
 
-  constructor(credentials: ProviderCredentials) {
+  constructor(credentials: ProviderCredentials, environment: PaytmEnvironment = 'sandbox') {
     const mid = String(credentials.mid ?? '').trim();
     const merchantKey = String(credentials.merchantKey ?? '');
     if (!mid || !merchantKey) {
@@ -282,25 +320,37 @@ export class PaytmProvider implements PaymentProvider {
       throw new Error('Paytm merchantKey must be exactly 16 characters');
     }
     this.creds = { mid, merchantKey };
-    this.ecrUrls = ECR_ENDPOINTS;
+    // Anything but an explicit 'production' stays on sandbox: an unrecognised
+    // stored value must never silently put a real charge through a terminal.
+    this.environment = environment === 'production' ? 'production' : 'sandbox';
+    this.ecrUrls = ECR_ENDPOINTS[this.environment];
   }
 
   /**
-   * ECR request envelope shared by every ECR API: the checksum is generated
-   * over the serialized body only, and that exact string is embedded in the
-   * payload so the bytes Paytm verifies are the bytes that were signed.
+   * ECR request envelope for Status Enquiry and Abort: the checksum is
+   * generated over the FLAT BODY FIELDS, exactly the way Sale signs them
+   * (paytmchecksum sorts the keys and joins the values with "|"), and the
+   * serialized body is then sent unchanged.
+   *
+   * Signing the serialized JSON string instead — which this did until
+   * 2026-11-27 — makes Paytm reject every request with resultCodeId 0330
+   * "Invalid checksum". Verified against securegw-stage.paytm.in with the
+   * staging MID/TID: signing the flat fields answers 0404 ("Merchant
+   * transaction id does not exist") on /ecr/V2/payment/status and 1851 ("No
+   * txn found to abort.") on /ecr/abort/txn, while signing the JSON string
+   * answers 0330 on both. So Sale worked and every Status Enquiry, Abort and
+   * connection probe failed the checksum.
    */
-  private async signedEcrPayload(body: Record<string, unknown>): Promise<string> {
-    const bodyJson = JSON.stringify(body);
-    const checksum = await PaytmChecksum.generateSignature(bodyJson, this.creds.merchantKey);
-    return this.ecrPayload(bodyJson, checksum);
+  private async signedEcrPayload(body: Record<string, string>): Promise<string> {
+    const checksum = await PaytmChecksum.generateSignature(body, this.creds.merchantKey);
+    return this.ecrPayload(JSON.stringify(body), checksum);
   }
 
-  /** signedEcrPayload + the one logged POST, for the APIs that sign the serialized body. */
+  /** signedEcrPayload + the one logged POST, for the APIs that sign the flat body fields. */
   private async sendSignedEcr(args: {
     api: string;
     url: string;
-    body: Record<string, unknown>;
+    body: Record<string, string>;
     merchantTransactionId: string;
     tid: string;
   }) {
@@ -590,7 +640,7 @@ export class PaytmProvider implements PaymentProvider {
    * is online, and the message says so.
    */
   async testConnection(options: { terminalProviderIds?: string[] } = {}): Promise<{ ok: boolean; message: string }> {
-    const mode = 'Test (sandbox)';
+    const mode = this.environment === 'production' ? 'Live (production)' : 'Test (sandbox)';
     const tids = [...new Set((options.terminalProviderIds ?? []).map((t) => t.trim()).filter(Boolean))].slice(0, 5);
     if (tids.length === 0) {
       return { ok: false, message: 'Add an active terminal with its TID first — Paytm can only be tested against a real TID.' };

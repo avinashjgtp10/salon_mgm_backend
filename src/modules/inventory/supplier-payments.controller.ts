@@ -18,6 +18,17 @@ const asPositiveInt = (value: unknown, fallback: number): number => {
     return Number.isFinite(n) && n > 0 ? n : fallback;
 };
 
+async function changePayment(req: AuthRequest, res: Response, next: NextFunction, body: CreateSupplierPaymentBody | null) {
+    try {
+        const userId = req.user?.userId;
+        if (!userId) throw new AppError(401, "Unauthorized", "UNAUTHORIZED");
+        const payment = await supplierPaymentsService.change({
+            supplierId: String(req.params.id), paymentId: String(req.params.paymentId), requesterUserId: userId, salonId: getSalonId(req), body,
+        });
+        sendSuccess(res, 200, payment, body ? "Payment updated" : "Payment deleted");
+    } catch (err) { next(err); }
+}
+
 export const supplierPaymentsController = {
     async create(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
         try {
@@ -41,6 +52,14 @@ export const supplierPaymentsController = {
         } catch (err) { next(err); }
     },
 
+    async update(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+        await changePayment(req, res, next, req.body as CreateSupplierPaymentBody);
+    },
+
+    async remove(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+        await changePayment(req, res, next, null);
+    },
+
     async list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
         try {
             const salonId = getSalonId(req);
@@ -49,7 +68,11 @@ export const supplierPaymentsController = {
 
             const result = await supplierPaymentsService.list(
                 supplierId,
-                { page: asPositiveInt(req.query.page, 1), limit: asPositiveInt(req.query.limit, 20) },
+                {
+                    page: asPositiveInt(req.query.page, 1),
+                    limit: asPositiveInt(req.query.limit, 20),
+                    purchase_ids: String(req.query.purchase_ids ?? "").split(",").map((s) => s.trim()).filter((s) => /^[0-9a-f-]{36}$/i.test(s)),
+                },
                 salonId,
             );
             sendSuccess(res, 200, result, "Payment history fetched successfully");

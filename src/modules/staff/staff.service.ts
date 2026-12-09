@@ -1046,7 +1046,7 @@ export const staffLeavesService = {
     },
     async update(staffId: string, salonId: string, id: string, patch: UpdateStaffLeaveBody): Promise<StaffLeave> {
         await _ensureStaff(staffId, salonId);
-        const updated = await staffLeavesRepository.update(id, staffId, patch);
+        const updated = await staffLeavesRepository.update(id, staffId, _withLeaveDecision(patch));
         if (!updated) throw new AppError(404, "Leave not found", "NOT_FOUND");
         return updated;
     },
@@ -1058,6 +1058,30 @@ export const staffLeavesService = {
 };
 
 // ─── Internal helper ──────────────────────────────────────────────────────────
+
+/**
+ * A rejected leave must say why: the staff member is shown the reason next to
+ * the Rejected status, and "rejected, no reason given" is the complaint this
+ * rule exists to stop. Enforced here rather than in the app so the web and any
+ * other caller obey it too.
+ *
+ * Moving a request off `rejected` clears the reason, so an approval never
+ * carries the note from an earlier rejection.
+ */
+function _withLeaveDecision(patch: UpdateStaffLeaveBody): UpdateStaffLeaveBody {
+    const status = String(patch.status ?? "").trim().toLowerCase();
+    if (!status) return patch;
+
+    if (status === "rejected" || status === "reject") {
+        const reason = typeof patch.rejection_reason === "string" ? patch.rejection_reason.trim() : "";
+        if (!reason) {
+            throw new AppError(400, "A reason is required when rejecting a leave request.", "VALIDATION_ERROR");
+        }
+        return { ...patch, rejection_reason: reason };
+    }
+
+    return { ...patch, rejection_reason: null };
+}
 
 async function _ensureStaff(staffId: string, salonId: string): Promise<Staff> {
     const staff = await staffRepository.findById(staffId, salonId);

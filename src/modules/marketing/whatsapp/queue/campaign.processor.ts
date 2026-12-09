@@ -3,16 +3,13 @@ import pool from '../../../../config/database'
 import { redisConnection, CampaignJobData } from './campaign.queue'
 import { whatsappMetaApi } from '../shared/whatsapp.api'
 import { buildTemplateSendComponents } from '../shared/template-components'
+import { ensureTemplateMediaFresh, MediaRefreshError } from '../shared/template-media-refresh'
+import { campaignsRepository } from '../campaigns/campaigns.repository'
+import { TEMPLATE_COOLDOWN_HOURS, phoneDigits as digitsOf } from '../campaigns/campaign-cooldown'
 import { inboxRepository } from '../inbox/inbox.repository'
 import { webhooksRepository } from '../webhooks/webhooks.repository'
 import { maskPhone } from '../../../utils/mask.util'
 import logger from '../../../../config/logger'
-
-// A template is not sent to the same number again within this many hours (see the cooldown block below).
-const TEMPLATE_COOLDOWN_HOURS = 24
-
-// Last 10 digits of a number, so "+91 98765 43210", "919876543210" and "9876543210" are one person.
-const digitsOf = (phone: unknown): string => String(phone ?? '').replace(/[^0-9]/g, '').slice(-10)
 
 // ── Normalize phone to E.164 ──────────────────────────────────────────────────
 function normalizePhone(phone: string): string {
@@ -51,7 +48,7 @@ export const campaignWorker = new Worker<CampaignJobData>(
 
     const { rows: [campaign] } = await pool.query(`
       SELECT c.*, t.name AS template_name, t.body_text,
-             t.language, t.header_type, t.header_media_id,
+             t.language, t.header_type, t.header_media_id, t.meta_template_id,
              t.buttons, to_jsonb(t)->>'lto_text' AS lto_text, to_jsonb(t)->'carousel' AS carousel
       FROM wa_campaigns c
       LEFT JOIN wa_templates t ON t.id = c.template_id
@@ -86,6 +83,32 @@ export const campaignWorker = new Worker<CampaignJobData>(
       return
     }
 
+    // Meta forgets uploaded media after ~30 days: renew an expired header / carousel image before sending.
+    try {
+      const fresh = await ensureTemplateMediaFresh(
+        {
+          id: campaign.template_id, salon_id: salonId, meta_template_id: campaign.meta_template_id,
+          header_type: campaign.header_type, header_media_id: campaign.header_media_id, carousel: campaign.carousel,
+        },
+        waConfig,
+      )
+      campaign.header_media_id = fresh.header_media_id
+      campaign.carousel        = fresh.carousel
+    } catch (err: any) {
+      if (err instanceof MediaRefreshError) {
+        await pool.query(
+          `UPDATE wa_campaign_contacts SET status='FAILED', error_code='MEDIA_EXPIRED', error_message=$1, updated_at=NOW()
+           WHERE id = ANY($2::uuid[]) AND status = 'PENDING'`,
+          [err.message, contactIds]
+        )
+        logger.error(`[WA-CAMPAIGN] ❌ batch failed: ${err.message}`, logCtx)
+        await webhooksRepository.refreshCampaignCounts(campaignId)
+        return
+      }
+      // The check itself failed (network): send with the stored ids; Meta reports a genuinely dead one per contact.
+      logger.warn('[WA-CAMPAIGN] media freshness check failed', { ...logCtx, message: err?.message })
+    }
+
     // Only PENDING — if this job is a BullMQ retry after a partial failure
     // (e.g. the job threw after some contacts were already marked SENT/FAILED/
     // BLOCKED but before finishing), this must not re-fetch and re-send to
@@ -95,26 +118,10 @@ export const campaignWorker = new Worker<CampaignJobData>(
       [contactIds]
     )
 
-    // ── 24-hour cooldown: the same template is never sent to the same number twice inside
-    // TEMPLATE_COOLDOWN_HOURS, whichever campaign / resend / schedule it comes from. Only messages that
-    // actually went out count (SENT / DELIVERED / READ) - an earlier FAILED or BLOCKED attempt never
-    // reached the customer, so retrying it is still allowed. One query per batch, matched on the last 10
-    // digits so "+91 98..." and "9198..." are the same person.
-    const batchDigits = contacts.map((c: any) => digitsOf(c.phone)).filter(Boolean)
-    const recentlySent = new Set<string>()
-    if (batchDigits.length > 0) {
-      const { rows: recent } = await pool.query(`
-        SELECT DISTINCT right(regexp_replace(cc.phone, '[^0-9]', '', 'g'), 10) AS digits
-        FROM wa_campaign_contacts cc
-        JOIN wa_campaigns c ON c.id = cc.campaign_id
-        WHERE c.salon_id = $1
-          AND c.template_id = $2
-          AND cc.status IN ('SENT','DELIVERED','READ')
-          AND cc.sent_at > NOW() - make_interval(hours => $3)
-          AND right(regexp_replace(cc.phone, '[^0-9]', '', 'g'), 10) = ANY($4::text[])
-      `, [salonId, campaign.template_id, TEMPLATE_COOLDOWN_HOURS, batchDigits])
-      for (const r of recent) recentlySent.add(r.digits)
-    }
+    // ── 24-hour cooldown: the same template is never sent to the same number twice inside TEMPLATE_COOLDOWN_HOURS.
+    const recentlySent = await campaignsRepository.findRecentlySentDigits(
+      salonId, campaign.template_id, contacts.map((c: any) => digitsOf(c.phone)).filter(Boolean), TEMPLATE_COOLDOWN_HOURS,
+    )
 
     let sent = 0, failed = 0, blocked = 0
 
@@ -137,9 +144,13 @@ export const campaignWorker = new Worker<CampaignJobData>(
       // claim. If Redis hiccups we send anyway - better a rare duplicate than a stall.
       try {
         const claimKey = `wa-claim:${contact.id}:${new Date(contact.updated_at).getTime()}`
-        const claimed = await redisConnection.set(claimKey, '1', 'EX', 6 * 3600, 'NX')
+        // Short-lived, so a worker that crashed after claiming doesn't leave the contact stuck for hours.
+        const claimed = await redisConnection.set(claimKey, '1', 'EX', 10 * 60, 'NX')
         if (!claimed) continue
       } catch { /* fail open */ }
+
+      // This batch read the contact a while ago; another copy of it may have handled the contact since.
+      if (await campaignsRepository.getContactStatus(contact.id) !== 'PENDING') continue
 
       if (recentlySent.has(digitsOf(contact.phone))) {
         await pool.query(
@@ -176,12 +187,21 @@ export const campaignWorker = new Worker<CampaignJobData>(
 
         const wamid = result?.messages?.[0]?.id
 
-        await pool.query(
-          `UPDATE wa_campaign_contacts
-           SET status='SENT', wamid=$1, sent_at=NOW(), updated_at=NOW()
-           WHERE id=$2`,
-          [wamid, contact.id]
-        )
+        // Meta has accepted the message: a database hiccup from here on must not mark it FAILED (a resend would duplicate it).
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            await pool.query(
+              `UPDATE wa_campaign_contacts
+               SET status='SENT', wamid=$1, sent_at=NOW(), updated_at=NOW()
+               WHERE id=$2`,
+              [wamid, contact.id]
+            )
+            break
+          } catch (dbErr: any) {
+            logger.error(`[WA-CAMPAIGN] sent but could not be recorded (attempt ${attempt})`, { ...logCtx, contactId: contact.id, wamid, message: dbErr?.message })
+            await new Promise(r => setTimeout(r, 500 * attempt))
+          }
+        }
 
         logger.info(`[WA-CAMPAIGN] ✅ SENT to ${maskPhone(normalizedPhone)} (wamid: ${wamid ?? 'none'})`, { ...logCtx, contactId: contact.id })
 

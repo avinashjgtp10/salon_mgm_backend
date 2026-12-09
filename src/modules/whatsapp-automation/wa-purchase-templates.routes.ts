@@ -2,10 +2,11 @@ import { Router } from "express";
 import { waPurchaseTemplatesController } from "./wa-purchase-templates.controller";
 import { authMiddleware } from "../../middleware/auth.middleware";
 import { roleMiddleware } from "../../middleware/role.middleware";
+import { requireModule } from "../../middleware/moduleLock.middleware";
 
 const router = Router();
 
-router.use(authMiddleware);
+router.use(authMiddleware, requireModule("marketing"));
 router.use(roleMiddleware("salon_owner", "admin"));
 
 // GET /api/v1/wa-automation/purchase-templates/:salonId

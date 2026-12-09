@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express'
 import { authMiddleware } from '../../../../middleware/auth.middleware'
 import { roleMiddleware } from '../../../../middleware/role.middleware'
 import { requireAnyPermission } from '../../../../middleware/permission.middleware'
+import { requireModule } from '../../../../middleware/moduleLock.middleware'
 import { sendSuccess } from '../../../utils/response.util'
 import logger from '../../../../config/logger'
 import { pricingService } from './pricing.service'
@@ -17,11 +18,12 @@ const viewPricing = requireAnyPermission([
   'view_whatsapp_config', 'view_marketing_dashboard', 'view_marketing_analytics',
   'view_campaigns', 'view_templates', 'view_scheduled_templates', 'view_inbox',
 ])
-const gate = [authMiddleware, roleMiddleware('salon_owner', 'admin', 'staff'), viewPricing]
+const gate = [authMiddleware, requireModule('marketing'), roleMiddleware('salon_owner', 'admin', 'staff'), viewPricing]
 
 router.get('/', ...gate, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const data = await pricingService.forCountry(String(req.query.country ?? ''), req.query.currency ? String(req.query.currency) : null)
+    const salonId = (req as any).user?.salonId as string | undefined
+    const data = await pricingService.forCountry(String(req.query.country ?? ''), req.query.currency ? String(req.query.currency) : null, salonId ?? null)
     res.setHeader('Cache-Control', 'no-store')
     return sendSuccess(res, 200, data, 'Pricing fetched successfully')
   } catch (e) { return next(e) }

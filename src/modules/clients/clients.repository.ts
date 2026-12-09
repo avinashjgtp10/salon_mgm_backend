@@ -1,5 +1,7 @@
 // src/modules/clients/clients.repository.ts
 import pool from "../../config/database";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import netPool from "../refunds/refunds.netPool";
 import logger from "../../config/logger";
 import {
     Client,
@@ -311,8 +313,8 @@ export const clientsRepository = {
     `;
 
         const [countRes, dataRes] = await Promise.all([
-            pool.query(countSql, params),
-            pool.query(dataSql, [...params, offset, limit]),
+            netPool.query(countSql, params),
+            netPool.query(dataSql, [...params, offset, limit]),
         ]);
 
         const total = countRes.rows[0]?.total ?? 0;
@@ -617,6 +619,23 @@ export const clientsRepository = {
         );
 
         return rows[0];
+    },
+
+    // Adds the address typed on a Home Service booking to the client's profile,
+    // unless it's already there. Never touches the client's other addresses.
+    // The comparison joins the parts the same way the booking window fills them in.
+    async addHomeAddressIfNew(clientId: string, address: string): Promise<void> {
+        await pool.query(
+            `INSERT INTO client_addresses (client_id, type, address_line1)
+             SELECT $1::uuid, 'home', $2::text
+             WHERE NOT EXISTS (
+               SELECT 1 FROM client_addresses
+               WHERE client_id = $1::uuid
+                 AND LOWER(TRIM(CONCAT_WS(', ', NULLIF(address_line1, ''), NULLIF(address_line2, ''), NULLIF(apt_suite, ''),
+                       NULLIF(district, ''), NULLIF(city, ''), NULLIF(region, ''), NULLIF(postcode, '')))) = LOWER($2::text)
+             )`,
+            [clientId, address]
+        );
     },
 
     // ---------------- RELATIONS UPSERT ----------------

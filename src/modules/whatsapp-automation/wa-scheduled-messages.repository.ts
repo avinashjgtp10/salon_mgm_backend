@@ -50,6 +50,8 @@ export const waScheduledMessagesRepository = {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
        ON CONFLICT (reference_type, reference_id, event_type) WHERE status = 'SCHEDULED'
        DO UPDATE SET
+         phone_number       = EXCLUDED.phone_number,
+         phone_country_code = EXCLUDED.phone_country_code,
          scheduled_at    = EXCLUDED.scheduled_at,
          variables       = EXCLUDED.variables,
          message_preview = EXCLUDED.message_preview,
@@ -173,6 +175,32 @@ export const waScheduledMessagesRepository = {
     )
   },
 
+  // Staff actions: only from a state that can still be stopped, so a row the poller just claimed isn't relabelled.
+  async stopIfPending(id: string, to: 'SKIPPED' | 'CANCELLED', fromStatuses: ScheduledMessageStatus[], reason: string | null): Promise<boolean> {
+    const { rowCount } = await pool.query(
+      `UPDATE wa_scheduled_messages
+       SET status = $2::text, failure_reason = COALESCE($4, failure_reason),
+           cancelled_at = CASE WHEN $2::text = 'CANCELLED' THEN NOW() ELSE cancelled_at END, updated_at = NOW()
+       WHERE id = $1 AND status = ANY($3::text[])`,
+      [id, to, fromStatuses, reason]
+    )
+    return (rowCount ?? 0) > 0
+  },
+
+  // A corrected client number applies to everything still waiting to go to them.
+  async updatePendingPhone(salonId: string, clientId: string, phone: string, countryCode: string | null): Promise<void> {
+    await pool.query(
+      `UPDATE wa_scheduled_messages SET phone_number = $3, phone_country_code = $4, updated_at = NOW()
+       WHERE salon_id = $1 AND client_id = $2 AND status IN ('SCHEDULED', 'FAILED')`,
+      [salonId, clientId, phone, countryCode]
+    )
+  },
+
+  async isClientActive(clientId: string): Promise<boolean> {
+    const { rows } = await pool.query(`SELECT 1 FROM clients WHERE id = $1 AND is_active = true`, [clientId])
+    return rows.length > 0
+  },
+
   async findById(id: string, salonId: string): Promise<ScheduledMessage | null> {
     const { rows } = await pool.query(
       `SELECT * FROM wa_scheduled_messages WHERE id = $1 AND salon_id = $2`,
@@ -197,6 +225,14 @@ export const waScheduledMessagesRepository = {
        SET scheduled_at = $4, updated_at = NOW()
        WHERE reference_type = $1 AND reference_id = $2 AND event_type = $3 AND status = 'SCHEDULED'`,
       [referenceType, referenceId, eventType, newScheduledAt]
+    )
+  },
+
+  async moveWithContent(id: string, scheduledAt: Date, variables: Record<string, string>, messagePreview: string): Promise<void> {
+    await pool.query(
+      `UPDATE wa_scheduled_messages SET scheduled_at = $2, variables = $3::jsonb, message_preview = $4, updated_at = NOW()
+       WHERE id = $1 AND status = 'SCHEDULED'`,
+      [id, scheduledAt, JSON.stringify(variables), messagePreview]
     )
   },
 
@@ -267,9 +303,19 @@ export const waScheduledMessagesRepository = {
     if (params.eventType?.length) { conditions.push(`l.event_type = ANY($${idx++}::text[])`); values.push(params.eventType) }
     if (params.status?.length)    { conditions.push(`l.status = ANY($${idx++}::text[])`);     values.push(params.status) }
     if (params.search?.trim()) {
-      conditions.push(`(l.phone_number ILIKE $${idx} OR c.full_name ILIKE $${idx})`)
-      values.push(`%${params.search.trim()}%`)
-      idx++
+      const term = params.search.trim()
+      // % and _ typed by the user are ordinary characters, not wildcards.
+      values.push(`%${term.replace(/[\\%_]/g, '\\$&')}%`)
+      const likeIdx = values.length
+      // "98765 43210" or "+91 98765-43210" must find the stored number, so digits are compared without spaces and dashes.
+      const digits = term.replace(/\D/g, '')
+      let phoneByDigits = ''
+      if (digits.length >= 3) {
+        values.push(`%${digits}%`)
+        phoneByDigits = ` OR regexp_replace(l.phone_number, '\\D', '', 'g') LIKE $${values.length}`
+      }
+      conditions.push(`(l.phone_number ILIKE $${likeIdx} OR c.full_name ILIKE $${likeIdx}${phoneByDigits})`)
+      idx = values.length + 1
     }
     const where = conditions.join(' AND ')
 
@@ -358,14 +404,17 @@ export const waScheduledMessagesRepository = {
     const tzOrder = `$${idx + 2}::text`
     const localDay = `(scheduled_at AT TIME ZONE ${tzOrder})::date`
     const today    = `(NOW() AT TIME ZONE ${tzOrder})::date`
+    const latestFirst = filters.sort === 'latest'
+    const orderBy = latestFirst
+      ? 'scheduled_at DESC'
+      : `CASE WHEN ${localDay} = ${today} THEN 0 WHEN ${localDay} > ${today} THEN 1 ELSE 2 END,
+         CASE WHEN ${localDay} >= ${today} THEN scheduled_at END ASC,
+         CASE WHEN ${localDay} <  ${today} THEN scheduled_at END DESC`
     const dataRes  = await pool.query(
       `SELECT * FROM ${SOURCE} WHERE ${where}
-       ORDER BY
-         CASE WHEN ${localDay} = ${today} THEN 0 WHEN ${localDay} > ${today} THEN 1 ELSE 2 END,
-         CASE WHEN ${localDay} >= ${today} THEN scheduled_at END ASC,
-         CASE WHEN ${localDay} <  ${today} THEN scheduled_at END DESC
+       ORDER BY ${orderBy}
        LIMIT $${idx} OFFSET $${idx + 1}`,
-      [...values, limit, offset, tz]
+      latestFirst ? [...values, limit, offset] : [...values, limit, offset, tz]
     )
 
     return { data: dataRes.rows, total: parseInt(countRes.rows[0].count) }
@@ -423,24 +472,5 @@ export const waScheduledMessagesRepository = {
       [salonId, clientId, messagePreview, exceptReferenceId]
     )
     return rowCount ?? 0
-  },
-
-  // Group B's overnight cleanup — deletes a preview event type's still-
-  // SCHEDULED rows whose reference is no longer in today's candidate list
-  // (the underlying condition resolved: balance paid, client came back).
-  async deleteStalePreview(eventType: AutomationEventType, currentReferenceIds: string[]): Promise<void> {
-    if (currentReferenceIds.length === 0) {
-      await pool.query(
-        `DELETE FROM wa_scheduled_messages WHERE event_type = $1 AND is_preview = true AND status = 'SCHEDULED'`,
-        [eventType]
-      )
-      return
-    }
-    await pool.query(
-      `DELETE FROM wa_scheduled_messages
-       WHERE event_type = $1 AND is_preview = true AND status = 'SCHEDULED'
-         AND reference_id != ALL($2::uuid[])`,
-      [eventType, currentReferenceIds]
-    )
   },
 }

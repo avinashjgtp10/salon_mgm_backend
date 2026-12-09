@@ -70,5 +70,7 @@ export type GoogleOAuthProfile = {
 export type GoogleStatePayload = {
   codeVerifier: string;
   returnTo?: string;
+  /** Hash of the cookie given to the browser that started the sign-in. */
+  bindingHash?: string;
   createdAt: number;
 };

@@ -46,6 +46,15 @@ export type Payment = {
   invoice_number?: string;
 };
 
+export type PaymentCollector = {
+  payment_id: string;
+  staff_id: string;
+  staff_name: string | null;
+  paid_amount: number;
+  payment_method: string;
+  created_at: string;
+};
+
 export type CreatePaymentBody = {
   appointment_id?: string;
   salon_id: string;
@@ -66,6 +75,10 @@ export type CreatePaymentBody = {
   paid_amount?: number;
   due_amount?: number;
   coupon_code?: string;
+  // Spin the Wheel reward chosen at checkout. spin_discount_amount is the browser's figure, used only to take it
+  // back out of discount_amount; the server works out the real amount (spin-wheel.redemption.ts).
+  spin_reward_id?: string;
+  spin_discount_amount?: number;
   // Server-computed only — resolved by looking up coupon_code against the
   // real coupons table, never trusted from the frontend. See payments.service.ts.
   coupon_id?: string;
@@ -82,6 +95,8 @@ export type CreatePaymentBody = {
   // Server-set only — by payments.service create() for a Payment Machine
   // payment (options.posPaymentRequestId), never trusted from a request body.
   pos_payment_request_id?: string;
+  /** Staff member who collected the money (Quick Sale "Collected By"). Optional. */
+  collected_by_staff_id?: string | null;
   membership_items?: Array<{ membership_id?: string; name: string; price: number; quantity: number }>;
   membership_wallet_used?: number;
   apply_membership_wallet?: boolean;

@@ -1,26 +1,28 @@
 import logger from "../../config/logger";
 import { AppError } from "../../middleware/error.middleware";
 import {
-  marketplaceProfileRepo, marketplaceLocationRepo,
+  marketplaceProfileRepo, 
   marketplaceWorkingHoursRepo, marketplaceImagesRepo, marketplaceFeaturesRepo,
-  marketplaceStaffVisibilityRepo,
 } from "./marketplace.repository";
 import { salonsRepository } from "../salons/salons.repository";
+import { bookingVisitsRepository } from "../bookings/booking-visits.repository";
+import { getSalonTimezone } from "../../config/salonTimezone";
 import {
   Amenity, Highlight, Value,
   MarketplaceProfile, MarketplaceProfileFull, WorkingHoursDay,
-  UpsertEssentialsBody, UpsertAboutBody, UpsertLocationBody,
+  UpsertEssentialsBody, UpsertAboutBody, 
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
   UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
+  UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
-const MAX_IMAGES = 10;
+import { isVideoUrl, MAX_GALLERY_PHOTOS, MAX_GALLERY_VIDEOS } from "./galleryMedia";
 
 // ─── Helper: ensure profile exists ───────────────────────────────────────────
 
 async function _ensureProfile(salonId: string): Promise<MarketplaceProfile> {
   const profile = await marketplaceProfileRepo.findBySalonId(salonId);
-  if (!profile) throw new AppError(404, "Marketplace profile not found. Save venue essentials first.", "NOT_FOUND");
+  if (!profile) throw new AppError(404, "Online booking page not found. Save its details first.", "NOT_FOUND");
   return profile;
 }
 
@@ -56,6 +58,20 @@ export const marketplaceService = {
       ...profile,
       working_hours: groupWorkingHours(hourRows),
     };
+  },
+
+  // ── Booking page counts ─────────────────────────────────────────────────────
+
+  async getBookingPageStats(salonId: string, from: string | null, to: string | null) {
+    try {
+      return await bookingVisitsRepository.stats(salonId, from, to, await getSalonTimezone(salonId));
+    } catch (err: any) {
+      if (err?.code === "42P01") {
+        // Migration/create_booking_page_visits.sql not run on this database.
+        throw new AppError(503, "Booking page results aren't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
   },
 
   // ── Essentials ──────────────────────────────────────────────────────────────
@@ -121,17 +137,76 @@ export const marketplaceService = {
     }
   },
 
-  // ── Location ────────────────────────────────────────────────────────────────
+  // ── Own booking link ────────────────────────────────────────────────────────
 
-  async getLocation(salonId: string) {
-    const profile = await _ensureProfile(salonId);
-    return marketplaceLocationRepo.findByProfileId(profile.id);
+  async upsertBookingUrl(salonId: string, data: UpsertBookingUrlBody) {
+    logger.info("marketplace.upsertBookingUrl", { salonId });
+    await _ensureProfile(salonId);
+    try {
+      const updated = await marketplaceProfileRepo.upsertBookingUrl(salonId, data.custom_booking_url);
+      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
+      return updated;
+    } catch (err: any) {
+      if (err?.code === "42703") {
+        // Migration/add_marketplace_custom_booking_url.sql not run on this database.
+        throw new AppError(503, "Using your own booking link isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
   },
 
-  async upsertLocation(salonId: string, data: UpsertLocationBody) {
-    logger.info("marketplace.upsertLocation", { salonId });
-    const profile = await _ensureProfile(salonId);
-    return marketplaceLocationRepo.upsert(profile.id, data);
+  // ── Meta Pixel ──────────────────────────────────────────────────────────────
+
+  async upsertMetaPixel(salonId: string, data: UpsertMetaPixelBody) {
+    logger.info("marketplace.upsertMetaPixel", { salonId, enabled: data.meta_pixel_enabled });
+    await _ensureProfile(salonId);
+    try {
+      const updated = await marketplaceProfileRepo.upsertMetaPixel(salonId, data);
+      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
+      return updated;
+    } catch (err: any) {
+      if (err?.code === "42703") {
+        // Migration/add_marketplace_meta_pixel.sql not run on this database.
+        throw new AppError(503, "Meta Pixel tracking isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
+  },
+
+  // ── Google Analytics ────────────────────────────────────────────────────────
+
+  async upsertGoogleAnalytics(salonId: string, data: UpsertGoogleAnalyticsBody) {
+    logger.info("marketplace.upsertGoogleAnalytics", { salonId, enabled: data.ga_enabled });
+    await _ensureProfile(salonId);
+    try {
+      const updated = await marketplaceProfileRepo.upsertGoogleAnalytics(salonId, data);
+      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
+      return updated;
+    } catch (err: any) {
+      if (err?.code === "42703") {
+        // Migration/add_google_analytics.sql not run on this database.
+        throw new AppError(503, "Google Analytics isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
+  },
+
+  // ── Google Ads ──────────────────────────────────────────────────────────────
+
+  async upsertGoogleAds(salonId: string, data: UpsertGoogleAdsBody) {
+    logger.info("marketplace.upsertGoogleAds", { salonId, enabled: data.google_ads_enabled });
+    await _ensureProfile(salonId);
+    try {
+      const updated = await marketplaceProfileRepo.upsertGoogleAds(salonId, data);
+      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
+      return updated;
+    } catch (err: any) {
+      if (err?.code === "42703") {
+        // Migration/add_google_ads.sql not run on this database.
+        throw new AppError(503, "Google Ads tracking isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
   },
 
   // ── Working Hours ───────────────────────────────────────────────────────────
@@ -165,9 +240,11 @@ export const marketplaceService = {
       profile = await marketplaceProfileRepo.upsertEssentials(salonId, { display_name: "My Salon" });
     }
 
-    const count = await marketplaceImagesRepo.count(profile.id);
-    if (count >= MAX_IMAGES)
-      throw new AppError(400, `Maximum of ${MAX_IMAGES} images allowed`, "LIMIT_EXCEEDED");
+    const video = isVideoUrl(data.image_url);
+    const existing = await marketplaceImagesRepo.findByProfileId(profile.id);
+    const max = video ? MAX_GALLERY_VIDEOS : MAX_GALLERY_PHOTOS;
+    if (existing.filter((m) => isVideoUrl(m.image_url) === video).length >= max)
+      throw new AppError(400, `Maximum of ${max} ${video ? "videos" : "photos"} allowed`, "LIMIT_EXCEEDED");
 
     return marketplaceImagesRepo.add(profile.id, data);
   },
@@ -175,6 +252,8 @@ export const marketplaceService = {
   async setCoverImage(salonId: string, imageId: string) {
     logger.info("marketplace.setCoverImage", { salonId, imageId });
     const profile = await _ensureProfile(salonId);
+    const target = await marketplaceImagesRepo.findById(imageId, profile.id);
+    if (target && isVideoUrl(target.image_url)) throw new AppError(400, "A video can't be the cover photo", "VALIDATION_ERROR");
     const updated = await marketplaceImagesRepo.setCover(imageId, profile.id);
     if (!updated) throw new AppError(404, "Image not found", "NOT_FOUND");
     return updated;
@@ -212,22 +291,6 @@ export const marketplaceService = {
     const profile = await _ensureProfile(salonId);
     await marketplaceFeaturesRepo.upsert(profile.id, data);
     return this.getFeatures(salonId);
-  },
-
-  // ── Staff Visibility ────────────────────────────────────────────────────────
-  // Independent of allow_calendar_bookings — this only decides whether a
-  // staff member is offered on the public Online Booking page, and must
-  // never affect the internal Calendar or anything else about the staff
-  // member (see bookings.repository.ts's findActiveStaff, the only reader).
-
-  async getStaffVisibility(salonId: string) {
-    return marketplaceStaffVisibilityRepo.listActive(salonId);
-  },
-
-  async setStaffVisibility(salonId: string, staffId: string, visible: boolean) {
-    logger.info("marketplace.setStaffVisibility", { salonId, staffId, visible });
-    await marketplaceStaffVisibilityRepo.setVisibility(salonId, staffId, visible);
-    return this.getStaffVisibility(salonId);
   },
 
   // ── Logo & Cover ────────────────────────────────────────────────────────────

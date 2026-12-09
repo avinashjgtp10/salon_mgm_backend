@@ -18,10 +18,16 @@ export function templateHasMediaHeader(t: SendableTemplate): boolean {
   return !!(t.header_type && t.header_type !== 'none' && t.header_type !== 'text')
 }
 
+/** The distinct {{n}} numbers of a body, in order. Meta takes exactly one parameter for each, however often it repeats. */
+export function templateBodySlots(bodyText: string | null | undefined): number[] {
+  const found = (bodyText ?? '').match(/\{\{\d+\}\}/g) ?? []
+  return [...new Set(found.map((m) => parseInt(m.slice(2, -2), 10)))].sort((a, b) => a - b)
+}
+
 export function buildTemplateSendComponents(
   t: SendableTemplate,
   opts: {
-    // Positional values: `var1` / `1` keys; falls back to `fallbackName` for slot 1.
+    // Values by placeholder number: `var1` / `1` keys. {{1}} falls back to `fallbackName`; any other gap is an error.
     variables?:   Record<string, any> | null
     fallbackName?: string | null
     flowToken?:   string
@@ -35,17 +41,13 @@ export function buildTemplateSendComponents(
     components.push({ type: 'header', parameters: [{ type: mt, [mt]: { id: t.header_media_id } }] })
   }
 
-  const matches = (t.body_text ?? '').match(/\{\{\d+\}\}/g) ?? []
-  if (matches.length > 0) {
-    const params = matches.map((_: any, i: number) => ({
-      type: 'text',
-      text: String(
-        variables[`var${i + 1}`] ||
-        variables[String(i + 1)] ||
-        (i === 0 && opts.fallbackName ? opts.fallbackName : null) ||
-        `Value${i + 1}`
-      ),
-    }))
+  const slots = templateBodySlots(t.body_text)
+  if (slots.length > 0) {
+    const params = slots.map((n) => {
+      const value = String(variables[`var${n}`] || variables[String(n)] || (n === 1 ? opts.fallbackName || 'Customer' : '')).trim()
+      if (!value) throw new Error(`No value was given for {{${n}}} in this template`)
+      return { type: 'text', text: value }
+    })
     components.push({ type: 'body', parameters: params })
   }
 

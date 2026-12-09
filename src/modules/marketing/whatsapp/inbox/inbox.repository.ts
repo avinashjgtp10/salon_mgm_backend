@@ -12,6 +12,9 @@ function normalizePhone(phone: string): string {
   return '+' + digits
 }
 
+// The form a conversation's contact_phone is stored in, for anything else keyed by chat.
+export const chatPhone = normalizePhone
+
 export const inboxRepository = {
 
   // ── Conversations ─────────────────────────────────────────────────────────
@@ -250,8 +253,8 @@ export const inboxRepository = {
   // Delivery receipt from Meta for a message we sent from the Inbox. Only ever
   // moves a message forward (SENT -> DELIVERED -> READ, or SENT -> FAILED), so a
   // late/duplicate callback can't downgrade it.
-  async applyDeliveryStatus(wamid: string, status: 'SENT' | 'DELIVERED' | 'READ' | 'FAILED', at: Date): Promise<void> {
-    await pool.query(`
+  async applyDeliveryStatus(wamid: string, status: 'SENT' | 'DELIVERED' | 'READ' | 'FAILED', at: Date): Promise<{ salon_id: string } | null> {
+    const { rows } = await pool.query(`
       UPDATE wa_messages SET
         status       = $1,
         delivered_at = CASE WHEN $1 IN ('DELIVERED','READ') THEN COALESCE(delivered_at, $2) ELSE delivered_at END,
@@ -259,7 +262,10 @@ export const inboxRepository = {
       WHERE wamid = $3 AND direction = 'OUTBOUND'
         AND (CASE COALESCE(status,'SENT') WHEN 'SENT' THEN 1 WHEN 'DELIVERED' THEN 2 WHEN 'READ' THEN 3 ELSE 0 END)
           < (CASE $1 WHEN 'SENT' THEN 1 WHEN 'DELIVERED' THEN 2 WHEN 'READ' THEN 3 ELSE 2 END)
+      RETURNING salon_id
     `, [status, at, wamid])
+    // null when nothing changed (not an Inbox message, or a late / duplicate receipt)
+    return rows?.[0] ?? null
   },
 
   async updateMessageStatus(

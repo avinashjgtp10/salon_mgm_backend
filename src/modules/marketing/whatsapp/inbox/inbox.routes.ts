@@ -3,16 +3,16 @@ import multer from 'multer'
 import { authMiddleware } from '../../../../middleware/auth.middleware'
 import { roleMiddleware } from '../../../../middleware/role.middleware'
 import { requirePermission } from '../../../../middleware/permission.middleware'
+import { requireModule } from '../../../../middleware/moduleLock.middleware'
 import { validateBody } from '../../../../middleware/validation.middleware'
 import { inboxController } from './inbox.controller'
-import { flowsController } from '../flows/flows.controller'
 import { sendReplySchema, sendTemplateSchema } from './inbox.validator'
 
 const router = Router()
 // Files are held in memory just long enough to hand to Meta; 16 MB is WhatsApp's cap for video/audio.
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } })
 
-const auth = [authMiddleware, roleMiddleware('salon_owner', 'admin', 'staff')]
+const auth = [authMiddleware, roleMiddleware('salon_owner', 'admin', 'staff'), requireModule('marketing')]
 const viewInbox = requirePermission('view_inbox')
 // Trimmed from 4 keys to 2 on request: view_conversation was redundant with
 // view_inbox (opening a thread is just part of using the inbox, not a
@@ -62,7 +62,5 @@ router.post('/conversations/:phone/reply', auth, replyToConversation, validateBo
 // (the only message type Meta allows once the 24hr window has closed)
 router.post('/conversations/:phone/template', auth, replyToConversation, validateBody(sendTemplateSchema), inboxController.sendTemplate)
 
-// POST /api/v1/inbox/conversations/:phone/flow - send the booking form (WhatsApp Flow)
-router.post('/conversations/:phone/flow', auth, replyToConversation, flowsController.sendBooking)
 
 export default router

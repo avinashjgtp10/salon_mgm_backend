@@ -6,6 +6,8 @@ import { commissionRulesRepository } from "../commissionRules/commissionRules.re
 import { getSalonTimezone } from "../../config/salonTimezone";
 import { clientMembershipsRepository } from "../client-memberships/client-memberships.repository";
 import { SaleItem } from "../sales/sales.types";
+import { lineStaff, percentsFor, splitForStaff } from "./sharedService";
+import { reapplyRefundCommission } from "../refunds/refunds.commission";
 import { normalizeDiscountAppliesTo, type DiscountScope } from "../pricing/pricing.engine";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -128,7 +130,7 @@ const commissionEarnedRepository = {
                 COALESCE(SUM(revenue_amount), 0)                             AS total_revenue,
                 COALESCE(SUM(CASE WHEN status='pending' THEN commission_amount ELSE 0 END), 0) AS pending_payout,
                 COALESCE(SUM(CASE WHEN status='paid'    THEN commission_amount ELSE 0 END), 0) AS paid_out,
-                COUNT(*)                                                      AS count
+                COUNT(*) FILTER (WHERE commission_amount >= 0)                AS count
              FROM commission_earned
              WHERE salon_id = $1 ${filter}`,
             params
@@ -195,7 +197,7 @@ const commissionEarnedRepository = {
                 COALESCE(SUM(ce.commission_amount), 0)::numeric(12,2)  AS total_earned,
                 COALESCE(SUM(CASE WHEN ce.status='pending' THEN ce.commission_amount ELSE 0 END),0)::numeric(12,2) AS pending_payout,
                 COALESCE(SUM(CASE WHEN ce.status='paid'    THEN ce.commission_amount ELSE 0 END),0)::numeric(12,2) AS paid_out,
-                COUNT(*)::int       AS transaction_count,
+                (COUNT(*) FILTER (WHERE ce.commission_amount >= 0))::int AS transaction_count,
                 array_agg(DISTINCT ce.category) AS categories
              FROM commission_earned ce
              JOIN staff s ON s.id = ce.staff_id
@@ -215,8 +217,8 @@ const commissionEarnedRepository = {
 
         if (!status) return mapped;
         return mapped.filter((r) => {
-            const hasPending = r.pending_payout > 0;
-            const hasPaid = r.paid_out > 0;
+            const hasPending = r.pending_payout !== 0;
+            const hasPaid = r.paid_out !== 0;
             if (status === "partial") return hasPending && hasPaid;
             if (status === "pending") return hasPending && !hasPaid;
             if (status === "paid") return hasPaid && !hasPending;
@@ -294,7 +296,8 @@ const commissionEarnedRepository = {
             const { rows: pendingRows } = await client.query(
                 `SELECT * FROM commission_earned
                  WHERE salon_id = $1 AND staff_id = $2 AND status = 'pending'
-                 ORDER BY earned_at ASC
+                 -- Refund take-backs (negative) first, so they are netted against what is paid out.
+                 ORDER BY (commission_amount >= 0), earned_at ASC
                  FOR UPDATE`,
                 [salonId, staffId]
             );
@@ -319,7 +322,7 @@ const commissionEarnedRepository = {
                         `UPDATE commission_earned SET status = 'paid', paid_at = NOW(), updated_at = NOW() WHERE id = $1`,
                         [row.id]
                     );
-                    remaining -= rowAmount;
+                    remaining = Math.round((remaining - rowAmount) * 100) / 100;
                 } else {
                     const ratio = remaining / rowAmount;
                     const paidRevenue = Math.round(rowRevenue * ratio * 100) / 100;
@@ -450,9 +453,12 @@ async function tryNewEngineRule(params: {
     fullyCovered: boolean;
     inserts: Promise<any>[];
     // Share of the bill received so far; scales a flat per-sale amount so a half-paid bill earns half of it.
+    // A shared service reduces it further, so the people sharing split that amount.
     paidRatio: number;
+    // The same share of the bill received, NOT reduced for a shared service (see targetJustReached).
+    billRatio: number;
 }): Promise<boolean> {
-    const { salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio } = params;
+    const { salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio, billRatio } = params;
     // services/products/memberships/packages map 1:1 onto the new engine's source enum
     const source = category as "services" | "products" | "memberships" | "packages";
 
@@ -532,6 +538,8 @@ async function tryNewEngineRule(params: {
     // ── Threshold gate (applies to all 3 types) ──────────────────────────────────
     // "They receive [rate] when they generate [condition_target] based on [condition_metric]"
     let periodMetric: number | null = null;
+    // True for the one sale that takes this person's own total up to the condition target.
+    let targetJustReached = false;
     if (rule.condition_target && rule.condition_metric) {
         const salonTz = await getSalonTimezone(salonId);
         // The threshold window follows the rule's Payout Frequency: a Daily rule's
@@ -597,6 +605,7 @@ async function tryNewEngineRule(params: {
             });
             return true; // handled — just didn't earn anything yet
         }
+        targetJustReached = priorMetric < Number(rule.condition_target);
     }
 
     const rate = Number(rule.rate);
@@ -658,7 +667,8 @@ async function tryNewEngineRule(params: {
     // percentage / fixed
     const commissionAmount = rule.type === "percentage"
         ? parseFloat((revenue * rate / 100).toFixed(2))
-        : parseFloat((rate * paidRatio).toFixed(2));
+        // The target is each person's own, so reaching it pays their whole amount even on a shared service.
+        : parseFloat((rate * (targetJustReached ? billRatio : paidRatio)).toFixed(2));
 
     if (commissionAmount > 0) {
         inserts.push(
@@ -956,19 +966,25 @@ export const commissionCalculationService = {
                 category: CommissionCategory;
                 revenue: number;
                 originalRevenue: number;
+                // Portion of a flat per-sale amount this person gets: all of it, unless
+                // every line of theirs in this group is shared with others.
+                flatShare: number;
             }>();
 
             for (let idx = 0; idx < items.length; idx++) {
                 const item = items[idx];
-                const staffId = item.staff_id || fallbackStaffId;
-                if (!staffId) continue; // no staff assigned — skip
-
                 const category = lines[idx].category;
                 if (!category) continue; // unknown item type — skip
 
-                const key            = `${staffId}::${category}`;
-                const originalRevenue = lines[idx].original;
-                const revenue         = netRevenue[idx];
+                // Only a service can be shared; everything else stays with its one staff member.
+                const allStaff = lineStaff(item, fallbackStaffId);
+                const staffIds = category === "services" ? allStaff : allStaff.slice(0, 1);
+                if (!staffIds.length) continue; // no staff assigned — skip
+
+                const originalShares = splitForStaff(lines[idx].original, item, staffIds);
+                const revenueShares  = splitForStaff(netRevenue[idx], item, staffIds);
+                const percents       = percentsFor(item.staff_shares, staffIds);
+                const revenue        = netRevenue[idx];
 
                 // A service with its own rate is settled here and deliberately
                 // kept OUT of the category grouping below — otherwise its revenue
@@ -987,20 +1003,27 @@ export const commissionCalculationService = {
                         : override.kind === "percentage"
                             ? parseFloat((revenue * override.rate / 100).toFixed(2))
                             : parseFloat((override.rate * (item.quantity ?? 1) * ratio).toFixed(2));
-                    overrideEarnings.push({
-                        staff_id: staffId, revenue, rate: override.rate,
-                        kind: override.kind, commission,
-                    });
+                    // The service's own commission is for the whole line, so sharers split it.
+                    const commissionShares = splitForStaff(commission, item, staffIds);
+                    staffIds.forEach((staffId, i) => overrideEarnings.push({
+                        staff_id: staffId, revenue: revenueShares[i], rate: override.rate,
+                        kind: override.kind, commission: commissionShares[i],
+                    }));
                     continue;
                 }
 
-                if (groups.has(key)) {
-                    const g = groups.get(key)!;
-                    g.revenue += revenue;
-                    g.originalRevenue += originalRevenue;
-                } else {
-                    groups.set(key, { staff_id: staffId, category, revenue, originalRevenue });
-                }
+                staffIds.forEach((staffId, i) => {
+                    const key = `${staffId}::${category}`;
+                    const flatShare = percents ? percents[i] / 100 : 1 / staffIds.length;
+                    const g = groups.get(key);
+                    if (g) {
+                        g.revenue += revenueShares[i];
+                        g.originalRevenue += originalShares[i];
+                        g.flatShare = Math.max(g.flatShare, flatShare);
+                    } else {
+                        groups.set(key, { staff_id: staffId, category, revenue: revenueShares[i], originalRevenue: originalShares[i], flatShare });
+                    }
+                });
             }
 
             if (groups.size === 0 && overrideEarnings.length === 0) return;
@@ -1036,7 +1059,7 @@ export const commissionCalculationService = {
 
             // Step 2: For each group, look up commission rule and calculate
 
-            for (const { staff_id, category, revenue, originalRevenue } of groups.values()) {
+            for (const { staff_id, category, revenue, originalRevenue, flatShare } of groups.values()) {
                 try {
                     // This category had commissionable value on the sale, but
                     // membership-wallet or package coverage brought it to ₹0 —
@@ -1049,7 +1072,7 @@ export const commissionCalculationService = {
                     // fall through to the legacy path below. ──────────────────────────────────
                     if (category !== "gift_cards" && category !== "cancellation") {
                         const handled = await tryNewEngineRule({
-                            salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio: ratio,
+                            salonId, saleId, appointmentId, staff_id, category, revenue, fullyCovered, inserts, paidRatio: ratio * flatShare, billRatio: ratio,
                         });
                         if (handled) continue;
                     }
@@ -1156,7 +1179,7 @@ export const commissionCalculationService = {
                                 slabCommission = parseFloat((Math.floor(revenue / target) * value).toFixed(2));
                             } else {
                                 // Flat amount — always apply (scaled by the share of the bill received)
-                                slabCommission = parseFloat((value * ratio).toFixed(2));
+                                slabCommission = parseFloat((value * ratio * flatShare).toFixed(2));
                             }
                             totalCommission += slabCommission;
                         }
@@ -1205,7 +1228,7 @@ export const commissionCalculationService = {
                         } else if (revenueTarget > 0) {
                             commissionAmount = parseFloat((Math.floor(revenue / revenueTarget) * rate).toFixed(2));
                         } else {
-                            commissionAmount = parseFloat((rate * ratio).toFixed(2));
+                            commissionAmount = parseFloat((rate * ratio * flatShare).toFixed(2));
                         }
 
                         if (commissionAmount <= 0) continue;
@@ -1239,6 +1262,8 @@ export const commissionCalculationService = {
 
             await Promise.allSettled(inserts);
             logger.info("commissionCalculationService: all commissions saved", { saleId, count: inserts.length });
+            // A recalculation replaces unpaid rows, including what a refund had taken back.
+            if (appointmentId) await reapplyRefundCommission(appointmentId);
 
         } catch (err) {
             // NEVER let commission errors break the checkout flow

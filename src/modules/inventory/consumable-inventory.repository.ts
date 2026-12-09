@@ -26,9 +26,8 @@ import { getSalonDateLocale } from "../../config/currency";
 const PRODUCT_QTY_EXPR = `CASE WHEN p.bottle_size IS NOT NULL AND p.bottle_size > 0
   THEN CEIL(COALESCE(p.amount, 0) / p.bottle_size)
   ELSE COALESCE(p.amount, 0) END`;
-const TOTAL_STOCK_EXPR = `CASE WHEN p.bottle_size IS NOT NULL AND p.bottle_size > 0
-  THEN (${PRODUCT_QTY_EXPR}) * p.bottle_size
-  ELSE COALESCE(p.amount, 0) END`;
+// The volume actually left, across the opened and unopened bottles: never the bottle count x size.
+const TOTAL_STOCK_EXPR = `COALESCE(p.amount, 0)`;
 const STATUS_EXPR = `CASE
   WHEN p.is_active = false THEN 'deactivated'
   WHEN COALESCE(p.amount, 0) <= 0 THEN 'out_of_stock'
@@ -316,25 +315,24 @@ export const consumableInventoryRepository = {
   // (fewer than 4 on a newly-tracked product is expected, not an error).
   async getStockTimeline(productId: string, salonId: string, currentRemaining: number): Promise<{ label: string; remaining: number }[]> {
     const { rows } = await pool.query(
-      `SELECT created_at::date AS day,
-              SUM(CASE WHEN direction = 'return' THEN -qty ELSE qty END) AS net_used
-       FROM consumable_usage
-       WHERE product_id = $1 AND salon_id = $2
-       GROUP BY created_at::date
-       ORDER BY day DESC
-       LIMIT 4`,
+      `SELECT day::text AS day, balance_after
+         FROM (
+           SELECT DISTINCT ON (created_at::date) created_at::date AS day, balance_after
+             FROM stock_ledger
+            WHERE product_id = $1 AND salon_id = $2
+            ORDER BY created_at::date DESC, created_at DESC
+         ) closing
+        ORDER BY day DESC
+        LIMIT 4`,
       [productId, salonId]
     );
 
     const locale = await getSalonDateLocale(salonId);
     const points: { label: string; remaining: number }[] = [{ label: "Current", remaining: currentRemaining }];
-    let runningRemaining = currentRemaining;
     for (const row of rows) {
-      // `runningRemaining` going INTO this day (i.e. its closing balance) is
-      // today's/prior point's remaining PLUS what this day itself consumed —
-      // walking backward in time, each day's usage gets added back.
-      runningRemaining += Number(row.net_used);
-      points.push({ label: new Date(row.day).toLocaleDateString(locale, { day: "2-digit", month: "short" }), remaining: runningRemaining });
+      // A bare date: read and written as UTC so the server's own time zone can't shift it to another day.
+      const label = new Date(`${row.day}T00:00:00Z`).toLocaleDateString(locale, { day: "2-digit", month: "short", timeZone: "UTC" });
+      points.push({ label, remaining: Number(row.balance_after) });
     }
     return points;
   },
@@ -379,7 +377,16 @@ export const consumableInventoryRepository = {
          -- Revertable = a deduction that has not already been undone. Computed
          -- here so the button stops depending on the client re-deriving the
          -- same three conditions.
-         (cu.direction = 'deduct' AND cu.reverted_at IS NULL) AS can_revert
+         -- ...and whose real deduction is known (NULL for older records, or before the column exists).
+         (cu.direction = 'deduct' AND cu.reverted_at IS NULL AND (to_jsonb(cu)->>'deducted_qty') IS NOT NULL) AS can_revert,
+         -- What reverting would really put back: never more than left stock and hasn't already come back.
+         CASE WHEN cu.direction <> 'deduct' OR cu.reverted_at IS NOT NULL OR (to_jsonb(cu)->>'deducted_qty') IS NULL THEN NULL
+              WHEN cu.booking_id IS NULL OR cu.service_row_id IS NULL THEN (to_jsonb(cu)->>'deducted_qty')::numeric
+              ELSE LEAST((to_jsonb(cu)->>'deducted_qty')::numeric, GREATEST(0, (
+                     SELECT COALESCE(SUM(CASE WHEN o.direction = 'deduct' THEN 1 ELSE -1 END * COALESCE((to_jsonb(o)->>'deducted_qty')::numeric, 0)), 0)
+                       FROM consumable_usage o
+                      WHERE o.salon_id = cu.salon_id AND o.booking_id = cu.booking_id AND o.product_id = cu.product_id AND o.service_row_id = cu.service_row_id)))
+         END AS restorable_qty
        FROM consumable_usage cu
        JOIN products p ON p.id = cu.product_id
        LEFT JOIN services s ON s.id = cu.service_id
@@ -394,6 +401,6 @@ export const consumableInventoryRepository = {
       [...values, limit, offset]
     );
 
-    return { data: rows.map((r) => coerceRowNumerics(r, ["qty", "current_stock"])), total };
+    return { data: rows.map((r) => coerceRowNumerics(r, ["qty", "current_stock", ...(r.restorable_qty === null ? [] : ["restorable_qty"])] as any)), total };
   },
 };

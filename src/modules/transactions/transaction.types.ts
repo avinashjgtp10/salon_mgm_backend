@@ -10,6 +10,10 @@ export interface TransactionItemInput {
   item_type: SaleItemType;
   item_id?: string;
   staff_id?: string;
+  /** Extra staff sharing a service line. */
+  co_staff_ids?: string[];
+  /** Their percentages ({ staffId: percent }); empty means an equal split. */
+  staff_shares?: Record<string, number> | null;
   name: string;
   quantity: number;
   unit_price: number;
@@ -21,6 +25,10 @@ export interface TransactionItemInput {
 }
 
 export interface RecordTransactionInput {
+  /** Who is saving an edit of an existing sale; shown on the stock rows it writes. */
+  updated_by?: string | null;
+  /** "clamp" when money has already been taken, so the sale must be recorded even if stock has run out. */
+  stock_shortfall?: "reject" | "clamp";
   salon_id: string;
   client_id?: string;
   appointment_id?: string;

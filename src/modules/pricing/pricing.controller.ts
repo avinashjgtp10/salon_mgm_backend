@@ -25,6 +25,8 @@ export const pricingController = {
         // normalizeDiscountAppliesTo.
         discountAppliesTo: normalizeDiscountAppliesTo(body.discountAppliesTo),
         couponCode: body.couponCode,
+        // Spin the Wheel code on this bill; this object is built field by field, so leaving it out drops the discount.
+        spinRewardId: typeof body.spinRewardId === "string" ? body.spinRewardId : undefined,
         exCharges: Number(body.exCharges) || 0,
         tip: Number(body.tip) || 0,
         tipAddedToSalon: !!body.tipAddedToSalon,

@@ -19,6 +19,7 @@ import {
     validateUnblockClients,
     validateSearchClients,
 } from "./clients.validator";
+import { managersOnlyClientAddresses } from "./clientAddressPrivacy";
 
 const router = Router();
 const ownerAdmin = roleMiddleware("salon_owner", "admin");
@@ -43,6 +44,8 @@ const editClients = requireAnyPermission(["edit_clients", "quick_sale_edit_clien
 const viewClientHistory = requireAnyPermission(["view_client_history", "quick_sale_client_history", "calendar_client_history"]);
 
 router.use(authMiddleware, requireModule("clients"));
+// Client addresses are for managers and receptionists only, in every response below.
+router.use(managersOnlyClientAddresses);
 
 // LIST + CREATE
 router.get("/", authMiddleware, ownerAdminStaff, viewClients, validateClientsListQuery, clientsController.list);
@@ -83,6 +86,9 @@ router.post("/unblock", authMiddleware, ownerAdminStaff, requirePermission("bloc
 // SEARCH — must be BEFORE /:clientId
 router.get("/search", authMiddleware, ownerAdminStaff, viewClients, validateSearchClients, clientsController.search);
 
+// Match many phone numbers to clients in one request (bulk imports). Same access as search.
+router.post("/lookup-phones", authMiddleware, ownerAdminStaff, viewClients, clientsController.lookupPhones);
+
 // Smart Filter for campaigns — must be BEFORE /:clientId
 router.get("/filter", authMiddleware, ownerAdmin, clientsController.filterForCampaign);
 
@@ -103,6 +109,9 @@ router.get(
     viewClientHistory,
     clientsController.getHistory
 );
+
+// Coupons of one client (Client History > Coupons)
+router.get("/:clientId/coupons", authMiddleware, ownerAdminStaff, viewClientHistory, clientsController.getCoupons);
 
 // Referral-code lookup (for the "Referred by" field) — must be BEFORE /:clientId
 router.get("/referral/:code", authMiddleware, ownerAdminStaff, requirePermission("view_clients"), clientsController.lookupReferralCode);

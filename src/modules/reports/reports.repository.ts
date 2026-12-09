@@ -1,4 +1,8 @@
-import pool, { safeQuery } from "../../config/database";
+import { listTopups, walletRevenueRows } from "../ewallet/ewallet.collections";
+import { totalSaleSql } from "../ewallet/ewallet.gift";
+import { safeQuery } from "../../config/database";
+// Reports read bill amounts with refunds already taken off — see refunds.netPool.ts.
+import pool from "../refunds/refunds.netPool";
 import { STOCK_LEDGER_IN_TYPES } from "../inventory/stock-ledger.types";
 import { lowStockThresholdSql } from "../inventory/low-stock.sql";
 import {
@@ -924,6 +928,7 @@ const DAY_WISE_BASE_CTES = `
         WHEN LOWER(COALESCE(sb.payment_method_raw, '')) = 'upi' THEN 'UPI'
         WHEN LOWER(COALESCE(sb.payment_method_raw, '')) = 'wallet' THEN 'Wallet'
         WHEN LOWER(COALESCE(sb.payment_method_raw, '')) IN ('bank', 'bank_transfer', 'split') THEN 'Bank'
+        WHEN LOWER(COALESCE(sb.payment_method_raw, '')) = 'tabby' THEN 'Tabby'
         ELSE 'Other'
       END AS payment_mode
     FROM sales_base sb
@@ -1387,10 +1392,153 @@ type SalesSummaryChartFilters = {
 // No Show: the calendar already shows it that way (appointments.service deriveDisplayStatus), but the background sweep that writes
 // "no-show" into the table only runs now and then, so reading the raw column showed those bookings as "Booked" and the No Show filter
 // missed them. The older "no_show" spelling in the enum counts as the same status.
+// Home Service filter: "yes" -> home visits only, "no" -> everything else, anything else -> no filter. The text is fixed, never user input.
+// Needs the appointment alias `a`; a sale with no booking has a NULL `a`, so it counts as a salon visit.
+function homeServiceSql(value: unknown): string | null {
+  if (value === "yes") return "COALESCE(a.is_home_service, FALSE) = TRUE";
+  if (value === "no") return "COALESCE(a.is_home_service, FALSE) = FALSE";
+  return null;
+}
+
 const EFFECTIVE_APPT_STATUS_SQL = `(CASE
     WHEN a.status::text = 'no_show' THEN 'no-show'
     WHEN a.status::text = 'booked' AND a.ends_at < NOW() AND a.deleted_at IS NULL THEN 'no-show'
     ELSE a.status::text END)`;
+
+// A service can be shared: sale_items.staff_id is the main staff member and co_staff_ids the others. Read through
+// to_jsonb so these also work on a database without add_sale_item_co_staff.sql.
+const coStaffJson = (item: string) => `COALESCE(NULLIF(to_jsonb(${item}) -> 'co_staff_ids', 'null'::jsonb), '[]'::jsonb)`;
+
+/** Everyone on a bill line as a uuid[], main first. */
+const lineStaffIdsSql = (item: string, fallbackStaff: string) =>
+  `(ARRAY[COALESCE(${item}.staff_id, ${fallbackStaff})] || ARRAY(SELECT jsonb_array_elements_text(${coStaffJson(item)})::uuid))`;
+
+// One row per person on a bill line (member.staff_id). Money must be divided by LINE_SHARERS; a quantity is not
+// divided, because each person counts the service once.
+const splitLineJoin = (item: string, fallbackStaff: string) =>
+  `CROSS JOIN LATERAL (SELECT ${lineStaffIdsSql(item, fallbackStaff)} AS ids) team
+    CROSS JOIN LATERAL unnest(team.ids) WITH ORDINALITY AS member(staff_id, position)`;
+const LINE_SHARERS = "cardinality(team.ids)";
+
+// What one sale line really earned, after the bill-level discounts. A line's own total_price already has its row discount taken
+// off, but the bill-level ones (manual Svc Discount, coupon, referral, membership discount) sit on the SALE (sales.discount_amount)
+// and were never spread over the lines - so the Staff Sales report showed the price before them. Spread them in proportion to each
+// line's share of the bill's subtotal, the same way the Sales Summary reaches its (discounted) total_amount. GST stays as stored on
+// the line. Needs the sales alias `s` and a sale_items alias `sli`.
+const SALE_DISCOUNT_FACTOR = "(CASE WHEN COALESCE(s.subtotal, 0) > 0 THEN GREATEST(1 - COALESCE(s.discount_amount, 0) / s.subtotal, 0) ELSE 1 END)";
+const staffSalesLinePriceSql = (includeGst: boolean): string =>
+  `((sli.total_price * ${SALE_DISCOUNT_FACTOR})${includeGst ? " + COALESCE(sli.tax_amount, 0)" : ""}) / ${LINE_SHARERS}`;
+
+// An unpaid booking's amounts divided the same way. Each extra person on a shared service takes their part of it; the
+// booking's main staff member keeps the rest, which for a booking with nothing shared is all of it, as before.
+// "Coupon" in a report's Payment Method filter means: the bill had a coupon applied (the discount is not money collected).
+const COUPON_MODE = "coupon";
+const COUPON_USED_SQL = "COALESCE(NULLIF(TRIM(s.coupon_code), ''), '') <> ''";
+function paymentModeSql(modes: string[], paramIndex: number): { sql: string; values: any[] } {
+  const others = modes.filter((m) => m.trim().toLowerCase() !== COUPON_MODE);
+  const wantsCoupon = others.length !== modes.length;
+  const parts: string[] = [];
+  const values: any[] = [];
+  if (others.length > 0) { parts.push(`s.payment_method = ANY($${paramIndex}::text[])`); values.push(others); }
+  if (wantsCoupon) parts.push(COUPON_USED_SQL);
+  return { sql: `(${parts.join(" OR ")})`, values };
+}
+
+const splitUnbilledByStaffSql = (unbilledSql: string) => `
+  SELECT u.id, u.created_at, u.status, u.payment_method, u.client_name, u.client_phone, u.item_description, u.item_types,
+    part.staff_id,
+    CASE WHEN part.is_shared
+      THEN (SELECT NULLIF(TRIM(CONCAT(COALESCE(p.first_name, ''), ' ', COALESCE(p.last_name, ''))), '') FROM staff p WHERE p.id = part.staff_id)
+      ELSE u.staff_name END AS staff_name,
+    u.price * part.fraction AS price, u.tax_amount * part.fraction AS tax_amount,
+    u.paid_amount * part.fraction AS paid_amount, u.due_amount * part.fraction AS due_amount
+  FROM (${unbilledSql}) u
+  CROSS JOIN LATERAL (
+    WITH extra AS (
+      SELECT member.staff_id, COALESCE(SUM(line.value / cardinality(line.ids)) / NULLIF(u.actual_price, 0), 0) AS fraction
+      FROM appointments ap
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(ap.services, '[]'::jsonb)) AS svc(value)
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(NULLIF(svc.value->>'price', '')::numeric, 0) * COALESCE(NULLIF(svc.value->>'quantity', '')::numeric, 1) AS value,
+          ARRAY[COALESCE(NULLIF(svc.value->>'staff_id', '')::uuid, u.staff_id)]
+            || ARRAY(SELECT jsonb_array_elements_text(COALESCE(svc.value->'co_staff_ids', '[]'::jsonb))::uuid) AS ids
+      ) line
+      CROSS JOIN LATERAL unnest(line.ids) AS member(staff_id)
+      WHERE ap.id = u.id AND cardinality(line.ids) > 1 AND member.staff_id IS DISTINCT FROM u.staff_id
+      GROUP BY member.staff_id
+    )
+    SELECT u.staff_id AS staff_id, 1 - COALESCE((SELECT SUM(fraction) FROM extra), 0) AS fraction, EXISTS (SELECT 1 FROM extra) AS is_shared
+    UNION ALL
+    SELECT staff_id, fraction, TRUE FROM extra
+  ) part`;
+
+/** The names on a bill line, main first, as one text such as "A, B". */
+const lineStaffNamesSql = (item: string, fallbackStaff: string) => `(
+  SELECT STRING_AGG(NULLIF(TRIM(CONCAT(COALESCE(person.first_name, ''), ' ', COALESCE(person.last_name, ''))), ''), ', ' ORDER BY listed.position)
+  FROM unnest(${lineStaffIdsSql(item, fallbackStaff)}) WITH ORDINALITY AS listed(staff_id, position)
+  JOIN staff person ON person.id = listed.staff_id
+)`;
+
+/** True when any name on a bill line matches the search text. */
+const lineStaffSearchSql = (item: string, fallbackStaff: string, param: string) => `EXISTS (
+  SELECT 1 FROM staff person
+  WHERE person.id = ANY(${lineStaffIdsSql(item, fallbackStaff)})
+    AND TRIM(CONCAT(person.first_name, ' ', person.last_name)) ILIKE ${param}
+)`;
+
+// For reports with one row per booking, which name only the booking's main staff member: everyone on its shared
+// services, as uuid[]. Empty when nothing is shared, so those bookings read as they always have.
+const sharedBookingStaffSql = (appt: string) => `ARRAY(
+  SELECT who.id::uuid
+  FROM jsonb_array_elements(COALESCE(${appt}.services, '[]'::jsonb)) AS shared(value)
+  CROSS JOIN LATERAL jsonb_array_elements_text(
+    CASE WHEN jsonb_array_length(COALESCE(shared.value -> 'co_staff_ids', '[]'::jsonb)) > 0
+      THEN (shared.value -> 'co_staff_ids') || jsonb_build_array(shared.value ->> 'staff_id')
+      ELSE '[]'::jsonb END
+  ) AS who(id)
+  WHERE NULLIF(who.id, '') IS NOT NULL
+)`;
+
+/** The booking's main staff member plus everyone on its shared services. */
+const bookingStaffIdsSql = (appt: string) => `(ARRAY[${appt}.staff_id] || ${sharedBookingStaffSql(appt)})`;
+
+/** Their names, main first. NULL when there is nobody. */
+export const bookingStaffNamesSql = (appt: string) => `(
+  SELECT STRING_AGG(NULLIF(TRIM(CONCAT_WS(' ', person.first_name, person.last_name)), ''), ', '
+    ORDER BY (person.id = ${appt}.staff_id) DESC NULLS LAST, person.first_name, person.id)
+  FROM staff person WHERE person.id = ANY(${bookingStaffIdsSql(appt)})
+)`;
+
+// How a whole booking's money divides between staff, for charts that total bill-level amounts. Each extra person on a
+// shared service takes their part of it; the booking's main staff member keeps the rest. Gives (staff_id, fraction,
+// is_shared), and a booking with nothing shared is one row: the main staff member, 1, false.
+const bookingSharesSql = (appointmentId: string) => `(
+  WITH booking AS (
+    SELECT ap.staff_id AS main_id, COALESCE(ap.services, '[]'::jsonb) AS services,
+      (SELECT SUM(COALESCE(NULLIF(item.value->>'price', '')::numeric, 0) * COALESCE(NULLIF(item.value->>'quantity', '')::numeric, 1))
+         FROM jsonb_array_elements(COALESCE(ap.services, '[]'::jsonb) || COALESCE(ap.package_items, '[]'::jsonb)
+           || COALESCE(ap.product_items, '[]'::jsonb) || COALESCE(ap.membership_items, '[]'::jsonb)) AS item(value)) AS total
+    FROM appointments ap WHERE ap.id = ${appointmentId}
+  ),
+  extra AS (
+    SELECT member.staff_id, COALESCE(SUM(line.value / cardinality(line.ids)) / NULLIF(MAX(booking.total), 0), 0) AS fraction
+    FROM booking
+    CROSS JOIN LATERAL jsonb_array_elements(booking.services) AS svc(value)
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(NULLIF(svc.value->>'price', '')::numeric, 0) * COALESCE(NULLIF(svc.value->>'quantity', '')::numeric, 1) AS value,
+        ARRAY[COALESCE(NULLIF(svc.value->>'staff_id', '')::uuid, booking.main_id)]
+          || ARRAY(SELECT jsonb_array_elements_text(COALESCE(svc.value->'co_staff_ids', '[]'::jsonb))::uuid) AS ids
+    ) line
+    CROSS JOIN LATERAL unnest(line.ids) AS member(staff_id)
+    WHERE cardinality(line.ids) > 1 AND member.staff_id IS DISTINCT FROM booking.main_id
+    GROUP BY member.staff_id
+  )
+  SELECT booking.main_id AS staff_id, 1 - COALESCE((SELECT SUM(fraction) FROM extra), 0) AS fraction,
+    EXISTS (SELECT 1 FROM extra) AS is_shared
+  FROM booking
+  UNION ALL
+  SELECT staff_id, fraction, TRUE FROM extra
+)`;
 
 export const reportsRepository = {
 
@@ -1419,11 +1567,16 @@ _buildSalesSummaryWhere(
     // `a` alias already joined, same requirement as _STATUS_EXPR itself.
     payment_status?: string;
     payment_statuses?: string[];
+    /** "yes" = Home Service only, "no" = salon visits only. */
+    home_service?: string;
   }
 ): { where: string; values: any[]; nextIndex: number } {
   const values: any[] = [salonId];
   const where = ["s.salon_id = $1"];
   let idx = 2;
+  // Home Service filter: "yes" = home visits only, "no" = salon visits only (a walk-in sale with no booking counts as a salon visit).
+  const homeServiceSql = this._homeServiceSql(filters.home_service);
+  if (homeServiceSql) where.push(homeServiceSql);
 
   if (filters.status) {
     where.push(`s.status = $${idx++}`);
@@ -1463,8 +1616,10 @@ _buildSalesSummaryWhere(
     values.push(filters.end_date);
   }
   if (filters.payment_modes && filters.payment_modes.length > 0) {
-    where.push(`s.payment_method = ANY($${idx++}::text[])`);
-    values.push(filters.payment_modes);
+    const mode = paymentModeSql(filters.payment_modes, idx);
+    where.push(mode.sql);
+    values.push(...mode.values);
+    idx += mode.values.length;
   } else if (filters.payment_mode) {
     where.push(`s.payment_method = $${idx++}`);
     values.push(filters.payment_mode);
@@ -1484,11 +1639,11 @@ _buildSalesSummaryWhere(
     let needsServicesJoin = false;
 
     if (filters.staff_ids && filters.staff_ids.length > 0) {
-      lineItemConditions.push(`COALESCE(si.staff_id, s.staff_id) = ANY($${idx}::uuid[])`);
+      lineItemConditions.push(`(COALESCE(si.staff_id, s.staff_id) = ANY($${idx}::uuid[]) OR ${coStaffJson("si")} ?| ($${idx}::uuid[])::text[])`);
       values.push(filters.staff_ids);
       idx++;
     } else if (filters.staff_id) {
-      lineItemConditions.push(`COALESCE(si.staff_id, s.staff_id) = $${idx}`);
+      lineItemConditions.push(`(COALESCE(si.staff_id, s.staff_id) = $${idx}::uuid OR ${coStaffJson("si")} ? ($${idx}::uuid)::text)`);
       values.push(filters.staff_id);
       idx++;
     }
@@ -1609,8 +1764,12 @@ _UNBILLED_APPOINTMENT_ROWS_CTE(
     // so this filters directly on the raw a.status rather than needing the
     // CASE expression those other two use (there's no sales row to branch on).
     payment_status?: string; payment_statuses?: string[];
+    home_service?: string;
   },
-  startIdx: number
+  startIdx: number,
+  // Name every staff member on a shared service and let the staff filter find any of them (or any service's own staff).
+  // Only for a caller that lists the whole bill once (Sales Summary) or divides it per person (Staff Sales).
+  allServiceStaff = false
 ): { sql: string; values: any[]; nextIndex: number } {
   const values: any[] = [];
   const where = [
@@ -1620,6 +1779,9 @@ _UNBILLED_APPOINTMENT_ROWS_CTE(
     "NOT EXISTS (SELECT 1 FROM sales sx WHERE sx.appointment_id = a.id)",
   ];
   let idx = startIdx;
+  // Home Service filter: "yes" = home visits only, "no" = salon visits only (a walk-in sale with no booking counts as a salon visit).
+  const homeServiceSql = this._homeServiceSql(filters.home_service);
+  if (homeServiceSql) where.push(homeServiceSql);
 
   // start_date/end_date are IST calendar dates (what the report's date
   // picker and every other display column mean) — casting a bare date
@@ -1639,7 +1801,16 @@ _UNBILLED_APPOINTMENT_ROWS_CTE(
     where.push(`a.scheduled_at < (($${idx++}::date + interval '1 day')::timestamp AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata'))`);
     values.push(filters.end_date);
   }
-  if (filters.staff_ids && filters.staff_ids.length > 0) {
+  const staffFilter = filters.staff_ids?.length ? filters.staff_ids : filters.staff_id ? [filters.staff_id] : [];
+  if (allServiceStaff && staffFilter.length > 0) {
+    where.push(`(a.staff_id = ANY($${idx}::uuid[]) OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
+      WHERE svc.value->>'staff_id' = ANY(($${idx}::uuid[])::text[])
+         OR COALESCE(svc.value->'co_staff_ids', '[]'::jsonb) ?| ($${idx}::uuid[])::text[]
+    ))`);
+    values.push(staffFilter);
+    idx++;
+  } else if (filters.staff_ids && filters.staff_ids.length > 0) {
     where.push(`a.staff_id = ANY($${idx++}::uuid[])`);
     values.push(filters.staff_ids);
   } else if (filters.staff_id) {
@@ -1881,6 +2052,11 @@ _UNBILLED_APPOINTMENT_ROWS_CTE(
                COALESCE(NULLIF(mem.value->>'quantity', '')::numeric, 1),
                mem.value->>'staff_name'
         FROM jsonb_array_elements(COALESCE(a.membership_items, '[]'::jsonb)) AS mem(value)
+        ${allServiceStaff ? `UNION ALL
+        SELECT NULL, NULL, 0, 0, NULLIF(TRIM(CONCAT(COALESCE(co.first_name, ''), ' ', COALESCE(co.last_name, ''))), '')
+        FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS shared(value)
+        CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(shared.value->'co_staff_ids', '[]'::jsonb)) AS extra(id)
+        JOIN staff co ON co.id = extra.id::uuid AND co.salon_id = a.salon_id` : ""}
       ) src
     ) items ON TRUE
     WHERE ${where.join(" AND ")}
@@ -1974,10 +2150,13 @@ async getSalesSummaryFiltersAvailable(salonId: string): Promise<SalesSummaryFilt
   ));
 
   const { rows: paymentModeRows } = await safeQuery(() => pool.query(
-    `SELECT DISTINCT payment_method
-     FROM sales
-     WHERE salon_id = $1 AND status <> 'draft' AND payment_method IS NOT NULL
-     ORDER BY payment_method ASC`,
+    `SELECT payment_method FROM (
+       SELECT DISTINCT payment_method FROM sales
+       WHERE salon_id = $1 AND status <> 'draft' AND payment_method IS NOT NULL
+       UNION
+       SELECT 'coupon' WHERE EXISTS (
+         SELECT 1 FROM sales WHERE salon_id = $1 AND status <> 'draft' AND COALESCE(NULLIF(TRIM(coupon_code), ''), '') <> '')
+     ) m ORDER BY payment_method ASC`,
     [salonId]
   ));
 
@@ -1998,6 +2177,12 @@ async getSalesSummaryFiltersAvailable(salonId: string): Promise<SalesSummaryFilt
 _APPOINTMENT_STATUS_JOIN: `
   LEFT JOIN appointments a ON a.id = s.appointment_id
 `,
+
+// "yes" -> only Home Service bookings, "no" -> only the rest; anything else -> no filter. Fixed text, never user input.
+// Needs the appointment alias `a` (a sale with no booking has a NULL `a`, so it counts as a salon visit).
+_homeServiceSql(value: unknown): string | null {
+  return homeServiceSql(value);
+},
 
 // Computed status expression reused by getSalesSummaryReportRows and
 // getDailySheetReport. For appointment-linked sales, trust
@@ -2029,10 +2214,10 @@ async getSalesSummaryReportStats(
 ): Promise<{
   total_bill: number; total_sale: number; received_amount: number; total_tip: number;
   total_ewallet: number; total_membership: number; total_package: number; total_rewards: number; total_referral: number;
-  total_discount: number; total_gst: number;
+  total_discount: number; total_gst: number; total_gift_card: number;
 }> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
-  const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex);
+  const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex, true);
   // Grand Total ("price"/total_sale) is GST-inclusive by default. When the
   // GST filter is switched off, both sides subtract their own tax_amount so
   // the stat reflects the net-of-GST figure instead.
@@ -2041,10 +2226,13 @@ async getSalesSummaryReportStats(
     : "s.total_amount::numeric";
   const unbilledPriceExpr = filters.include_gst === false ? "(u.price - u.tax_amount)" : "u.price";
 
+  // Gift card money spent on a bill was counted by the card's own bill.
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     WITH sales_side AS (
       SELECT
-        ${priceExpr} AS price,
+        ${total.price} AS price,
         CASE
           WHEN s.appointment_id IS NOT NULL THEN pay.paid_from_payments
           WHEN s.status = 'completed' THEN s.total_amount::numeric
@@ -2054,7 +2242,8 @@ async getSalesSummaryReportStats(
         pay.ewallet_used, pay.membership_wallet_used, pay.package_used,
         pay.reward_points_value, pay.referral_credit_used,
         COALESCE(s.discount_amount, 0)::numeric AS discount_amount,
-        COALESCE(s.tax_amount, 0)::numeric AS tax_amount
+        COALESCE(s.tax_amount, 0)::numeric AS tax_amount,
+        ${total.paid}::numeric AS gift_paid
       FROM sales s
       LEFT JOIN clients c ON s.client_id = c.id
       ${this._PAYMENT_LATERAL}
@@ -2067,7 +2256,8 @@ async getSalesSummaryReportStats(
         u.ewallet_used, u.membership_wallet_used, u.package_used,
         u.reward_points_value, u.referral_credit_used,
         COALESCE(u.discount_amount, 0)::numeric AS discount_amount,
-        COALESCE(u.tax_amount, 0)::numeric AS tax_amount
+        COALESCE(u.tax_amount, 0)::numeric AS tax_amount,
+        0::numeric AS gift_paid
       FROM (${unbilled.sql}) u
     ),
     unified AS (
@@ -2086,16 +2276,18 @@ async getSalesSummaryReportStats(
       COALESCE(SUM(reward_points_value), 0) AS total_rewards,
       COALESCE(SUM(referral_credit_used), 0) AS total_referral,
       COALESCE(SUM(discount_amount), 0) AS total_discount,
-      COALESCE(SUM(tax_amount), 0) AS total_gst
+      COALESCE(SUM(tax_amount), 0) AS total_gst,
+      COALESCE(SUM(gift_paid), 0) AS total_gift_card
     FROM unified
   `;
 
   const { rows } = await safeQuery(() => pool.query(query, [...values, ...unbilled.values]));
   const r = rows[0] ?? {};
+  const wallet = (await this._walletRevenueByDay(salonId, filters)).reduce((sum, d) => sum + d.amount, 0);
   return {
     total_bill: Number(r.total_bill ?? 0),
     total_sale: Number(r.total_sale ?? 0),
-    received_amount: Number(r.received_amount ?? 0),
+    received_amount: Number(r.received_amount ?? 0) + wallet,
     total_tip: Number(r.total_tip ?? 0),
     total_ewallet: Number(r.total_ewallet ?? 0),
     total_membership: Number(r.total_membership ?? 0),
@@ -2104,6 +2296,7 @@ async getSalesSummaryReportStats(
     total_referral: Number(r.total_referral ?? 0),
     total_discount: Number(r.total_discount ?? 0),
     total_gst: Number(r.total_gst ?? 0),
+    total_gift_card: Number(r.total_gift_card ?? 0),
   };
 },
 
@@ -2135,11 +2328,13 @@ async getSalesSummaryReportChart(
     ? `TO_CHAR(date_trunc('week', ${istInstant}), 'YYYY-MM-DD')`
     : `TO_CHAR(${istInstant}, 'YYYY-MM-DD')`;
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       ${dayExpr} AS day,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale,
+      COALESCE(SUM(${total.price}), 0) AS total_sale,
       COALESCE(SUM(
         CASE
           WHEN s.appointment_id IS NOT NULL THEN pay.paid_from_payments
@@ -2158,13 +2353,47 @@ async getSalesSummaryReportChart(
   `;
 
   const { rows } = await safeQuery(() => pool.query(query, values));
-  return rows.map((r: any) => ({
+  const points = new Map(rows.map((r: any) => [String(r.day), {
     date: String(r.day),
     total_bill: Number(r.total_bill ?? 0),
     total_sale: Number(r.total_sale ?? 0),
     received_amount: Number(r.received_amount ?? 0),
     due_amount: Number(r.due_amount ?? 0),
-  }));
+  }]));
+  // E-wallet money by day, in the same buckets. A day with only a top-up has no bill row yet.
+  for (const w of await this._walletRevenueByDay(salonId, filters, granularity)) {
+    const point = points.get(w.date) ?? { date: w.date, total_bill: 0, total_sale: 0, received_amount: 0, due_amount: 0 };
+    point.received_amount += w.amount;
+    points.set(w.date, point);
+  }
+  return [...points.values()].sort((x, y) => x.date.localeCompare(y.date));
+},
+
+// Top-ups in, wallet spend out, per salon-local day/week/month, for the Received Amount figures. Money that is not tied
+// to a bill cannot be narrowed by bill filters (staff, service, method...), so any such filter leaves it out.
+async _walletRevenueByDay(
+  salonId: string,
+  filters: Record<string, any>,
+  granularity: "day" | "week" | "month" = "day"
+): Promise<{ date: string; amount: number }[]> {
+  const billFilters = ["staff_id", "staff_ids", "search", "status", "category_id", "category_ids", "payment_mode", "payment_modes",
+    "item_type", "item_types", "service_id", "service_ids", "home_service"];
+  const narrowed = billFilters.some((k) => { const v = filters[k]; return v !== "all" && (Array.isArray(v) ? v.length > 0 : !!v); });
+  if (narrowed) return [];
+  const tz = `COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata')`;
+  const values: unknown[] = [salonId];
+  const where: string[] = [];
+  if (filters.start_date) { values.push(filters.start_date); where.push(`(wr.event_at AT TIME ZONE ${tz})::date >= $${values.length}::date`); }
+  if (filters.end_date) { values.push(filters.end_date); where.push(`(wr.event_at AT TIME ZONE ${tz})::date <= $${values.length}::date`); }
+  const source = await walletRevenueRows("= $1");
+  const { rows } = await safeQuery(() => pool.query(
+    `SELECT TO_CHAR(date_trunc('${granularity}', wr.event_at AT TIME ZONE ${tz}), 'YYYY-MM-DD') AS day, SUM(wr.amount) AS amount
+       FROM (${source}) wr
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+      GROUP BY 1`,
+    values,
+  ));
+  return rows.map((r: any) => ({ date: String(r.day), amount: Number(r.amount) || 0 }));
 },
 
 // Payment-mode split for the Sales Summary graph page's pie chart — same
@@ -2251,6 +2480,8 @@ async getSalesSummaryByPaymentStatus(
     ? "(s.total_amount::numeric - COALESCE(s.tax_amount, 0))"
     : "s.total_amount::numeric";
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       (CASE
@@ -2261,7 +2492,7 @@ async getSalesSummaryByPaymentStatus(
         ELSE 'booked'
       END) AS payment_status,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale
+      COALESCE(SUM(${total.price}), 0) AS total_sale
     FROM sales s
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}
@@ -2292,19 +2523,20 @@ async getSalesSummaryTopStaff(
 
   const query = `
     SELECT
-      COALESCE(li.staff_id, s.staff_id) AS staff_id,
+      member.staff_id AS staff_id,
       TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))) AS staff_name,
-      COALESCE(SUM(li.total_price), 0) AS total_sale
+      COALESCE(SUM(li.total_price / cardinality(${lineStaffIdsSql("li", "s.staff_id")})), 0) AS total_sale
     FROM sales s
     JOIN sale_items li ON li.sale_id = s.id
-    LEFT JOIN staff st ON st.id = COALESCE(li.staff_id, s.staff_id)
+    CROSS JOIN LATERAL unnest(${lineStaffIdsSql("li", "s.staff_id")}) AS member(staff_id)
+    LEFT JOIN staff st ON st.id = member.staff_id
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}
-    WHERE ${where} AND COALESCE(li.staff_id, s.staff_id) IS NOT NULL
+    WHERE ${where} AND member.staff_id IS NOT NULL
     -- Grouped by the full expressions, not the "staff_id"/"staff_name"
     -- output aliases — sale_items itself has a real staff_id column, so the
     -- bare alias is ambiguous between the SELECT-list name and that column.
-    GROUP BY COALESCE(li.staff_id, s.staff_id), TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, '')))
+    GROUP BY member.staff_id, TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, '')))
     ORDER BY total_sale DESC
     LIMIT $${nextIndex}
   `;
@@ -2398,6 +2630,8 @@ async getSalesSummaryHeatmap(
     : "s.total_amount::numeric";
   const istInstant = `COALESCE(a.scheduled_at, s.created_at) AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata')`;
 
+  const total = await totalSaleSql(priceExpr);
+
   const query = `
     SELECT
       EXTRACT(ISODOW FROM (${istInstant}))::int AS day_of_week,
@@ -2407,7 +2641,7 @@ async getSalesSummaryHeatmap(
         ELSE 'evening'
       END) AS time_bucket,
       COUNT(*)::int AS total_bill,
-      COALESCE(SUM(${priceExpr}), 0) AS total_sale
+      COALESCE(SUM(${total.price}), 0) AS total_sale
     FROM sales s
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}
@@ -2475,7 +2709,7 @@ async getSalesSummaryReportRows(
   pagination: { total: number; page: number; limit: number; total_pages: number };
 }> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
-  const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex);
+  const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex, true);
   let idx = unbilled.nextIndex;
   // Same GST toggle as getSalesSummaryReportStats — Grand Total switches
   // between gross (default) and net-of-GST; the GST column itself (tax_amount)
@@ -2554,7 +2788,7 @@ async getSalesSummaryReportRows(
         FROM sale_items si
         LEFT JOIN LATERAL (
           SELECT NULLIF(TRIM(CONCAT(COALESCE(st2.first_name, ''), ' ', COALESCE(st2.last_name, ''))), '') AS staff_name
-          FROM staff st2 WHERE st2.id = COALESCE(si.staff_id, s.staff_id)
+          FROM staff st2 WHERE st2.id = ANY(${lineStaffIdsSql("si", "s.staff_id")})
         ) staff_lines ON TRUE
         WHERE si.sale_id = s.id
       ) items ON TRUE
@@ -2688,9 +2922,12 @@ async getSaleDetail(salonId: string, saleId: string): Promise<SaleDetailResponse
     `SELECT
       si.id, si.item_type, si.item_id, si.name, si.quantity, si.unit_price,
       si.discount_amount, si.total_price,
-      NULLIF(TRIM(CONCAT(COALESCE(st2.first_name, ''), ' ', COALESCE(st2.last_name, ''))), '') AS staff_name
+      -- Everyone on the line, main staff member first.
+      (SELECT STRING_AGG(NULLIF(TRIM(CONCAT(COALESCE(st2.first_name, ''), ' ', COALESCE(st2.last_name, ''))), ''), ', ' ORDER BY member.position)
+         FROM unnest(${lineStaffIdsSql("si", "h.staff_id")}) WITH ORDINALITY AS member(staff_id, position)
+         JOIN staff st2 ON st2.id = member.staff_id) AS staff_name
     FROM sale_items si
-    LEFT JOIN staff st2 ON st2.id = COALESCE(si.staff_id, (SELECT staff_id FROM sales WHERE id = si.sale_id))
+    JOIN sales h ON h.id = si.sale_id
     WHERE si.sale_id = $1`,
     [saleId]
   ));
@@ -2776,12 +3013,16 @@ _buildDailySheetWhere(
     item_types?: string[];
     time_from?: string;
     time_to?: string;
+    home_service?: string;
   }
 ): { where: string; saleItemsJoin: string; values: any[]; nextIndex: number } {
   const values: any[] = [salonId];
   const where = ["s.salon_id = $1", "s.status <> 'draft'"];
   const saleItemsJoin = ["si.sale_id = s.id"];
   let idx = 2;
+  // Home Service filter: "yes" = home visits only, "no" = salon visits only (a walk-in sale with no booking counts as a salon visit).
+  const homeServiceSql = this._homeServiceSql(filters.home_service);
+  if (homeServiceSql) where.push(homeServiceSql);
 
   // Dates by the appointment's actual scheduled visit (falling back to
   // s.created_at for walk-in sales with no linked appointment), matching
@@ -2815,8 +3056,11 @@ _buildDailySheetWhere(
   // the old per-filter EXISTS checks — just combined into one now).
   const lineItemConditions2: string[] = [];
   if (filters.service_ids && filters.service_ids.length > 0) {
-    saleItemsJoin.push(`si.item_id = ANY($${idx}::uuid[])`);
-    lineItemConditions2.push(`si2.item_id = ANY($${idx}::uuid[])`);
+    // Item ids are text: the line's item_id, or 'name:<name>' for lines saved
+    // without one (e.g. memberships added on an appointment) — see
+    // getDailySheetFiltersAvailable.
+    saleItemsJoin.push(`COALESCE(si.item_id::text, 'name:' || si.name) = ANY($${idx}::text[])`);
+    lineItemConditions2.push(`COALESCE(si2.item_id::text, 'name:' || si2.name) = ANY($${idx}::text[])`);
     values.push(filters.service_ids);
     idx++;
   } else if (filters.service_id) {
@@ -2826,8 +3070,8 @@ _buildDailySheetWhere(
     idx++;
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    saleItemsJoin.push(`COALESCE(si.staff_id, s.staff_id) = ANY($${idx}::uuid[])`);
-    lineItemConditions2.push(`COALESCE(si2.staff_id, s.staff_id) = ANY($${idx}::uuid[])`);
+    saleItemsJoin.push(`(COALESCE(si.staff_id, s.staff_id) = ANY($${idx}::uuid[]) OR ${coStaffJson("si")} ?| ($${idx}::uuid[])::text[])`);
+    lineItemConditions2.push(`(COALESCE(si2.staff_id, s.staff_id) = ANY($${idx}::uuid[]) OR ${coStaffJson("si2")} ?| ($${idx}::uuid[])::text[])`);
     values.push(filters.staff_ids);
     idx++;
   }
@@ -2846,8 +3090,10 @@ _buildDailySheetWhere(
     where.push(`EXISTS (SELECT 1 FROM sale_items si2 WHERE si2.sale_id = s.id AND ${lineItemConditions2.join(" AND ")})`);
   }
   if (filters.payment_modes && filters.payment_modes.length > 0) {
-    where.push(`s.payment_method = ANY($${idx++}::text[])`);
-    values.push(filters.payment_modes);
+    const mode = paymentModeSql(filters.payment_modes, idx);
+    where.push(mode.sql);
+    values.push(...mode.values);
+    idx += mode.values.length;
   } else if (filters.payment_mode) {
     where.push(`s.payment_method = $${idx++}`);
     values.push(filters.payment_mode);
@@ -2870,7 +3116,7 @@ _buildDailySheetWhere(
       OR COALESCE(c.client_code, '') ILIKE $${idx}
       OR COALESCE(c.phone_number, '') ILIKE $${idx}
       OR COALESCE(si.name, '') ILIKE $${idx}
-      OR COALESCE(TRIM(CONCAT(st.first_name, ' ', st.last_name)), '') ILIKE $${idx}
+      OR ${lineStaffSearchSql("si", "s.staff_id", `$${idx}`)}
     )`);
     values.push(`%${filters.search.trim()}%`);
     idx++;
@@ -2894,6 +3140,7 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
     status?: string; statuses?: string[];
     item_type?: string; item_types?: string[];
     time_from?: string; time_to?: string;
+    home_service?: string;
   },
   startIdx: number
 ): { sql: string; values: any[]; nextIndex: number } {
@@ -2905,6 +3152,9 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
     "NOT EXISTS (SELECT 1 FROM sales sx WHERE sx.appointment_id = a.id)",
   ];
   let idx = startIdx;
+  // Home Service filter: "yes" = home visits only, "no" = salon visits only (a walk-in sale with no booking counts as a salon visit).
+  const homeServiceSql = this._homeServiceSql(filters.home_service);
+  if (homeServiceSql) where.push(homeServiceSql);
 
   // IST calendar date, not the DB session's UTC — see the matching comment
   // in _buildDailySheetWhere.
@@ -2921,14 +3171,15 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
     values.push(filters.time_to);
   }
   if (filters.service_ids && filters.service_ids.length > 0) {
-    where.push(`src.item_id = ANY($${idx++}::text[])`);
+    where.push(`COALESCE(src.item_id, 'name:' || src.name) = ANY($${idx++}::text[])`);
     values.push(filters.service_ids);
   } else if (filters.service_id) {
     where.push(`src.item_id = $${idx++}`);
     values.push(filters.service_id);
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    where.push(`COALESCE(src.staff_id, a.staff_id) = ANY($${idx++}::uuid[])`);
+    where.push(`(COALESCE(src.staff_id, a.staff_id) = ANY($${idx}::uuid[]) OR src.co_staff_ids ?| ($${idx}::uuid[])::text[])`);
+    idx++;
     values.push(filters.staff_ids);
   }
   if (filters.payment_modes && filters.payment_modes.length > 0) {
@@ -2958,7 +3209,11 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
       OR COALESCE(c.client_code, '') ILIKE $${idx}
       OR COALESCE(c.phone_number, '') ILIKE $${idx}
       OR COALESCE(src.name, '') ILIKE $${idx}
-      OR COALESCE(TRIM(CONCAT(st.first_name, ' ', st.last_name)), '') ILIKE $${idx}
+      OR EXISTS (
+        SELECT 1 FROM staff person
+        WHERE (person.id = COALESCE(src.staff_id, a.staff_id) OR src.co_staff_ids ? person.id::text)
+          AND person.salon_id = $1 AND TRIM(CONCAT(person.first_name, ' ', person.last_name)) ILIKE $${idx}
+      )
     )`);
     values.push(`%${filters.search.trim()}%`);
     idx++;
@@ -3002,6 +3257,7 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
       SELECT a.id, a.id AS appointment_id, a.salon_id, a.client_id, a.staff_id, a.status,
              a.created_at, a.scheduled_at, a.deleted_at, a.services,
              a.package_items, a.product_items, a.membership_items,
+             a.is_home_service,
              TO_CHAR(a.scheduled_at AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata'), 'DD-MM-YYYY') AS date,
              TO_CHAR(a.scheduled_at AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata'), 'HH12:MI AM') AS booking_time,
              NULL::text AS ticket_no,
@@ -3047,31 +3303,34 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
              NULLIF(svc.value->>'staff_id', '')::uuid AS staff_id,
              COALESCE(NULLIF(svc.value->>'price', '')::numeric, 0) AS price,
              COALESCE(NULLIF(svc.value->>'quantity', '')::numeric, 1) AS quantity,
-             'service' AS item_type
+             'service' AS item_type,
+             COALESCE(svc.value->'co_staff_ids', '[]'::jsonb) AS co_staff_ids
       FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
       UNION ALL
       SELECT pkg.value->>'name', pkg.value->>'package_id',
              NULLIF(pkg.value->>'staff_id', '')::uuid,
              COALESCE(NULLIF(pkg.value->>'price', '')::numeric, 0),
              COALESCE(NULLIF(pkg.value->>'quantity', '')::numeric, 1),
-             'package'
+             'package', '[]'::jsonb
       FROM jsonb_array_elements(COALESCE(a.package_items, '[]'::jsonb)) AS pkg(value)
       UNION ALL
       SELECT prod.value->>'name', prod.value->>'product_id',
              NULLIF(prod.value->>'staff_id', '')::uuid,
              COALESCE(NULLIF(prod.value->>'price', '')::numeric, 0),
              COALESCE(NULLIF(prod.value->>'quantity', '')::numeric, 1),
-             'product'
+             'product', '[]'::jsonb
       FROM jsonb_array_elements(COALESCE(a.product_items, '[]'::jsonb)) AS prod(value)
       UNION ALL
       SELECT mem.value->>'name', mem.value->>'membership_id',
              NULLIF(mem.value->>'staff_id', '')::uuid,
              COALESCE(NULLIF(mem.value->>'price', '')::numeric, 0),
              COALESCE(NULLIF(mem.value->>'quantity', '')::numeric, 1),
-             'membership'
+             'membership', '[]'::jsonb
       FROM jsonb_array_elements(COALESCE(a.membership_items, '[]'::jsonb)) AS mem(value)
     ) src ON TRUE
-    LEFT JOIN staff st ON st.id = COALESCE(src.staff_id, a.staff_id)
+    LEFT JOIN staff st ON st.id = ANY(
+      ARRAY[COALESCE(src.staff_id, a.staff_id)] || ARRAY(SELECT jsonb_array_elements_text(src.co_staff_ids)::uuid)
+    )
     LEFT JOIN LATERAL (
       SELECT
         MAX(p.payment_method) FILTER (
@@ -3103,6 +3362,7 @@ async getDailySheetReport(
     status?: string; statuses?: string[];
     item_type?: string; item_types?: string[];
     time_from?: string; time_to?: string;
+    home_service?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
@@ -3173,12 +3433,14 @@ async getDailySheetReport(
         COALESCE(pay.latest_due, 0) AS due_amount,
         s.payment_method,
         s.payment_reference,
+        NULLIF(TRIM(s.coupon_code), '') AS coupon_code,
+        COALESCE(s.coupon_discount_amount, 0) AS coupon_discount_amount,
         ${this._STATUS_EXPR} AS status,
         s.created_at AS sort_at
       FROM sales s
       LEFT JOIN sale_items si ON ${saleItemsJoin}
       LEFT JOIN clients c ON s.client_id = c.id
-      LEFT JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+      LEFT JOIN staff st ON st.id = ANY(${lineStaffIdsSql("si", "s.staff_id")})
       LEFT JOIN appointments bk ON bk.id = s.appointment_id
       ${this._PAYMENT_LATERAL}
       ${this._APPOINTMENT_STATUS_JOIN}
@@ -3196,7 +3458,8 @@ async getDailySheetReport(
         -- too, same as sales_side.
         COALESCE(u.total_paid, 0) AS paid_amount,
         COALESCE(u.latest_due, 0) AS due_amount,
-        u.payment_method, NULL::text AS payment_reference, u.status,
+        u.payment_method, NULL::text AS payment_reference,
+        NULL::text AS coupon_code, 0::numeric AS coupon_discount_amount, u.status,
         (SELECT a2.created_at FROM appointments a2 WHERE a2.id = u.appointment_id) AS sort_at
       FROM (${unbilled.sql}) u
     ),
@@ -3238,6 +3501,8 @@ async getDailySheetReport(
         MAX(due_amount) AS due_amount,
         MIN(payment_method) AS payment_method,
         MIN(payment_reference) AS payment_reference,
+        MIN(coupon_code) AS coupon_code,
+        MAX(coupon_discount_amount) AS coupon_discount_amount,
         MIN(status) AS status,
         MIN(sort_at) AS sort_at
       FROM unified
@@ -3300,6 +3565,8 @@ async getDailySheetReport(
     due_amount: Number(row.due_amount ?? 0),
     payment_method: row.payment_method,
     payment_reference: row.payment_reference,
+    coupon_code: row.coupon_code ?? null,
+    coupon_discount_amount: Number(row.coupon_discount_amount ?? 0),
     status: row.status,
   }));
   const effectiveLimit = limit ?? Math.max(total, 1);
@@ -3329,10 +3596,10 @@ async getDailySheetReport(
 // Zero separate /services or /staff API calls needed on the frontend.
 async getDailySheetFiltersAvailable(salonId: string): Promise<DailySheetFiltersAvailable> {
   const { rows: serviceRows } = await safeQuery(() => pool.query(
-    `SELECT DISTINCT si.item_id AS id, si.name AS label
+    `SELECT DISTINCT COALESCE(si.item_id::text, 'name:' || si.name) AS id, si.name AS label
      FROM sale_items si
      JOIN sales s ON s.id = si.sale_id
-     WHERE s.salon_id = $1 AND s.status <> 'draft' AND si.item_id IS NOT NULL
+     WHERE s.salon_id = $1 AND s.status <> 'draft' AND si.name IS NOT NULL
      ORDER BY si.name ASC`,
     [salonId]
   ));
@@ -3341,17 +3608,20 @@ async getDailySheetFiltersAvailable(salonId: string): Promise<DailySheetFiltersA
     `SELECT DISTINCT st.id, TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))) AS label
      FROM sale_items si
      JOIN sales s ON s.id = si.sale_id
-     JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+     JOIN staff st ON st.id = ANY(${lineStaffIdsSql("si", "s.staff_id")})
      WHERE s.salon_id = $1 AND s.status <> 'draft'
      ORDER BY label ASC`,
     [salonId]
   ));
 
   const { rows: paymentModeRows } = await safeQuery(() => pool.query(
-    `SELECT DISTINCT payment_method
-     FROM sales
-     WHERE salon_id = $1 AND status <> 'draft' AND payment_method IS NOT NULL
-     ORDER BY payment_method ASC`,
+    `SELECT payment_method FROM (
+       SELECT DISTINCT payment_method FROM sales
+       WHERE salon_id = $1 AND status <> 'draft' AND payment_method IS NOT NULL
+       UNION
+       SELECT 'coupon' WHERE EXISTS (
+         SELECT 1 FROM sales WHERE salon_id = $1 AND status <> 'draft' AND COALESCE(NULLIF(TRIM(coupon_code), ''), '') <> '')
+     ) m ORDER BY payment_method ASC`,
     [salonId]
   ));
 
@@ -3968,7 +4238,8 @@ _buildServiceSaleWhere(
     values.push(filters.end_date);
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    where.push(`COALESCE(si.staff_id, s.staff_id) = ANY($${idx++}::uuid[])`);
+    where.push(`(COALESCE(si.staff_id, s.staff_id) = ANY($${idx}::uuid[]) OR ${coStaffJson("si")} ?| ($${idx}::uuid[])::text[])`);
+    idx++;
     values.push(filters.staff_ids);
   }
   if (filters.service_ids && filters.service_ids.length > 0) {
@@ -4005,8 +4276,7 @@ _buildServiceSaleWhere(
       COALESCE(s.invoice_number, '') ILIKE $${idx}
       OR COALESCE(si.name, '') ILIKE $${idx}
       OR COALESCE(c.full_name, '') ILIKE $${idx}
-      OR COALESCE(st.first_name, '') ILIKE $${idx}
-      OR COALESCE(st.last_name, '') ILIKE $${idx}
+      OR ${lineStaffSearchSql("si", "s.staff_id", `$${idx}`)}
     )`);
     values.push(`%${filters.search.trim()}%`);
     idx++;
@@ -4134,7 +4404,7 @@ async getServiceSaleReportRows(
       c.full_name AS client_name,
       c.phone_number AS client_phone,
       st.id AS staff_id,
-      NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), '') AS staff_name,
+      ${lineStaffNamesSql("si", "s.staff_id")} AS staff_name,
       si.item_id AS service_id,
       si.name AS service_name,
       sv.category_id, sc.name AS category_name,
@@ -4218,7 +4488,7 @@ async getServiceSaleFiltersAvailable(salonId: string): Promise<{
     `SELECT DISTINCT st.id, TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))) AS label
      FROM sale_items si
      JOIN sales s ON s.id = si.sale_id
-     JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+     JOIN staff st ON st.id = ANY(${lineStaffIdsSql("si", "s.staff_id")})
      WHERE s.salon_id = $1 AND s.status <> 'draft' AND si.item_type = 'service'
      ORDER BY label ASC`,
     [salonId]
@@ -4395,17 +4665,18 @@ async getServiceSaleTopStaff(
 
   const query = `
     SELECT
-      COALESCE(si.staff_id, s.staff_id) AS staff_id,
+      member.staff_id AS staff_id,
       TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))) AS staff_name,
-      COALESCE(SUM(${revenueExpr}), 0) AS revenue
+      COALESCE(SUM((${revenueExpr}) / ${LINE_SHARERS}), 0) AS revenue
     FROM sale_items si
     JOIN sales s ON s.id = si.sale_id
-    LEFT JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+    ${splitLineJoin("si", "s.staff_id")}
+    LEFT JOIN staff st ON st.id = member.staff_id
     LEFT JOIN clients c ON s.client_id = c.id
     LEFT JOIN services sv ON sv.id = si.item_id
     ${this._PAYMENT_LATERAL}
-    WHERE ${where} AND COALESCE(si.staff_id, s.staff_id) IS NOT NULL
-    GROUP BY COALESCE(si.staff_id, s.staff_id), TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, '')))
+    WHERE ${where} AND member.staff_id IS NOT NULL
+    GROUP BY member.staff_id, TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, '')))
     ORDER BY revenue DESC
     LIMIT $${nextIndex}
   `;
@@ -4452,7 +4723,12 @@ _buildGstWhere(
     values.push(filters.end_date);
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    where.push(`s.staff_id = ANY($${idx++}::uuid[])`);
+    const staffParam = `$${idx++}::uuid[]`;
+    where.push(`(s.staff_id = ANY(${staffParam}) OR EXISTS (
+      SELECT 1 FROM sale_items shared
+      WHERE shared.sale_id = s.id AND jsonb_array_length(${coStaffJson("shared")}) > 0
+        AND ${lineStaffIdsSql("shared", "s.staff_id")} && ${staffParam}
+    ))`);
     values.push(filters.staff_ids);
   }
   if (filters.item_types && filters.item_types.length > 0) {
@@ -6027,7 +6303,7 @@ _buildStockMovementWhere(
   filters: {
     search?: string; category_id?: string; category_ids?: string[]; brand_id?: string; brand_ids?: string[];
     stock_status?: "in_stock" | "low_stock" | "out_of_stock"; product_type?: "retail" | "consumable" | "both";
-    branch_id?: string; product_id?: string;
+    branch_id?: string; product_id?: string; product_ids?: string[];
   }
 ): { where: string; values: any[]; nextIndex: number } {
   const values: any[] = [salonId];
@@ -6038,7 +6314,11 @@ _buildStockMovementWhere(
     where.push(`sl.branch_id = $${idx++}`);
     values.push(filters.branch_id);
   }
-  if (filters.product_id) {
+  if (filters.product_ids && filters.product_ids.length > 0) {
+    // Every ticked product, not just the first one.
+    where.push(`sl.product_id = ANY($${idx++}::uuid[])`);
+    values.push(filters.product_ids);
+  } else if (filters.product_id) {
     where.push(`sl.product_id = $${idx++}`);
     values.push(filters.product_id);
   }
@@ -6080,7 +6360,7 @@ async getStockMovementReportStats(
   filters: {
     search?: string; category_id?: string; category_ids?: string[]; brand_id?: string; brand_ids?: string[];
     stock_status?: "in_stock" | "low_stock" | "out_of_stock"; product_type?: "retail" | "consumable" | "both";
-    branch_id?: string; product_id?: string; date_from?: string; date_to?: string;
+    branch_id?: string; product_id?: string; product_ids?: string[]; date_from?: string; date_to?: string;
   }
 ): Promise<StockMovementReportStats> {
   const { where, values, nextIndex } = this._buildStockMovementWhere(salonId, filters);
@@ -6121,7 +6401,7 @@ async getStockMovementReportRows(
   filters: {
     search?: string; category_id?: string; category_ids?: string[]; brand_id?: string; brand_ids?: string[];
     stock_status?: "in_stock" | "low_stock" | "out_of_stock"; product_type?: "retail" | "consumable" | "both";
-    branch_id?: string; product_id?: string;
+    branch_id?: string; product_id?: string; product_ids?: string[];
     date_from?: string; date_to?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
@@ -6240,7 +6520,7 @@ _buildClientRevenueWhere(
     // by the staff-sales report's staff_ids filter.
     saleJoin.push(`EXISTS (
       SELECT 1 FROM sale_items si2
-      WHERE si2.sale_id = s.id AND COALESCE(si2.staff_id, s.staff_id) = ANY($${idx++}::uuid[])
+      WHERE si2.sale_id = s.id AND ${lineStaffIdsSql("si2", "s.staff_id")} && $${idx++}::uuid[]
     )`);
     values.push(filters.staff_ids);
   }
@@ -6370,7 +6650,7 @@ _buildCustomerSpendWhere(
   if (filters.staff_ids && filters.staff_ids.length > 0) {
     saleJoin.push(`EXISTS (
       SELECT 1 FROM sale_items si2
-      WHERE si2.sale_id = s.id AND COALESCE(si2.staff_id, s.staff_id) = ANY($${idx++}::uuid[])
+      WHERE si2.sale_id = s.id AND ${lineStaffIdsSql("si2", "s.staff_id")} && $${idx++}::uuid[]
     )`);
     values.push(filters.staff_ids);
   }
@@ -7890,7 +8170,8 @@ _buildNoShowRecoveryWhere(
     values.push(filters.end_date);
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    where.push(`a.staff_id = ANY($${idx++}::uuid[])`);
+    where.push(`(a.staff_id = ANY($${idx}::uuid[]) OR ${sharedBookingStaffSql("a")} && $${idx}::uuid[])`);
+    idx++;
     values.push(filters.staff_ids);
   }
   if (filters.service_ids && filters.service_ids.length > 0) {
@@ -7958,13 +8239,12 @@ async getNoShowRecoveryRows(
         SELECT STRING_AGG(NULLIF(svc.value->>'name', ''), ', ')
         FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) AS svc(value)
       ) AS service_name,
-      COALESCE(NULLIF(TRIM(CONCAT_WS(' ', st.first_name, st.last_name)), ''), 'Unassigned') AS staff_name,
+      COALESCE(${bookingStaffNamesSql("a")}, 'Unassigned') AS staff_name,
       TO_CHAR(a.scheduled_at, 'YYYY-MM-DD') AS scheduled_date,
       EXTRACT(DAY FROM NOW() - a.scheduled_at)::int AS days_since,
       COUNT(*) OVER() AS total_count
     FROM appointments a
     JOIN clients c ON c.id = a.client_id
-    LEFT JOIN staff st ON st.id = a.staff_id
     WHERE ${where}
     ORDER BY a.scheduled_at DESC
     ${limitClause}
@@ -8003,7 +8283,7 @@ async getNoShowRecoveryFiltersAvailable(salonId: string): Promise<{ staff: { id:
     safeQuery(() => pool.query(
       `SELECT DISTINCT st.id, TRIM(CONCAT_WS(' ', st.first_name, st.last_name)) AS label
        FROM appointments a
-       JOIN staff st ON st.id = a.staff_id
+       JOIN staff st ON st.id = ANY(${bookingStaffIdsSql("a")})
        WHERE a.salon_id = $1 AND a.status = 'no-show' AND a.deleted_at IS NULL
        ORDER BY label ASC`,
       [salonId]
@@ -8353,7 +8633,7 @@ _buildCustomerFrequencyWhere(
   if (filters.staff_ids && filters.staff_ids.length > 0) {
     saleJoin.push(`EXISTS (
       SELECT 1 FROM sale_items si2
-      WHERE si2.sale_id = s.id AND COALESCE(si2.staff_id, s.staff_id) = ANY($${idx++}::uuid[])
+      WHERE si2.sale_id = s.id AND ${lineStaffIdsSql("si2", "s.staff_id")} && $${idx++}::uuid[]
     )`);
     values.push(filters.staff_ids);
   }
@@ -8755,7 +9035,7 @@ _buildServiceFrequencyWhere(
     where.push(`EXISTS (
       SELECT 1 FROM sale_items si2
       WHERE si2.sale_id = s.id
-        AND COALESCE(si2.staff_id, s.staff_id) = ANY($${idx++}::uuid[])
+        AND ${lineStaffIdsSql("si2", "s.staff_id")} && $${idx++}::uuid[]
     )`);
     values.push(filters.staff_ids);
   }
@@ -9052,7 +9332,7 @@ _buildLostCustomersWhere(
   if (filters.staff_ids && filters.staff_ids.length > 0) {
     saleJoin.push(`EXISTS (
       SELECT 1 FROM sale_items si2
-      WHERE si2.sale_id = s.id AND COALESCE(si2.staff_id, s.staff_id) = ANY($${idx++}::uuid[])
+      WHERE si2.sale_id = s.id AND ${lineStaffIdsSql("si2", "s.staff_id")} && $${idx++}::uuid[]
     )`);
     values.push(filters.staff_ids);
   }
@@ -9256,7 +9536,7 @@ _buildReferralWhere(
       SELECT 1 FROM sales s2
       JOIN sale_items si2 ON si2.sale_id = s2.id
       WHERE s2.client_id = c.id AND s2.status = 'completed'
-        AND COALESCE(si2.staff_id, s2.staff_id) = ANY($${staffIdsIdx}::uuid[])
+        AND ${lineStaffIdsSql("si2", "s2.staff_id")} && $${staffIdsIdx}::uuid[]
     )`);
     values.push(filters.staff_ids);
   }
@@ -9340,17 +9620,13 @@ _REFERRAL_AGG(where: string, startDateIdx: number | null, endDateIdx: number | n
     staff_pick AS (
       SELECT DISTINCT ON (s.client_id)
         s.client_id,
-        COALESCE(
-          NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), ''),
-          '—'
-        ) AS staff_name
+        COALESCE(${lineStaffNamesSql("si", "s.staff_id")}, '—') AS staff_name
       FROM sales s
       LEFT JOIN sale_items si ON si.sale_id = s.id
-      LEFT JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
       WHERE s.status = 'completed'
         AND s.client_id IN (SELECT referred_client_id FROM referral_base)
-        ${staffIdsIdx ? `AND COALESCE(si.staff_id, s.staff_id) = ANY($${staffIdsIdx}::uuid[])` : ""}
-      ORDER BY s.client_id, s.created_at DESC
+        ${staffIdsIdx ? `AND ${lineStaffIdsSql("si", "s.staff_id")} && $${staffIdsIdx}::uuid[]` : ""}
+      ORDER BY s.client_id, s.created_at DESC, jsonb_array_length(${coStaffJson("si")}) DESC
     ),
     referrals AS (
       SELECT
@@ -9562,7 +9838,7 @@ async getClientSourceReportRows(
 
 _buildPaymentCollectionWhere(
   salonId: string,
-  filters: { search?: string; staff_ids?: string[]; payment_statuses?: string[]; payment_methods?: string[] }
+  filters: { search?: string; staff_ids?: string[]; payment_statuses?: string[]; payment_methods?: string[]; home_service?: string }
 ): { where: string; values: any[]; nextIndex: number } {
   const values: any[] = [salonId];
   const where = [
@@ -9572,9 +9848,11 @@ _buildPaymentCollectionWhere(
     "a.status::text NOT IN ('cancelled', 'deleted', 'no-show')",
   ];
   let idx = 2;
+  const homeServiceCondition = homeServiceSql(filters.home_service);
+  if (homeServiceCondition) where.push(homeServiceCondition);
 
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    where.push(`a.staff_id = ANY($${idx++}::uuid[])`);
+    where.push(`${bookingStaffIdsSql("a")} && $${idx++}::uuid[]`);
     values.push(filters.staff_ids);
   }
   if (filters.search?.trim()) {
@@ -9653,13 +9931,9 @@ _PAYMENT_COLLECTION_AGG(
         GREATEST(corrected.total_amount - COALESCE(agg.paid_amount, 0), 0) AS due_amount,
         COALESCE(NULLIF(TRIM(latest.payment_method), ''), '—') AS payment_method,
         CASE WHEN corrected.total_amount - COALESCE(agg.paid_amount, 0) > 0.5 THEN 'partial' ELSE 'paid' END AS payment_status,
-        COALESCE(
-          NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), ''),
-          '—'
-        ) AS staff_name
+        COALESCE(${bookingStaffNamesSql("a")}, '—') AS staff_name
       FROM appointments a
       LEFT JOIN clients c ON c.id = a.client_id
-      LEFT JOIN staff   st ON st.id = a.staff_id
       LEFT JOIN sales   sl ON sl.appointment_id = a.id
       -- INNER, not LEFT: an appointment with no payment row at all is a
       -- never-paid "booked" appointment, which this report excludes by design.
@@ -9855,6 +10129,25 @@ async getPaymentCollectionReportStats(
     method: m.payment_method,
     amount: Math.round(Number(m.amount ?? 0)),
   }));
+  // E-wallet top-ups are money collected but belong to no bill, so they are listed under their own labels and only
+  // when no bill-level filter (search, staff, status, home service) is narrowing the report.
+  const billFiltered = !!(filters.search?.trim() || filters.staff_ids?.length || filters.payment_statuses?.length || (filters as { home_service?: string }).home_service);
+  if (!billFiltered) {
+    const topups = await listTopups(salonId, {
+      start_date: filters.start_date, end_date: filters.end_date,
+      methods: filters.payment_methods?.map((m) => m.toLowerCase()),
+    });
+    const byMethod = new Map<string, number>();
+    const builtIn: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI" };
+    // Top-ups and gift card sales each get their own line per method.
+    for (const t of topups) {
+      const label = `${t.source} (${builtIn[t.payment_method] ?? t.payment_method})`;
+      byMethod.set(label, (byMethod.get(label) ?? 0) + t.amount);
+    }
+    for (const [method, amount] of byMethod) {
+      collectedByMethod.push({ method, amount: Math.round(amount) });
+    }
+  }
   return {
     total_pending_amount: totalPending,
     total_pending_transactions: pendingTxns,
@@ -9908,8 +10201,16 @@ async getPaymentCollectionReportRows(
       appointment_id, client_id, payment_date, customer_name, contact,
       invoice_number, total_amount, paid_amount, due_amount,
       payment_method, payment_status, staff_name,
+      cp.coupon_code, cp.coupon_discount_amount,
       COUNT(*) OVER() AS total_count
     FROM filtered
+    -- The coupon on the bill, if any: shown beside the payment, never counted as money collected.
+    LEFT JOIN LATERAL (
+      SELECT NULLIF(TRIM(s.coupon_code), '') AS coupon_code, COALESCE(s.coupon_discount_amount, 0) AS coupon_discount_amount
+      FROM sales s
+      WHERE s.appointment_id = filtered.appointment_id AND s.salon_id = $1
+      ORDER BY s.created_at DESC LIMIT 1
+    ) cp ON true
     -- Invoice-wise descending, so the newest invoices lead.
     ORDER BY invoice_number DESC NULLS LAST, payment_date DESC NULLS LAST, due_amount DESC, customer_name ASC
     ${limitClause}
@@ -9930,6 +10231,8 @@ async getPaymentCollectionReportRows(
     payment_method: row.payment_method,
     payment_status: row.payment_status === "partial" ? "partial" : "paid",
     staff_name: row.staff_name,
+    coupon_code: row.coupon_code ?? null,
+    coupon_discount_amount: Number(row.coupon_discount_amount ?? 0),
   }));
   const effectiveLimit = limit ?? Math.max(total, 1);
   return {
@@ -9985,7 +10288,7 @@ async getPaymentCollectionFiltersAvailable(salonId: string): Promise<PaymentColl
     `SELECT DISTINCT st.id,
        TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))) AS label
      FROM appointments a
-     JOIN staff st ON st.id = a.staff_id
+     JOIN staff st ON st.id = ANY(${bookingStaffIdsSql("a")})
      WHERE a.salon_id = $1
        AND a.deleted_at IS NULL
        AND a.status::text NOT IN ('cancelled', 'deleted', 'no-show')
@@ -10109,10 +10412,15 @@ async getPaymentCollectionTopStaffPending(
 
   const query = `
     ${this._PAYMENT_COLLECTION_AGG(where, startDateIdx, endDateIdx, statusIdx, methodIdx)}
-    SELECT staff_name, COALESCE(SUM(due_amount), 0) AS amount
+    SELECT
+      CASE WHEN share.is_shared
+        THEN COALESCE((SELECT NULLIF(TRIM(CONCAT_WS(' ', p.first_name, p.last_name)), '') FROM staff p WHERE p.id = share.staff_id), '—')
+        ELSE filtered.staff_name END AS staff_name,
+      COALESCE(SUM(filtered.due_amount * share.fraction), 0) AS amount
     FROM filtered
-    WHERE due_amount > 0
-    GROUP BY staff_name
+    CROSS JOIN LATERAL ${bookingSharesSql("filtered.appointment_id")} share
+    WHERE filtered.due_amount > 0
+    GROUP BY 1
     ORDER BY amount DESC
     LIMIT $${limitIdx}
   `;
@@ -10176,7 +10484,7 @@ async getPendingPaymentReportStats(
   salonId: string,
   filters: {
     start_date?: string; end_date?: string; search?: string; staff_ids?: string[];
-    payment_methods?: string[];
+    payment_methods?: string[]; home_service?: string;
   }
 ): Promise<PendingPaymentReportStats> {
   const { where, values, nextIndex } = this._buildPaymentCollectionWhere(salonId, filters);
@@ -10218,7 +10526,7 @@ async getPendingPaymentReportRows(
   salonId: string,
   filters: {
     start_date?: string; end_date?: string; search?: string; staff_ids?: string[];
-    payment_methods?: string[]; page?: number; limit?: number; is_export?: boolean;
+    payment_methods?: string[]; home_service?: string; page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
   items: PendingPaymentReportRow[];
@@ -10313,7 +10621,7 @@ async getPendingPaymentFiltersAvailable(salonId: string): Promise<PendingPayment
     `SELECT DISTINCT st.id,
        TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))) AS label
      FROM appointments a
-     JOIN staff st ON st.id = a.staff_id
+     JOIN staff st ON st.id = ANY(${bookingStaffIdsSql("a")})
      WHERE a.salon_id = $1
        AND a.deleted_at IS NULL
        AND a.status::text NOT IN ('cancelled', 'deleted', 'no-show')
@@ -10636,10 +10944,10 @@ async getStaffSalesReportStats(
   }
 ): Promise<StaffSalesReportStats> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
-  const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex);
+  const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex, true);
   let idx = unbilled.nextIndex;
   const includeGst = filters.include_gst !== false;
-  const itemPrice = includeGst ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price";
+  const itemPrice = staffSalesLinePriceSql(includeGst);
 
   // Staff Sales report only (mirrors getStaffSalesReport): _buildSalesSummaryWhere's
   // EXISTS only gates which SALES qualify — it doesn't stop line items
@@ -10648,12 +10956,16 @@ async getStaffSalesReportStats(
   // against `sli` so every line item counted here is itself a match.
   const sliConditions: string[] = [];
   const sliValues: any[] = [];
+  // Same staff placeholder, applied to the unpaid bookings once they are divided per person.
+  let unbilledStaffWhere = "";
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    sliConditions.push(`COALESCE(sli.staff_id, s.staff_id) = ANY($${idx}::uuid[])`);
+    sliConditions.push(`member.staff_id = ANY($${idx}::uuid[])`);
+    unbilledStaffWhere = `WHERE u.staff_id = ANY($${idx}::uuid[])`;
     sliValues.push(filters.staff_ids);
     idx++;
   } else if (filters.staff_id) {
-    sliConditions.push(`COALESCE(sli.staff_id, s.staff_id) = $${idx}`);
+    sliConditions.push(`member.staff_id = $${idx}`);
+    unbilledStaffWhere = `WHERE u.staff_id = $${idx}`;
     sliValues.push(filters.staff_id);
     idx++;
   }
@@ -10677,12 +10989,12 @@ async getStaffSalesReportStats(
           WHEN COALESCE(s.subtotal, 0) > 0
             THEN (CASE WHEN s.appointment_id IS NOT NULL THEN pay.paid_from_payments
                        WHEN s.status = 'completed' THEN s.total_amount::numeric
-                       ELSE 0 END) * (sli.total_price / s.subtotal)
+                       ELSE 0 END) * (sli.total_price / s.subtotal) / ${LINE_SHARERS}
           ELSE 0
         END AS paid_amount,
         CASE
           WHEN COALESCE(s.subtotal, 0) > 0
-            THEN COALESCE(pay.latest_due, 0) * (sli.total_price / s.subtotal)
+            THEN COALESCE(pay.latest_due, 0) * (sli.total_price / s.subtotal) / ${LINE_SHARERS}
           ELSE 0
         END AS due_amount,
         -- commission_earned has no per-line-item link, only staff_id — see
@@ -10695,6 +11007,7 @@ async getStaffSalesReportStats(
         CASE WHEN sli.item_type = 'membership' THEN ${itemPrice} ELSE 0 END AS membership_revenue
       FROM sale_items sli
       JOIN sales s ON s.id = sli.sale_id
+      ${splitLineJoin("sli", "s.staff_id")}
       LEFT JOIN clients c ON s.client_id = c.id
       ${this._APPOINTMENT_STATUS_JOIN}
       ${this._PAYMENT_LATERAL}
@@ -10702,7 +11015,7 @@ async getStaffSalesReportStats(
         SELECT SUM(ce.commission_amount) AS commission_amount
         FROM commission_earned ce
         WHERE ce.sale_id = s.id
-          AND ce.staff_id = COALESCE(sli.staff_id, s.staff_id)
+          AND ce.staff_id = member.staff_id
       ) comm ON TRUE
       WHERE ${where} ${sliWhere}
     ),
@@ -10713,7 +11026,8 @@ async getStaffSalesReportStats(
         u.paid_amount, u.due_amount, 0::numeric AS commission_amount,
         0::numeric AS service_revenue, 0::numeric AS product_revenue,
         0::numeric AS package_revenue, 0::numeric AS membership_revenue
-      FROM (${unbilled.sql}) u
+      FROM (${splitUnbilledByStaffSql(unbilled.sql)}) u
+      ${unbilledStaffWhere}
     ),
     unified AS (
       SELECT * FROM sales_side
@@ -10775,10 +11089,10 @@ async getStaffSalesReport(
   }
 ): Promise<{ items: StaffSalesReportRow[]; pagination: { total: number; page: number; limit: number; total_pages: number } }> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
-  const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex);
+  const unbilled = this._UNBILLED_APPOINTMENT_ROWS_CTE(filters, nextIndex, true);
   let idx = unbilled.nextIndex;
   const includeGst = filters.include_gst !== false;
-  const itemPrice = includeGst ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price";
+  const itemPrice = staffSalesLinePriceSql(includeGst);
 
   // Staff Sales report only: _buildSalesSummaryWhere's EXISTS only gates
   // which SALES qualify (does this invoice have >=1 matching line item) —
@@ -10789,12 +11103,16 @@ async getStaffSalesReport(
   // — does not change _buildSalesSummaryWhere or any other report.
   const sliConditions: string[] = [];
   const sliValues: any[] = [];
+  // Same staff placeholder, applied to the unpaid bookings once they are divided per person.
+  let unbilledStaffWhere = "";
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    sliConditions.push(`COALESCE(sli.staff_id, s.staff_id) = ANY($${idx}::uuid[])`);
+    sliConditions.push(`member.staff_id = ANY($${idx}::uuid[])`);
+    unbilledStaffWhere = `WHERE u.staff_id = ANY($${idx}::uuid[])`;
     sliValues.push(filters.staff_ids);
     idx++;
   } else if (filters.staff_id) {
-    sliConditions.push(`COALESCE(sli.staff_id, s.staff_id) = $${idx}`);
+    sliConditions.push(`member.staff_id = $${idx}`);
+    unbilledStaffWhere = `WHERE u.staff_id = $${idx}`;
     sliValues.push(filters.staff_id);
     idx++;
   }
@@ -10828,7 +11146,8 @@ async getStaffSalesReport(
         s.id, s.created_at,
         -- One row per line item, so the sale id repeats across a multi-service
         -- bill; this is the row's own unique key (the grid must not key on s.id).
-        sli.id AS line_item_id,
+        -- A shared line has one row per person, so the staff id is part of its key.
+        CASE WHEN ${LINE_SHARERS} > 1 THEN sli.id::text || ':' || member.staff_id::text ELSE sli.id::text END AS line_item_id,
         ${this._STATUS_EXPR} AS status,
         -- Package/Membership are benefits/credits applied against the bill,
         -- never real payment methods (sales.payment_method is the
@@ -10851,12 +11170,12 @@ async getStaffSalesReport(
           WHEN COALESCE(s.subtotal, 0) > 0
             THEN (CASE WHEN s.appointment_id IS NOT NULL THEN pay.paid_from_payments
                        WHEN s.status = 'completed' THEN s.total_amount::numeric
-                       ELSE 0 END) * (sli.total_price / s.subtotal)
+                       ELSE 0 END) * (sli.total_price / s.subtotal) / ${LINE_SHARERS}
           ELSE 0
         END AS paid_amount,
         CASE
           WHEN COALESCE(s.subtotal, 0) > 0
-            THEN COALESCE(pay.latest_due, 0) * (sli.total_price / s.subtotal)
+            THEN COALESCE(pay.latest_due, 0) * (sli.total_price / s.subtotal) / ${LINE_SHARERS}
           ELSE 0
         END AS due_amount,
         -- commission_earned has no per-line-item link, only staff_id — if the
@@ -10868,21 +11187,22 @@ async getStaffSalesReport(
         FALSE AS is_unbilled
       FROM sale_items sli
       JOIN sales s ON s.id = sli.sale_id
+      ${splitLineJoin("sli", "s.staff_id")}
       LEFT JOIN clients c ON s.client_id = c.id
-      LEFT JOIN staff st ON st.id = COALESCE(sli.staff_id, s.staff_id)
+      LEFT JOIN staff st ON st.id = member.staff_id
       ${this._PAYMENT_LATERAL}
       ${this._APPOINTMENT_STATUS_JOIN}
       LEFT JOIN LATERAL (
         SELECT SUM(ce.commission_amount) AS commission_amount
         FROM commission_earned ce
         WHERE ce.sale_id = s.id
-          AND ce.staff_id = COALESCE(sli.staff_id, s.staff_id)
+          AND ce.staff_id = member.staff_id
       ) comm ON TRUE
       WHERE ${where} ${sliWhere}
     ),
     appt_side AS (
       SELECT
-        u.id, u.created_at, NULL::uuid AS line_item_id, u.status, u.payment_method,
+        u.id, u.created_at, NULL::text AS line_item_id, u.status, u.payment_method,
         -- _UNBILLED_APPOINTMENT_ROWS_CTE always returns u.price gross of GST
         -- (plus u.tax_amount separately) since it's shared by several other
         -- reports that don't take this toggle — subtract it back out here
@@ -10893,7 +11213,8 @@ async getStaffSalesReport(
         u.paid_amount, u.due_amount,
         0::numeric AS commission_amount,
         TRUE AS is_unbilled
-      FROM (${unbilled.sql}) u
+      FROM (${splitUnbilledByStaffSql(unbilled.sql)}) u
+      ${unbilledStaffWhere}
     ),
     unified AS (
       SELECT * FROM sales_side
@@ -10957,11 +11278,11 @@ _buildStaffSalesSliWhere(
   const sliValues: any[] = [];
   let idx = startIdx;
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    sliConditions.push(`COALESCE(sli.staff_id, s.staff_id) = ANY($${idx}::uuid[])`);
+    sliConditions.push(`member.staff_id = ANY($${idx}::uuid[])`);
     sliValues.push(filters.staff_ids);
     idx++;
   } else if (filters.staff_id) {
-    sliConditions.push(`COALESCE(sli.staff_id, s.staff_id) = $${idx}`);
+    sliConditions.push(`member.staff_id = $${idx}`);
     sliValues.push(filters.staff_id);
     idx++;
   }
@@ -10998,7 +11319,7 @@ async getStaffSalesChartTrend(
     : granularity === "week"
     ? `TO_CHAR(date_trunc('week', ${istInstant}), 'YYYY-MM-DD')`
     : `TO_CHAR(${istInstant}, 'YYYY-MM-DD')`;
-  const itemPrice = filters.include_gst !== false ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price";
+  const itemPrice = staffSalesLinePriceSql(filters.include_gst !== false);
 
   const query = `
     SELECT
@@ -11007,13 +11328,14 @@ async getStaffSalesChartTrend(
       COALESCE(SUM(comm.commission_amount), 0) AS commission
     FROM sale_items sli
     JOIN sales s ON s.id = sli.sale_id
+    ${splitLineJoin("sli", "s.staff_id")}
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}
     LEFT JOIN LATERAL (
       SELECT SUM(ce.commission_amount) AS commission_amount
       FROM commission_earned ce
       WHERE ce.sale_id = s.id
-        AND ce.staff_id = COALESCE(sli.staff_id, s.staff_id)
+        AND ce.staff_id = member.staff_id
     ) comm ON TRUE
     WHERE ${where} ${sliWhere}
     GROUP BY day
@@ -11034,12 +11356,13 @@ async getStaffSalesChartByItemType(
 ): Promise<{ item_type: string; revenue: number }[]> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
   const { sliWhere, sliValues } = this._buildStaffSalesSliWhere(filters, nextIndex);
-  const itemPrice = filters.include_gst !== false ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price";
+  const itemPrice = staffSalesLinePriceSql(filters.include_gst !== false);
 
   const query = `
     SELECT sli.item_type, COALESCE(SUM(${itemPrice}), 0) AS revenue
     FROM sale_items sli
     JOIN sales s ON s.id = sli.sale_id
+    ${splitLineJoin("sli", "s.staff_id")}
     LEFT JOIN clients c ON s.client_id = c.id
     ${this._APPOINTMENT_STATUS_JOIN}
     WHERE ${where} ${sliWhere}
@@ -11061,20 +11384,21 @@ async getStaffSalesChartTopStaff(
 ): Promise<{ staff_id: string | null; staff_name: string; revenue: number }[]> {
   const { where, values, nextIndex } = this._buildSalesSummaryWhere(salonId, filters);
   const { sliWhere, sliValues, nextIndex: idxAfterSli } = this._buildStaffSalesSliWhere(filters, nextIndex);
-  const itemPrice = filters.include_gst !== false ? "(sli.total_price + COALESCE(sli.tax_amount, 0))" : "sli.total_price";
+  const itemPrice = staffSalesLinePriceSql(filters.include_gst !== false);
 
   const query = `
     SELECT
-      COALESCE(sli.staff_id, s.staff_id) AS staff_id,
+      member.staff_id AS staff_id,
       COALESCE(NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), ''), 'Unassigned') AS staff_name,
       COALESCE(SUM(${itemPrice}), 0) AS revenue
     FROM sale_items sli
     JOIN sales s ON s.id = sli.sale_id
+    ${splitLineJoin("sli", "s.staff_id")}
     LEFT JOIN clients c ON s.client_id = c.id
-    LEFT JOIN staff st ON st.id = COALESCE(sli.staff_id, s.staff_id)
+    LEFT JOIN staff st ON st.id = member.staff_id
     ${this._APPOINTMENT_STATUS_JOIN}
     WHERE ${where} ${sliWhere}
-    GROUP BY COALESCE(sli.staff_id, s.staff_id), staff_name
+    GROUP BY member.staff_id, staff_name
     ORDER BY revenue DESC
     LIMIT $${idxAfterSli}
   `;
@@ -11150,8 +11474,10 @@ _buildStaffPerformanceWhere(
     // convention as every other per-item staff resolution in this file.
     where.push(`EXISTS (
       SELECT 1 FROM sale_items si2
-      WHERE si2.sale_id = s.id AND COALESCE(si2.staff_id, s.staff_id) = ANY($${idx++}::uuid[])
+      WHERE si2.sale_id = s.id
+        AND (COALESCE(si2.staff_id, s.staff_id) = ANY($${idx}::uuid[]) OR ${coStaffJson("si2")} ?| ($${idx}::uuid[])::text[])
     )`);
+    idx++;
     values.push(filters.staff_ids);
   }
   if (filters.branch_id) {
@@ -11221,10 +11547,10 @@ _buildStaffPerformanceWhere(
 // full revenue — not filtered out as the staff picker implies. These three
 // extra clauses restrict the aggregation itself to the selected staff.
 _STAFF_PERFORMANCE_AGG(where: string, includeGst: boolean = true, staffIds?: string[], staffIdsParamIndex?: number): string {
-  const itemRevenue = includeGst ? "(si.total_price + COALESCE(si.tax_amount, 0))" : "si.total_price";
+  const itemRevenue = `${includeGst ? "(si.total_price + COALESCE(si.tax_amount, 0))" : "si.total_price"} / ${LINE_SHARERS}`;
   const hasStaffFilter = !!(staffIds && staffIds.length > 0 && staffIdsParamIndex);
-  const itemStaffFilter = hasStaffFilter ? `AND COALESCE(si.staff_id, fs.resolved_staff_id) = ANY($${staffIdsParamIndex}::uuid[])` : "";
-  const saleStaffFilter = hasStaffFilter ? `WHERE resolved_staff_id = ANY($${staffIdsParamIndex}::uuid[])` : "";
+  const itemStaffFilter = hasStaffFilter ? `AND member.staff_id = ANY($${staffIdsParamIndex}::uuid[])` : "";
+  const saleStaffFilter = hasStaffFilter ? `WHERE staff_id = ANY($${staffIdsParamIndex}::uuid[])` : "";
   const commStaffFilter = hasStaffFilter ? `AND ce.staff_id = ANY($${staffIdsParamIndex}::uuid[])` : "";
   return `
     WITH filtered_sales AS (
@@ -11248,7 +11574,7 @@ _STAFF_PERFORMANCE_AGG(where: string, includeGst: boolean = true, staffIds?: str
     ),
     item_agg AS (
       SELECT
-        COALESCE(si.staff_id, fs.resolved_staff_id) AS staff_id,
+        member.staff_id AS staff_id,
         COUNT(DISTINCT fs.id) AS invoice_count,
         COUNT(*) FILTER (WHERE si.item_type = 'service') AS service_count,
         COALESCE(SUM(${itemRevenue}) FILTER (WHERE si.item_type = 'service'), 0) AS service_revenue,
@@ -11260,17 +11586,47 @@ _STAFF_PERFORMANCE_AGG(where: string, includeGst: boolean = true, staffIds?: str
         COALESCE(SUM(${itemRevenue}) FILTER (WHERE si.item_type = 'membership'), 0) AS membership_revenue
       FROM sale_items si
       JOIN filtered_sales fs ON fs.id = si.sale_id
+      ${splitLineJoin("si", "fs.resolved_staff_id")}
       WHERE true ${itemStaffFilter}
-      GROUP BY COALESCE(si.staff_id, fs.resolved_staff_id)
+      GROUP BY member.staff_id
+    ),
+    -- Money collected and due belongs to the sale's own staff member, except the part of each shared service that
+    -- the other people on it take. A sale with nothing shared stays with that one person.
+    line_totals AS (
+      SELECT t.sale_id, SUM(t.total_price) AS total
+      FROM sale_items t
+      WHERE t.sale_id IN (SELECT id FROM filtered_sales)
+      GROUP BY t.sale_id
+    ),
+    other_share AS (
+      SELECT fs.id AS sale_id, member.staff_id,
+        COALESCE(SUM(si.total_price / ${LINE_SHARERS}) / NULLIF(lt.total, 0), 0) AS fraction
+      FROM filtered_sales fs
+      JOIN sale_items si ON si.sale_id = fs.id
+      JOIN line_totals lt ON lt.sale_id = fs.id
+      ${splitLineJoin("si", "fs.resolved_staff_id")}
+      WHERE ${LINE_SHARERS} > 1 AND member.staff_id IS DISTINCT FROM fs.resolved_staff_id
+      GROUP BY fs.id, member.staff_id, lt.total
+    ),
+    sale_shares AS (
+      SELECT fs.resolved_staff_id AS staff_id,
+        fs.paid_amount * (1 - COALESCE(o.fraction, 0)) AS paid_amount,
+        fs.due_amount * (1 - COALESCE(o.fraction, 0)) AS due_amount
+      FROM filtered_sales fs
+      LEFT JOIN (SELECT sale_id, SUM(fraction) AS fraction FROM other_share GROUP BY sale_id) o ON o.sale_id = fs.id
+      UNION ALL
+      SELECT other_share.staff_id, fs.paid_amount * other_share.fraction, fs.due_amount * other_share.fraction
+      FROM other_share
+      JOIN filtered_sales fs ON fs.id = other_share.sale_id
     ),
     sale_agg AS (
       SELECT
-        resolved_staff_id AS staff_id,
+        staff_id,
         COALESCE(SUM(paid_amount), 0) AS collected,
         COALESCE(SUM(due_amount), 0) AS due
-      FROM filtered_sales
+      FROM sale_shares
       ${saleStaffFilter}
-      GROUP BY resolved_staff_id
+      GROUP BY staff_id
     ),
     comm_agg AS (
       SELECT ce.staff_id, COALESCE(SUM(ce.commission_amount), 0) AS commission
@@ -11435,7 +11791,7 @@ async getStaffPerformanceFiltersAvailable(salonId: string): Promise<StaffPerform
     `SELECT DISTINCT st.id, TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))) AS label
      FROM sale_items si
      JOIN sales s ON s.id = si.sale_id
-     JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+     JOIN staff st ON st.id = ANY(${lineStaffIdsSql("si", "s.staff_id")})
      WHERE s.salon_id = $1 AND s.status <> 'draft'
      ORDER BY label ASC`,
     [salonId]
@@ -11511,7 +11867,7 @@ async getStaffPerformanceChartTrend(
 ): Promise<{ date: string; revenue: number; commission: number }[]> {
   const { where, values, nextIndex } = this._buildStaffPerformanceWhere(salonId, filters);
   const includeGst = filters.include_gst !== false;
-  const itemRevenue = includeGst ? "(si.total_price + COALESCE(si.tax_amount, 0))" : "si.total_price";
+  const itemRevenue = `${includeGst ? "(si.total_price + COALESCE(si.tax_amount, 0))" : "si.total_price"} / ${LINE_SHARERS}`;
   const dayExpr = granularity === "month"
     ? `TO_CHAR(date_trunc('month', fs.created_at::date), 'YYYY-MM-DD')`
     : granularity === "week"
@@ -11523,7 +11879,7 @@ async getStaffPerformanceChartTrend(
   // itself included.
   const hasStaffFilter = !!(filters.staff_ids && filters.staff_ids.length > 0);
   const staffIdsValues = hasStaffFilter ? [filters.staff_ids] : [];
-  const itemStaffFilter = hasStaffFilter ? `AND COALESCE(si.staff_id, fs.resolved_staff_id) = ANY($${nextIndex}::uuid[])` : "";
+  const itemStaffFilter = hasStaffFilter ? `AND member.staff_id = ANY($${nextIndex}::uuid[])` : "";
   const commStaffFilter = hasStaffFilter ? `AND ce.staff_id = ANY($${nextIndex}::uuid[])` : "";
 
   const query = `
@@ -11543,6 +11899,7 @@ async getStaffPerformanceChartTrend(
       SELECT fs.id, fs.created_at, COALESCE(SUM(${itemRevenue}), 0) AS revenue
       FROM filtered_sales fs
       JOIN sale_items si ON si.sale_id = fs.id
+      ${splitLineJoin("si", "fs.resolved_staff_id")}
       WHERE true ${itemStaffFilter}
       GROUP BY fs.id, fs.created_at
     ),
@@ -11577,10 +11934,10 @@ async getStaffPerformanceChartByItemType(
 ): Promise<{ item_type: string; revenue: number }[]> {
   const { where, values, nextIndex } = this._buildStaffPerformanceWhere(salonId, filters);
   const includeGst = filters.include_gst !== false;
-  const itemRevenue = includeGst ? "(si.total_price + COALESCE(si.tax_amount, 0))" : "si.total_price";
+  const itemRevenue = `${includeGst ? "(si.total_price + COALESCE(si.tax_amount, 0))" : "si.total_price"} / ${LINE_SHARERS}`;
   const hasStaffFilter = !!(filters.staff_ids && filters.staff_ids.length > 0);
   const staffIdsValues = hasStaffFilter ? [filters.staff_ids] : [];
-  const itemStaffFilter = hasStaffFilter ? `AND COALESCE(si.staff_id, fs.resolved_staff_id) = ANY($${nextIndex}::uuid[])` : "";
+  const itemStaffFilter = hasStaffFilter ? `AND member.staff_id = ANY($${nextIndex}::uuid[])` : "";
 
   const query = `
     WITH filtered_sales AS (
@@ -11598,6 +11955,7 @@ async getStaffPerformanceChartByItemType(
     SELECT si.item_type, COALESCE(SUM(${itemRevenue}), 0) AS revenue
     FROM sale_items si
     JOIN filtered_sales fs ON fs.id = si.sale_id
+    ${splitLineJoin("si", "fs.resolved_staff_id")}
     WHERE true ${itemStaffFilter}
     GROUP BY si.item_type
     ORDER BY revenue DESC
@@ -11660,10 +12018,10 @@ _buildStaffItemSalesWhere(
     values.push(filters.end_date);
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    where.push(`COALESCE(si.staff_id, s.staff_id) = ANY($${idx++}::uuid[])`);
+    where.push(`member.staff_id = ANY($${idx++}::uuid[])`);
     values.push(filters.staff_ids);
   } else if (filters.staff_id) {
-    where.push(`COALESCE(si.staff_id, s.staff_id) = $${idx++}`);
+    where.push(`member.staff_id = $${idx++}`);
     values.push(filters.staff_id);
   }
   if (filters.search?.trim()) {
@@ -11697,7 +12055,7 @@ async getStaffItemSalesReportStats(
         -- so fall back to whether membership wallet money was drawn on this
         -- sale's appointment (same signal Sales Summary uses for its
         -- "Membership" payment-source badge).
-        CASE
+        (CASE
           WHEN LOWER(COALESCE(s.payment_method, '')) = 'package' THEN 0
           WHEN COALESCE(mw.membership_wallet_used, 0) > 0 THEN 0
           ELSE si.total_price + (
@@ -11706,13 +12064,15 @@ async getStaffItemSalesReportStats(
                  ELSE 0
             END
           )
-        END AS total_price,
-        si.quantity,
+        END) / ${LINE_SHARERS} AS total_price,
+        -- The overall quantity counts a shared line once, however many people on it are listed.
+        CASE WHEN ROW_NUMBER() OVER (PARTITION BY si.id ORDER BY member.position) = 1 THEN si.quantity ELSE 0 END AS quantity,
         NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), '') AS staff_name,
         s.created_at
       FROM sale_items si
       JOIN sales s ON s.id = si.sale_id
-      LEFT JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+      ${splitLineJoin("si", "s.staff_id")}
+    LEFT JOIN staff st ON st.id = member.staff_id
       LEFT JOIN LATERAL (
         SELECT COALESCE(SUM(p.membership_wallet_used), 0) AS membership_wallet_used
         FROM payments p
@@ -11761,13 +12121,13 @@ async getStaffItemSalesReportRows(
 
   const query = `
     SELECT
-      COALESCE(si.staff_id, s.staff_id) AS staff_id,
+      member.staff_id AS staff_id,
       COALESCE(NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), ''), 'Unknown') AS staff_name,
       si.name AS item_name,
       si.quantity,
       -- See getStaffItemSalesReportStats for why package/membership-redeemed
       -- sales show 0 revenue here instead of the item's face price.
-      CASE
+      (CASE
         WHEN LOWER(COALESCE(s.payment_method, '')) = 'package' THEN 0
         WHEN COALESCE(mw.membership_wallet_used, 0) > 0 THEN 0
         ELSE si.total_price + (
@@ -11776,12 +12136,13 @@ async getStaffItemSalesReportRows(
                ELSE 0
           END
         )
-      END AS revenue,
+      END) / ${LINE_SHARERS} AS revenue,
       TO_CHAR(s.created_at AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata'), 'YYYY-MM-DD') AS date,
       COUNT(*) OVER() AS total_count
     FROM sale_items si
     JOIN sales s ON s.id = si.sale_id
-    LEFT JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+    ${splitLineJoin("si", "s.staff_id")}
+    LEFT JOIN staff st ON st.id = member.staff_id
     LEFT JOIN LATERAL (
       SELECT COALESCE(SUM(p.membership_wallet_used), 0) AS membership_wallet_used
       FROM payments p
@@ -11789,7 +12150,7 @@ async getStaffItemSalesReportRows(
         AND p.status IN ('completed', 'partial')
     ) mw ON TRUE
     WHERE ${where}
-    ORDER BY s.created_at DESC
+    ORDER BY s.created_at DESC, si.id, member.position
     ${limitClause}
   `;
 
@@ -11819,7 +12180,7 @@ async getStaffItemSalesReportRows(
 // redeemed 0-revenue treatment as getStaffItemSalesReportStats/Rows above —
 // must stay in sync with that CASE expression.
 _STAFF_ITEM_SALES_REVENUE_EXPR: `
-  CASE
+  (CASE
     WHEN LOWER(COALESCE(s.payment_method, '')) = 'package' THEN 0
     WHEN COALESCE(mw.membership_wallet_used, 0) > 0 THEN 0
     ELSE si.total_price + (
@@ -11828,7 +12189,7 @@ _STAFF_ITEM_SALES_REVENUE_EXPR: `
            ELSE 0
       END
     )
-  END
+  END) / cardinality(team.ids)
 `,
 
 _STAFF_ITEM_SALES_MW_JOIN: `
@@ -11854,15 +12215,19 @@ async getStaffItemSalesChartTrend(
     : `TO_CHAR(${istInstant}, 'YYYY-MM-DD')`;
 
   const query = `
+    SELECT day, COALESCE(SUM(quantity), 0)::int AS quantity, COALESCE(SUM(revenue), 0) AS revenue
+    FROM (
     SELECT
       ${dayExpr} AS day,
-      COALESCE(SUM(si.quantity), 0)::int AS quantity,
-      COALESCE(SUM(${this._STAFF_ITEM_SALES_REVENUE_EXPR}), 0) AS revenue
+      CASE WHEN ROW_NUMBER() OVER (PARTITION BY si.id ORDER BY member.position) = 1 THEN si.quantity ELSE 0 END AS quantity,
+      ${this._STAFF_ITEM_SALES_REVENUE_EXPR} AS revenue
     FROM sale_items si
     JOIN sales s ON s.id = si.sale_id
-    LEFT JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+    ${splitLineJoin("si", "s.staff_id")}
+    LEFT JOIN staff st ON st.id = member.staff_id
     ${this._STAFF_ITEM_SALES_MW_JOIN}
     WHERE ${where}
+    ) line
     GROUP BY day
     ORDER BY day ASC
   `;
@@ -11883,16 +12248,20 @@ async getStaffItemSalesChartTopItems(
   const { where, values, nextIndex } = this._buildStaffItemSalesWhere(salonId, filters);
 
   const query = `
+    SELECT item_name, COALESCE(SUM(quantity), 0)::int AS quantity, COALESCE(SUM(revenue), 0) AS revenue
+    FROM (
     SELECT
       si.name AS item_name,
-      COALESCE(SUM(si.quantity), 0)::int AS quantity,
-      COALESCE(SUM(${this._STAFF_ITEM_SALES_REVENUE_EXPR}), 0) AS revenue
+      CASE WHEN ROW_NUMBER() OVER (PARTITION BY si.id ORDER BY member.position) = 1 THEN si.quantity ELSE 0 END AS quantity,
+      ${this._STAFF_ITEM_SALES_REVENUE_EXPR} AS revenue
     FROM sale_items si
     JOIN sales s ON s.id = si.sale_id
-    LEFT JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+    ${splitLineJoin("si", "s.staff_id")}
+    LEFT JOIN staff st ON st.id = member.staff_id
     ${this._STAFF_ITEM_SALES_MW_JOIN}
     WHERE ${where}
-    GROUP BY si.name
+    ) line
+    GROUP BY item_name
     ORDER BY revenue DESC
     LIMIT $${nextIndex}
   `;
@@ -11914,15 +12283,16 @@ async getStaffItemSalesChartTopStaff(
 
   const query = `
     SELECT
-      COALESCE(si.staff_id, s.staff_id) AS staff_id,
+      member.staff_id AS staff_id,
       COALESCE(NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), ''), 'Unknown') AS staff_name,
       COALESCE(SUM(${this._STAFF_ITEM_SALES_REVENUE_EXPR}), 0) AS revenue
     FROM sale_items si
     JOIN sales s ON s.id = si.sale_id
-    LEFT JOIN staff st ON st.id = COALESCE(si.staff_id, s.staff_id)
+    ${splitLineJoin("si", "s.staff_id")}
+    LEFT JOIN staff st ON st.id = member.staff_id
     ${this._STAFF_ITEM_SALES_MW_JOIN}
     WHERE ${where}
-    GROUP BY COALESCE(si.staff_id, s.staff_id), staff_name
+    GROUP BY member.staff_id, staff_name
     ORDER BY revenue DESC
     LIMIT $${nextIndex}
   `;
@@ -13308,6 +13678,7 @@ async getAppointmentDetailReport(
   filters: {
     from?: string; to?: string; statuses?: string[];
     search?: string; payment_methods?: string[]; staff_ids?: string[];
+    home_service?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
@@ -13317,6 +13688,8 @@ async getAppointmentDetailReport(
   const values: any[] = [salonId];
   const where = ["a.salon_id = $1"];
   let idx = 2;
+  const homeServiceCondition = homeServiceSql(filters.home_service);
+  if (homeServiceCondition) where.push(homeServiceCondition);
 
   // Anchored to +05:30 (IST) day boundaries, not the DB session's UTC —
   // see the identical fix/comment in appointments.repository.ts::listBySalonId.
@@ -13370,7 +13743,7 @@ async getAppointmentDetailReport(
       OR COALESCE(e.phone_number, '') ILIKE $${idx}
       OR COALESCE(e.invoice_number, '') ILIKE $${idx}
       OR COALESCE(e.item_name, '') ILIKE $${idx}
-      OR COALESCE(e.staff_name, '') ILIKE $${idx}
+      OR EXISTS (SELECT 1 FROM unnest(e.staff_names) AS listed(name) WHERE listed.name ILIKE $${idx})
     )`);
     values.push(`%${filters.search.trim()}%`);
     idx++;
@@ -13384,11 +13757,12 @@ async getAppointmentDetailReport(
     filters.payment_methods.forEach(m => values.push(`%${m}%`));
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    outerWhere.push(`COALESCE(
+    outerWhere.push(`(COALESCE(
       CASE WHEN e.item_staff_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
            THEN e.item_staff_id::uuid END,
       e.staff_id
-    ) = ANY($${idx++}::uuid[])`);
+    ) = ANY($${idx}::uuid[]) OR e.co_staff_ids ?| ($${idx}::uuid[])::text[])`);
+    idx++;
     values.push(filters.staff_ids);
   }
   const outerWhereClause = outerWhere.length ? `WHERE ${outerWhere.join(" AND ")}` : "";
@@ -13409,7 +13783,8 @@ async getAppointmentDetailReport(
         svc.value->>'name' AS item_name,
         NULLIF(svc.value->>'staff_id', '') AS item_staff_id,
         NULLIF(svc.value->>'staff_name', '') AS item_staff_name,
-        COALESCE(NULLIF(svc.value->>'price', '')::numeric, 0) AS item_price
+        COALESCE(NULLIF(svc.value->>'price', '')::numeric, 0) AS item_price,
+        COALESCE(svc.value->'co_staff_ids', '[]'::jsonb) AS co_staff_ids
       FROM matched m
       LEFT JOIN LATERAL jsonb_array_elements(COALESCE(m.services, '[]'::jsonb)) AS svc(value) ON TRUE
       WHERE svc.value IS NOT NULL
@@ -13422,7 +13797,8 @@ async getAppointmentDetailReport(
         prod.value->>'name' AS item_name,
         NULLIF(prod.value->>'staff_id', '') AS item_staff_id,
         NULLIF(prod.value->>'staff_name', '') AS item_staff_name,
-        COALESCE(NULLIF(prod.value->>'price', '')::numeric, 0) AS item_price
+        COALESCE(NULLIF(prod.value->>'price', '')::numeric, 0) AS item_price,
+        '[]'::jsonb AS co_staff_ids
       FROM matched m
       LEFT JOIN LATERAL jsonb_array_elements(COALESCE(m.product_items, '[]'::jsonb)) AS prod(value) ON TRUE
       WHERE prod.value IS NOT NULL
@@ -13435,7 +13811,8 @@ async getAppointmentDetailReport(
         pkg.value->>'name' AS item_name,
         NULLIF(pkg.value->>'staff_id', '') AS item_staff_id,
         NULLIF(pkg.value->>'staff_name', '') AS item_staff_name,
-        COALESCE(NULLIF(pkg.value->>'price', '')::numeric, 0) AS item_price
+        COALESCE(NULLIF(pkg.value->>'price', '')::numeric, 0) AS item_price,
+        '[]'::jsonb AS co_staff_ids
       FROM matched m
       LEFT JOIN LATERAL jsonb_array_elements(COALESCE(m.package_items, '[]'::jsonb)) AS pkg(value) ON TRUE
       WHERE pkg.value IS NOT NULL
@@ -13448,7 +13825,8 @@ async getAppointmentDetailReport(
         mem.value->>'name' AS item_name,
         NULLIF(mem.value->>'staff_id', '') AS item_staff_id,
         NULLIF(mem.value->>'staff_name', '') AS item_staff_name,
-        COALESCE(NULLIF(mem.value->>'price', '')::numeric, 0) AS item_price
+        COALESCE(NULLIF(mem.value->>'price', '')::numeric, 0) AS item_price,
+        '[]'::jsonb AS co_staff_ids
       FROM matched m
       LEFT JOIN LATERAL jsonb_array_elements(COALESCE(m.membership_items, '[]'::jsonb)) AS mem(value) ON TRUE
       WHERE mem.value IS NOT NULL
@@ -13472,6 +13850,12 @@ async getAppointmentDetailReport(
           e.item_staff_name,
           NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), '')
         ) AS staff_name,
+        ARRAY[COALESCE(e.item_staff_name, NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), ''))]
+          || ARRAY(
+            SELECT NULLIF(TRIM(CONCAT(COALESCE(person.first_name, ''), ' ', COALESCE(person.last_name, ''))), '')
+            FROM jsonb_array_elements_text(e.co_staff_ids) AS extra(id)
+            JOIN staff person ON person.id::text = extra.id AND person.salon_id = $1
+          ) AS staff_names,
         pay.payment_method,
         pay.paid_amount,
         s.invoice_number
@@ -13510,6 +13894,13 @@ async getAppointmentDetailReport(
     -- one display string per appointment, same STRING_AGG grouping Daily
     -- Sheet already uses, and the per-item price is summed back to the
     -- invoice total.
+    names_by_appointment AS (
+      SELECT f.id, STRING_AGG(DISTINCT listed.name, ', ' ORDER BY listed.name) AS staff_name
+      FROM filtered f
+      CROSS JOIN LATERAL unnest(f.staff_names) AS listed(name)
+      WHERE listed.name IS NOT NULL
+      GROUP BY f.id
+    ),
     grouped AS (
       SELECT
         e.id,
@@ -13519,7 +13910,7 @@ async getAppointmentDetailReport(
         MIN(e.client_name) AS client_name,
         STRING_AGG(DISTINCT COALESCE(e.item_name, '—'), ', ' ORDER BY COALESCE(e.item_name, '—')) AS item_name,
         STRING_AGG(DISTINCT e.item_type, ', ' ORDER BY e.item_type) AS item_type,
-        STRING_AGG(DISTINCT e.staff_name, ', ' ORDER BY e.staff_name) FILTER (WHERE e.staff_name IS NOT NULL) AS staff_name,
+        MIN(n.staff_name) AS staff_name,
         -- duration_minutes is the appointment's own field, identical on
         -- every exploded item row — MAX is a no-op collapse, not a real
         -- aggregation (summing would multiply it by the item count).
@@ -13529,6 +13920,7 @@ async getAppointmentDetailReport(
         MIN(e.status) AS payment_status,
         MIN(e.scheduled_at) AS scheduled_at
       FROM filtered e
+      LEFT JOIN names_by_appointment n ON n.id = e.id
       GROUP BY e.id
     )
     SELECT
@@ -13583,6 +13975,7 @@ async getOnlineAppointmentReport(
   filters: {
     from?: string; to?: string; statuses?: string[];
     search?: string; payment_methods?: string[]; staff_ids?: string[];
+    home_service?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
@@ -13596,6 +13989,8 @@ async getOnlineAppointmentReport(
   // needing the later joined/outer stage.
   const where = ["a.salon_id = $1", `(${APPOINTMENT_SOURCE_SQL}) = 'Online'`];
   let idx = 2;
+  const homeServiceCondition = homeServiceSql(filters.home_service);
+  if (homeServiceCondition) where.push(homeServiceCondition);
 
   if (filters.from) {
     where.push(`a.scheduled_at >= ($${idx++}::date::timestamp AT TIME ZONE COALESCE((SELECT NULLIF(timezone, '') FROM salons WHERE id = $1), 'Asia/Kolkata'))`);
@@ -13622,7 +14017,7 @@ async getOnlineAppointmentReport(
       OR COALESCE(e.phone_number, '') ILIKE $${idx}
       OR COALESCE(e.invoice_number, '') ILIKE $${idx}
       OR COALESCE(e.item_name, '') ILIKE $${idx}
-      OR COALESCE(e.staff_name, '') ILIKE $${idx}
+      OR EXISTS (SELECT 1 FROM unnest(e.staff_names) AS listed(name) WHERE listed.name ILIKE $${idx})
     )`);
     values.push(`%${filters.search.trim()}%`);
     idx++;
@@ -13632,11 +14027,12 @@ async getOnlineAppointmentReport(
     filters.payment_methods.forEach(m => values.push(`%${m}%`));
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    outerWhere.push(`COALESCE(
+    outerWhere.push(`(COALESCE(
       CASE WHEN e.item_staff_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
            THEN e.item_staff_id::uuid END,
       e.staff_id
-    ) = ANY($${idx++}::uuid[])`);
+    ) = ANY($${idx}::uuid[]) OR e.co_staff_ids ?| ($${idx}::uuid[])::text[])`);
+    idx++;
     values.push(filters.staff_ids);
   }
   const outerWhereClause = outerWhere.length ? `WHERE ${outerWhere.join(" AND ")}` : "";
@@ -13657,7 +14053,8 @@ async getOnlineAppointmentReport(
         svc.value->>'name' AS item_name,
         NULLIF(svc.value->>'staff_id', '') AS item_staff_id,
         NULLIF(svc.value->>'staff_name', '') AS item_staff_name,
-        COALESCE(NULLIF(svc.value->>'price', '')::numeric, 0) AS item_price
+        COALESCE(NULLIF(svc.value->>'price', '')::numeric, 0) AS item_price,
+        COALESCE(svc.value->'co_staff_ids', '[]'::jsonb) AS co_staff_ids
       FROM matched m
       LEFT JOIN LATERAL jsonb_array_elements(COALESCE(m.services, '[]'::jsonb)) AS svc(value) ON TRUE
       WHERE svc.value IS NOT NULL
@@ -13670,7 +14067,8 @@ async getOnlineAppointmentReport(
         prod.value->>'name' AS item_name,
         NULLIF(prod.value->>'staff_id', '') AS item_staff_id,
         NULLIF(prod.value->>'staff_name', '') AS item_staff_name,
-        COALESCE(NULLIF(prod.value->>'price', '')::numeric, 0) AS item_price
+        COALESCE(NULLIF(prod.value->>'price', '')::numeric, 0) AS item_price,
+        '[]'::jsonb AS co_staff_ids
       FROM matched m
       LEFT JOIN LATERAL jsonb_array_elements(COALESCE(m.product_items, '[]'::jsonb)) AS prod(value) ON TRUE
       WHERE prod.value IS NOT NULL
@@ -13683,7 +14081,8 @@ async getOnlineAppointmentReport(
         pkg.value->>'name' AS item_name,
         NULLIF(pkg.value->>'staff_id', '') AS item_staff_id,
         NULLIF(pkg.value->>'staff_name', '') AS item_staff_name,
-        COALESCE(NULLIF(pkg.value->>'price', '')::numeric, 0) AS item_price
+        COALESCE(NULLIF(pkg.value->>'price', '')::numeric, 0) AS item_price,
+        '[]'::jsonb AS co_staff_ids
       FROM matched m
       LEFT JOIN LATERAL jsonb_array_elements(COALESCE(m.package_items, '[]'::jsonb)) AS pkg(value) ON TRUE
       WHERE pkg.value IS NOT NULL
@@ -13696,7 +14095,8 @@ async getOnlineAppointmentReport(
         mem.value->>'name' AS item_name,
         NULLIF(mem.value->>'staff_id', '') AS item_staff_id,
         NULLIF(mem.value->>'staff_name', '') AS item_staff_name,
-        COALESCE(NULLIF(mem.value->>'price', '')::numeric, 0) AS item_price
+        COALESCE(NULLIF(mem.value->>'price', '')::numeric, 0) AS item_price,
+        '[]'::jsonb AS co_staff_ids
       FROM matched m
       LEFT JOIN LATERAL jsonb_array_elements(COALESCE(m.membership_items, '[]'::jsonb)) AS mem(value) ON TRUE
       WHERE mem.value IS NOT NULL
@@ -13713,6 +14113,12 @@ async getOnlineAppointmentReport(
           e.item_staff_name,
           NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), '')
         ) AS staff_name,
+        ARRAY[COALESCE(e.item_staff_name, NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), ''))]
+          || ARRAY(
+            SELECT NULLIF(TRIM(CONCAT(COALESCE(person.first_name, ''), ' ', COALESCE(person.last_name, ''))), '')
+            FROM jsonb_array_elements_text(e.co_staff_ids) AS extra(id)
+            JOIN staff person ON person.id::text = extra.id AND person.salon_id = $1
+          ) AS staff_names,
         pay.payment_method,
         pay.paid_amount,
         s.invoice_number
@@ -13743,6 +14149,13 @@ async getOnlineAppointmentReport(
       FROM base e
       ${outerWhereClause}
     ),
+    names_by_appointment AS (
+      SELECT f.id, STRING_AGG(DISTINCT listed.name, ', ' ORDER BY listed.name) AS staff_name
+      FROM filtered f
+      CROSS JOIN LATERAL unnest(f.staff_names) AS listed(name)
+      WHERE listed.name IS NOT NULL
+      GROUP BY f.id
+    ),
     grouped AS (
       SELECT
         e.id,
@@ -13758,13 +14171,14 @@ async getOnlineAppointmentReport(
         MIN(e.phone_number) AS client_phone,
         STRING_AGG(DISTINCT COALESCE(e.item_name, '—'), ', ' ORDER BY COALESCE(e.item_name, '—')) AS item_name,
         STRING_AGG(DISTINCT e.item_type, ', ' ORDER BY e.item_type) AS item_type,
-        STRING_AGG(DISTINCT e.staff_name, ', ' ORDER BY e.staff_name) FILTER (WHERE e.staff_name IS NOT NULL) AS staff_name,
+        MIN(n.staff_name) AS staff_name,
         MAX(e.duration_minutes) AS duration,
         SUM(COALESCE(e.item_price, e.paid_amount, 0)) AS amount,
         MIN(e.payment_method) AS payment_method,
         MIN(e.status) AS payment_status,
         MIN(e.scheduled_at) AS scheduled_at
       FROM filtered e
+      LEFT JOIN names_by_appointment n ON n.id = e.id
       GROUP BY e.id
     )
     SELECT
@@ -13828,6 +14242,7 @@ async getUpcomingAppointmentsReport(
     search?: string;
     client_ids?: string[]; staff_ids?: string[]; service_ids?: string[]; package_ids?: string[];
     statuses?: string[]; appointment_types?: string[];
+    home_service?: string;
     page?: number; limit?: number; is_export?: boolean;
   }
 ): Promise<{
@@ -13843,6 +14258,8 @@ async getUpcomingAppointmentsReport(
   // getAppointmentDetailReport's statuses filter above.
   const where = ["a.salon_id = $1", "a.scheduled_at >= NOW()"];
   let idx = 2;
+  const homeServiceCondition = homeServiceSql(filters.home_service);
+  if (homeServiceCondition) where.push(homeServiceCondition);
   if (filters.statuses && filters.statuses.length > 0) {
     where.push(`a.status::text = ANY($${idx++}::text[])`);
     values.push(filters.statuses);
@@ -13865,7 +14282,8 @@ async getUpcomingAppointmentsReport(
     values.push(filters.client_ids);
   }
   if (filters.staff_ids && filters.staff_ids.length > 0) {
-    where.push(`a.staff_id = ANY($${idx++}::uuid[])`);
+    where.push(`(a.staff_id = ANY($${idx}::uuid[]) OR ${sharedBookingStaffSql("a")} && $${idx}::uuid[])`);
+    idx++;
     values.push(filters.staff_ids);
   }
 
@@ -13970,7 +14388,7 @@ async getUpcomingAppointmentsReport(
             WHERE svc.value->>'client_package_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
           ) ids
         ), ARRAY[]::uuid[]) AS package_ids,
-        NULLIF(TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))), '') AS staff_name,
+        ${bookingStaffNamesSql("m")} AS staff_name,
         m.status AS appointment_status,
         -- Membership takes priority over package when an appointment somehow
         -- carries both, same as it would be billed (membership wallet
@@ -14013,7 +14431,6 @@ async getUpcomingAppointmentsReport(
         END AS description
       FROM matched m
       LEFT JOIN clients c ON c.id = m.client_id
-      LEFT JOIN staff st ON st.id = m.staff_id
     ),
     filtered AS (
       SELECT b.*
@@ -14076,7 +14493,7 @@ async getUpcomingAppointmentsFiltersAvailable(salonId: string): Promise<Upcoming
   const { rows: staffRows } = await safeQuery(() => pool.query(
     `SELECT DISTINCT st.id, TRIM(CONCAT(COALESCE(st.first_name, ''), ' ', COALESCE(st.last_name, ''))) AS label
      FROM appointments a
-     JOIN staff st ON st.id = a.staff_id
+     JOIN staff st ON st.id = ANY(${bookingStaffIdsSql("a")})
      WHERE a.salon_id = $1 AND a.status = 'booked' AND a.scheduled_at >= NOW()
      ORDER BY label ASC`,
     [salonId]
@@ -20153,6 +20570,7 @@ async getGuestCollectionReport(
           WHEN LOWER(COALESCE(payment_mode_raw, '')) = 'bank_transfer' THEN 'Bank Transfer'
           WHEN LOWER(COALESCE(payment_mode_raw, '')) = 'gift_card' THEN 'Wallet'
           WHEN LOWER(COALESCE(payment_mode_raw, '')) = 'split' THEN 'Online'
+          WHEN LOWER(COALESCE(payment_mode_raw, '')) = 'tabby' THEN 'Tabby'
           ELSE UPPER(COALESCE(payment_mode_raw, 'N/A'))
         END AS payment_mode,
         CASE
@@ -21931,11 +22349,14 @@ async getBalanceReceivedReport(
     appointment_staff AS (
       SELECT
         a.id AS appointment_id,
-        COALESCE(
-          NULLIF(TRIM(COALESCE(svc.value->>'staff_name', '')), ''),
-          CONCAT_WS(' ', st.first_name, st.last_name),
-          'Unknown'
-        ) AS staff_name
+        CASE WHEN cardinality(${sharedBookingStaffSql("a")}) > 0
+          THEN ${bookingStaffNamesSql("a")}
+          ELSE COALESCE(
+            NULLIF(TRIM(COALESCE(svc.value->>'staff_name', '')), ''),
+            CONCAT_WS(' ', st.first_name, st.last_name),
+            'Unknown'
+          )
+        END AS staff_name
       FROM appointments a
       LEFT JOIN LATERAL (
         SELECT svc.value
@@ -22167,10 +22588,13 @@ async getBalanceReceivedReport(
       `
       ${BALANCE_RECEIVED_BASE_CTES}
       SELECT
-        COALESCE(staff_name, 'Unknown') AS name,
-        COALESCE(SUM(amount_received), 0) AS value
+        COALESCE(CASE WHEN share.is_shared
+          THEN (SELECT NULLIF(TRIM(CONCAT_WS(' ', p.first_name, p.last_name)), '') FROM staff p WHERE p.id = share.staff_id)
+          ELSE current_period.staff_name END, 'Unknown') AS name,
+        ROUND(COALESCE(SUM(current_period.amount_received * share.fraction), 0), 2) AS value
       FROM current_period
-      GROUP BY COALESCE(staff_name, 'Unknown')
+      CROSS JOIN LATERAL ${bookingSharesSql("current_period.appointment_id")} share
+      GROUP BY 1
       ORDER BY value DESC, name ASC
       `,
       values
@@ -22745,20 +23169,21 @@ _REBOOKING_RATE_AGG(where: string, rebookingDaysIdx: number, staffIdsIdx: number
     attributed AS (
       SELECT DISTINCT
         s.id AS sale_id,
-        COALESCE(sli.staff_id, s.staff_id) AS staff_id,
+        member.staff_id,
         scored.rebooked
       FROM sales s
       JOIN clients c ON c.id = s.client_id
       LEFT JOIN sale_items sli ON sli.sale_id = s.id
+      CROSS JOIN LATERAL unnest(${lineStaffIdsSql("sli", "s.staff_id")}) AS member(staff_id)
       JOIN scored ON scored.sale_id = s.id
       -- LEFT, not inner: a staff member who has since been removed from the
       -- roster still has real historical sales attributed to them (their id
       -- lives on in sales/sale_items) -- an inner join here silently dropped
       -- every one of their visits from both total_visits and
       -- rebooked_visits, which read as the rebooking window doing nothing.
-      LEFT JOIN staff st ON st.id = COALESCE(sli.staff_id, s.staff_id)
+      LEFT JOIN staff st ON st.id = member.staff_id
       WHERE ${where} ${staffClause}
-        AND COALESCE(sli.staff_id, s.staff_id) IS NOT NULL
+        AND member.staff_id IS NOT NULL
     ),
     per_staff AS (
       SELECT

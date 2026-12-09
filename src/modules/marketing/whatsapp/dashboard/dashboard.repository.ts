@@ -15,7 +15,7 @@ export const dashboardRepository = {
     // READ implies DELIVERED, so delivered count includes READ
     const { rows: [kpi] } = await pool.query(`
   SELECT
-    COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) AS total_sent,
+    COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) AS total_sent,
     COUNT(CASE WHEN cc.status IN ('DELIVERED','READ') THEN 1 END)     AS total_delivered,
     COUNT(CASE WHEN cc.status = 'READ'               THEN 1 END)      AS total_read,
     COUNT(CASE WHEN cc.status = 'FAILED'             THEN 1 END)      AS total_failed,
@@ -54,15 +54,15 @@ export const dashboardRepository = {
     // ── Daily volume ──────────────────────────────────────────────────────
     const { rows: dailyRows } = await pool.query(`
       SELECT
-        DATE(cc.created_at)::text AS date,
+        DATE(cc.sent_at)::text    AS date,
         COUNT(*)::int             AS count
       FROM wa_campaign_contacts cc
       JOIN wa_campaigns c ON c.id = cc.campaign_id
       WHERE c.salon_id = $1
-        AND cc.created_at >= NOW() - INTERVAL '7 days'
-        AND cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED')
-      GROUP BY DATE(cc.created_at)
-      ORDER BY DATE(cc.created_at) ASC
+        AND cc.sent_at >= NOW() - INTERVAL '7 days'
+        AND cc.status IN ('SENT','DELIVERED','READ')
+      GROUP BY DATE(cc.sent_at)
+      ORDER BY DATE(cc.sent_at) ASC
     `, [salonId])
 
     const [recentCampaigns, topCampaigns, topTemplates, engagedContacts, sentToday, sentTodayFreesAt] = await Promise.all([
@@ -150,7 +150,7 @@ export const dashboardRepository = {
       SELECT
         c.id, c.name, c.status, c.created_at, c.completed_at,
         c.total_contacts,
-        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) AS sent_count,
+        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) AS sent_count,
         COUNT(CASE WHEN cc.status IN ('DELIVERED','READ') THEN 1 END) AS delivered_count,
         COUNT(CASE WHEN cc.status = 'READ'                THEN 1 END) AS read_count,
         COUNT(CASE WHEN cc.status = 'FAILED'              THEN 1 END) AS failed_count,
@@ -169,29 +169,29 @@ export const dashboardRepository = {
     const { rows } = await pool.query(`
       SELECT
         c.id, c.name, c.status, c.created_at, c.total_contacts,
-        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) AS sent_count,
+        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) AS sent_count,
         COUNT(CASE WHEN cc.status IN ('DELIVERED','READ') THEN 1 END) AS delivered_count,
         COUNT(CASE WHEN cc.status = 'READ'                THEN 1 END) AS read_count,
         COUNT(CASE WHEN cc.status = 'FAILED'              THEN 1 END) AS failed_count,
         CASE
-          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
           THEN ROUND(
             COUNT(CASE WHEN cc.status IN ('DELIVERED','READ') THEN 1 END)::numeric /
-            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) * 100, 1)
+            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) * 100, 1)
           ELSE 0
         END AS delivery_rate,
         CASE
-          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
           THEN ROUND(
             COUNT(CASE WHEN cc.status = 'READ' THEN 1 END)::numeric /
-            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) * 100, 1)
+            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) * 100, 1)
           ELSE 0
         END AS read_rate
       FROM wa_campaigns c
       LEFT JOIN wa_campaign_contacts cc ON cc.campaign_id = c.id
       WHERE c.salon_id = $1
       GROUP BY c.id, c.name, c.status, c.created_at, c.total_contacts
-      HAVING COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+      HAVING COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
       ORDER BY read_rate DESC, delivered_count DESC
       LIMIT 5
     `, [salonId])
@@ -204,14 +204,14 @@ export const dashboardRepository = {
         c.template_id,
         COALESCE(t.name, c.template_id::text)                                    AS template_name,
         COUNT(DISTINCT c.id)                                                      AS times_used,
-        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) AS total_sent,
+        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) AS total_sent,
         COUNT(CASE WHEN cc.status IN ('DELIVERED','READ') THEN 1 END)             AS total_delivered,
         COUNT(CASE WHEN cc.status = 'READ'                THEN 1 END)             AS total_read,
         CASE
-          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
           THEN ROUND(
             COUNT(CASE WHEN cc.status = 'READ' THEN 1 END)::numeric /
-            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) * 100, 1)
+            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) * 100, 1)
           ELSE 0
         END AS avg_read_rate
       FROM wa_campaigns c
@@ -222,7 +222,7 @@ export const dashboardRepository = {
       WHERE c.salon_id = $1
         AND c.template_id IS NOT NULL
       GROUP BY c.template_id, t.name
-      HAVING COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+      HAVING COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
       ORDER BY avg_read_rate DESC, total_sent DESC
       LIMIT 5
     `, [salonId])
@@ -242,7 +242,7 @@ export const dashboardRepository = {
         LEFT JOIN wa_campaign_contacts cc ON cc.campaign_id = c.id
         WHERE c.salon_id = $1 AND c.template_id IS NOT NULL
         GROUP BY c.template_id
-        HAVING COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+        HAVING COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
       ) sub
     `, [salonId])
 
@@ -251,14 +251,14 @@ export const dashboardRepository = {
         c.template_id,
         COALESCE(t.name, c.template_id::text)                                    AS template_name,
         COUNT(DISTINCT c.id)                                                      AS times_used,
-        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) AS total_sent,
+        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) AS total_sent,
         COUNT(CASE WHEN cc.status IN ('DELIVERED','READ') THEN 1 END)             AS total_delivered,
         COUNT(CASE WHEN cc.status = 'READ'                THEN 1 END)             AS total_read,
         CASE
-          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
           THEN ROUND(
             COUNT(CASE WHEN cc.status = 'READ' THEN 1 END)::numeric /
-            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) * 100, 1)
+            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) * 100, 1)
           ELSE 0
         END AS avg_read_rate
       FROM wa_campaigns c
@@ -269,7 +269,7 @@ export const dashboardRepository = {
       WHERE c.salon_id = $1
         AND c.template_id IS NOT NULL
       GROUP BY c.template_id, t.name
-      HAVING COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+      HAVING COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
       ORDER BY avg_read_rate DESC, total_sent DESC
       LIMIT $2 OFFSET $3
     `, [salonId, limit, offset])
@@ -285,12 +285,12 @@ export const dashboardRepository = {
       -- pick the most recently used non-null name
       (ARRAY_REMOVE(ARRAY_AGG(cc.name ORDER BY cc.updated_at DESC), NULL))[1] AS name,
       COUNT(CASE WHEN cc.status = 'READ' THEN 1 END)  AS campaigns_read,
-      COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) AS total_received,
+      COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) AS total_received,
       CASE
-        WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+        WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
         THEN ROUND(
           COUNT(CASE WHEN cc.status = 'READ' THEN 1 END)::numeric /
-          COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) * 100, 1)
+          COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) * 100, 1)
         ELSE 0
       END AS read_rate,
       MAX(CASE WHEN cc.status = 'READ' THEN cc.updated_at END) AS last_read_at
@@ -325,12 +325,12 @@ export const dashboardRepository = {
         '+' || REGEXP_REPLACE(cc.phone, '[^0-9]', '', 'g') AS phone,
         (ARRAY_REMOVE(ARRAY_AGG(cc.name ORDER BY cc.updated_at DESC), NULL))[1] AS name,
         COUNT(CASE WHEN cc.status = 'READ' THEN 1 END)  AS campaigns_read,
-        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) AS total_received,
+        COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) AS total_received,
         CASE
-          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) > 0
+          WHEN COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) > 0
           THEN ROUND(
             COUNT(CASE WHEN cc.status = 'READ' THEN 1 END)::numeric /
-            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ','FAILED','BLOCKED') THEN 1 END) * 100, 1)
+            COUNT(CASE WHEN cc.status IN ('SENT','DELIVERED','READ') THEN 1 END) * 100, 1)
           ELSE 0
         END AS read_rate,
         MAX(CASE WHEN cc.status = 'READ' THEN cc.updated_at END) AS last_read_at

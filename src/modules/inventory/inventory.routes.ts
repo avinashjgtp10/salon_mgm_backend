@@ -44,7 +44,9 @@ import {
     validateApproveAudit,
 } from "./product-audit.validator";
 import {
+    validateRequestId,
     validateCreateStockLedgerEntry,
+    validateCreateStockTransfer,
     validateUpdateStockLedgerEntry,
 } from "./stock-ledger.validator";
 
@@ -132,12 +134,10 @@ const viewInventoryOrConsumableUsageReport = requireAnyPermission(["view_invento
 // shared view_inventory/manage_inventory/stock_adjustment triple for this
 // section specifically (those three keys are still used by stock-movements/
 // stock-takes/stock-reconciliation — legacy routes with no nav tab of their
-// own anymore, out of scope here). Delete previously had NO staff access at
-// all (owner/admin-only role gate) — widened to ownerAdminStaff so
-// delete_stock_ledger is actually meaningful to grant.
+// own anymore, out of scope here). There is no delete: ledger entries are permanent, a mistake is corrected
+// with a Stock Adjustment.
 const viewStockLedger = requirePermission("view_stock_ledger");
 const editStockLedger = requirePermission("edit_stock_ledger");
-const deleteStockLedger = requirePermission("delete_stock_ledger");
 const stockLedgerAdjustment = requirePermission("stock_ledger_adjustment");
 
 // Product Audit now has its own independent View/Create-Perform/Approve
@@ -219,6 +219,23 @@ router.post(
     supplierPayout,
     validateCreateSupplierPayment,
     supplierPaymentsController.create
+);
+
+router.patch(
+    "/suppliers/:id/payments/:paymentId",
+    authMiddleware,
+    roleMiddleware("salon_owner", "admin", "staff"),
+    supplierPayout,
+    validateCreateSupplierPayment,
+    supplierPaymentsController.update
+);
+
+router.delete(
+    "/suppliers/:id/payments/:paymentId",
+    authMiddleware,
+    roleMiddleware("salon_owner", "admin", "staff"),
+    supplierPayout,
+    supplierPaymentsController.remove
 );
 
 router.get(
@@ -462,6 +479,15 @@ router.post(
     createOrder,
     validateCreateOrder,
     ordersController.create
+);
+
+// One call for the My Orders page: all orders + paid/pending/payment status. Same access as the Orders list.
+router.post(
+    "/orders/my-orders",
+    authMiddleware,
+    roleMiddleware("salon_owner", "admin", "staff"),
+    viewOrders,
+    ordersController.listMine
 );
 
 router.get(
@@ -887,7 +913,19 @@ router.post(
     roleMiddleware("salon_owner", "admin", "staff"),
     stockLedgerAdjustment,
     validateCreateStockLedgerEntry,
+    validateRequestId,
     stockLedgerController.create
+);
+
+// Branch-to-branch transfer: one call writes both the transfer_out and transfer_in rows. It is a kind of stock
+// adjustment, so it uses the same permission.
+router.post(
+    "/stock-ledger/transfer",
+    authMiddleware,
+    roleMiddleware("salon_owner", "admin", "staff"),
+    stockLedgerAdjustment,
+    validateCreateStockTransfer,
+    stockLedgerController.createTransfer
 );
 
 router.get(
@@ -931,14 +969,6 @@ router.put(
     editStockLedger,
     validateUpdateStockLedgerEntry,
     stockLedgerController.update
-);
-
-router.delete(
-    "/stock-ledger/:id",
-    authMiddleware,
-    roleMiddleware("salon_owner", "admin", "staff"),
-    deleteStockLedger,
-    stockLedgerController.delete
 );
 
 export default router;

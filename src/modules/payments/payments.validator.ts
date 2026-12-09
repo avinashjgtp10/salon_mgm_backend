@@ -18,6 +18,8 @@ export const validateCreatePayment = (req: Request, _res: Response, next: NextFu
             throw new AppError(400, "appointment_id must be a UUID", "VALIDATION_ERROR");
         if (!isOptionalUUID(b.client_id))
             throw new AppError(400, "client_id must be a UUID", "VALIDATION_ERROR");
+        if (!isOptionalUUID(b.collected_by_staff_id))
+            throw new AppError(400, "collected_by_staff_id must be a UUID", "VALIDATION_ERROR");
         if (typeof b.gross_amount !== "number" || b.gross_amount < 0)
             throw new AppError(400, "gross_amount is required and must be a non-negative number", "VALIDATION_ERROR");
         if (typeof b.net_amount !== "number" || b.net_amount < 0)
@@ -28,6 +30,8 @@ export const validateCreatePayment = (req: Request, _res: Response, next: NextFu
             throw new AppError(400, "ewallet_used must be a non-negative number", "VALIDATION_ERROR");
         if (typeof b.payment_method !== "string" || b.payment_method.trim().length === 0)
             throw new AppError(400, "payment_method is required", "VALIDATION_ERROR");
+        if (!isOptionalUUID(b.spin_reward_id))
+            throw new AppError(400, "spin_reward_id must be a UUID", "VALIDATION_ERROR");
         if (!isOptionalString(b.coupon_code))
             throw new AppError(400, "coupon_code must be a string", "VALIDATION_ERROR");
         if (b.status !== undefined && !VALID_STATUSES.includes(b.status))

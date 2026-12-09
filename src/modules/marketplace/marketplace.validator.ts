@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { AppError } from "../../middleware/error.middleware";
+import { normalizeCustomBookingUrl } from "../link-builder/custom-booking-url";
 
 // ─── Limits ───────────────────────────────────────────────────────────────────
 
@@ -13,8 +14,22 @@ const URL_RE  = /^https?:\/\/.+/;
 
 const isNonEmpty      = (v: unknown) => typeof v === "string" && v.trim().length > 0;
 const isOptStr        = (v: unknown) => v === undefined || v === null || typeof v === "string";
-const isOptNum        = (v: unknown) => v === undefined || v === null || (typeof v === "number" && isFinite(v));
 const isValidTime     = (v: unknown) => typeof v === "string" && TIME_RE.test(v);
+
+// ─── Booking page counts ──────────────────────────────────────────────────────
+
+// A real calendar date: 2026-02-31 matches the shape but is not one.
+const isDay = (v: unknown) =>
+  typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
+
+export const validateStatsRange = (req: Request, _res: Response, next: NextFunction) => {
+  const { from, to } = req.query;
+  if ([from, to].some((v) => v !== undefined && v !== "" && !isDay(v))) {
+    return next(new AppError(400, "from and to must be dates as YYYY-MM-DD", "VALIDATION_ERROR"));
+  }
+  return next();
+};
 
 // ─── Essentials ───────────────────────────────────────────────────────────────
 
@@ -25,17 +40,11 @@ export const validateUpsertEssentials = (req: Request, _res: Response, next: Nex
     if (!isNonEmpty(b.display_name))
       throw new AppError(400, "display_name is required", "VALIDATION_ERROR");
 
-    if (!isOptStr(b.tagline) || (typeof b.tagline === "string" && b.tagline.length > 80))
-      throw new AppError(400, "tagline must be a string of 80 characters or fewer", "VALIDATION_ERROR");
-
     if (!isOptStr(b.website) || (typeof b.website === "string" && b.website.length > 0 && !URL_RE.test(b.website)))
       throw new AppError(400, "website must be a valid URL", "VALIDATION_ERROR");
 
     if (!isOptStr(b.business_phone))
       throw new AppError(400, "business_phone must be a string", "VALIDATION_ERROR");
-
-    if (!isOptStr(b.business_phone_country_code))
-      throw new AppError(400, "business_phone_country_code must be a string", "VALIDATION_ERROR");
 
     if (b.business_email != null && (typeof b.business_email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.business_email)))
       throw new AppError(400, "business_email must be a valid email", "VALIDATION_ERROR");
@@ -99,12 +108,16 @@ export const validateUpsertBookingPolicy = (req: Request, _res: Response, next: 
       throw new AppError(400, "min_notice_hours must be a non-negative integer", "VALIDATION_ERROR");
     if (b.min_notice_hours !== undefined && b.min_notice_hours > 720)
       throw new AppError(400, "min_notice_hours cannot exceed 720 (30 days)", "VALIDATION_ERROR");
+    if (!isOptPosInt(b.min_notice_minutes) || (b.min_notice_minutes !== undefined && b.min_notice_minutes > 59))
+      throw new AppError(400, "min_notice_minutes must be a whole number from 0 to 59", "VALIDATION_ERROR");
     if (!isOptPosInt(b.cancellation_notice_hours))
       throw new AppError(400, "cancellation_notice_hours must be a non-negative integer", "VALIDATION_ERROR");
     if (!isOptPosInt(b.slot_interval_minutes))
       throw new AppError(400, "slot_interval_minutes must be a non-negative integer", "VALIDATION_ERROR");
     if (b.allow_same_day_booking !== undefined && typeof b.allow_same_day_booking !== "boolean")
       throw new AppError(400, "allow_same_day_booking must be a boolean", "VALIDATION_ERROR");
+    if (b.show_staff_on_booking_page !== undefined && typeof b.show_staff_on_booking_page !== "boolean")
+      throw new AppError(400, "show_staff_on_booking_page must be a boolean", "VALIDATION_ERROR");
     if (b.allow_multiple_services !== undefined && typeof b.allow_multiple_services !== "boolean")
       throw new AppError(400, "allow_multiple_services must be a boolean", "VALIDATION_ERROR");
 
@@ -180,32 +193,87 @@ export const validateUpsertHeadline = (req: Request, _res: Response, next: NextF
   } catch (err) { return next(err); }
 };
 
-// ─── Location ─────────────────────────────────────────────────────────────────
+// ─── Own booking link ─────────────────────────────────────────────────────────
 
-export const validateUpsertLocation = (req: Request, _res: Response, next: NextFunction) => {
+export const validateUpsertBookingUrl = (req: Request, _res: Response, next: NextFunction) => {
   try {
-    const b = req.body;
+    req.body = { custom_booking_url: normalizeCustomBookingUrl(req.body?.custom_booking_url) };
+    return next();
+  } catch (err) { return next(err); }
+};
 
-    if (!isNonEmpty(b.address_line))
-      throw new AppError(400, "address_line is required", "VALIDATION_ERROR");
+// ─── Meta Pixel ───────────────────────────────────────────────────────────────
 
-    for (const f of ["city","state","country","postal_code"]) {
-      if (!isOptStr(b[f]))
-        throw new AppError(400, `${f} must be a string`, "VALIDATION_ERROR");
+/** A Meta Pixel (dataset) ID is a plain number. Anything else, including a pasted code snippet, is refused. */
+export const META_PIXEL_ID_RE = /^\d{10,20}$/;
+
+export const validateUpsertMetaPixel = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const b = req.body ?? {};
+    if (b.meta_pixel_id !== undefined && b.meta_pixel_id !== null && typeof b.meta_pixel_id !== "string")
+      throw new AppError(400, "meta_pixel_id must be text", "VALIDATION_ERROR");
+    const id: string | null = (b.meta_pixel_id ?? "").trim() || null;
+    if (id && !META_PIXEL_ID_RE.test(id))
+      throw new AppError(400, "Enter only the Meta Pixel ID: 10 to 20 digits, not the Pixel code", "VALIDATION_ERROR");
+    if (typeof b.meta_pixel_enabled !== "boolean")
+      throw new AppError(400, "meta_pixel_enabled must be a boolean", "VALIDATION_ERROR");
+    if (typeof b.meta_pixel_require_consent !== "boolean")
+      throw new AppError(400, "meta_pixel_require_consent must be a boolean", "VALIDATION_ERROR");
+    if (b.meta_pixel_enabled && !id)
+      throw new AppError(400, "Add a Meta Pixel ID before turning tracking on", "VALIDATION_ERROR");
+    // Rebuilt so nothing else in the body (a salon_id, say) travels further.
+    req.body = {
+      meta_pixel_id: id,
+      meta_pixel_enabled: b.meta_pixel_enabled,
+      meta_pixel_require_consent: b.meta_pixel_require_consent,
+    };
+    return next();
+  } catch (err) { return next(err); }
+};
+
+// ─── Google Analytics ─────────────────────────────────────────────────────────
+
+export const GA_MEASUREMENT_ID_RE = /^G-[A-Z0-9]{4,16}$/;
+
+export const validateUpsertGoogleAnalytics = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const b = req.body ?? {};
+    if (b.ga_measurement_id !== undefined && b.ga_measurement_id !== null && typeof b.ga_measurement_id !== "string")
+      throw new AppError(400, "ga_measurement_id must be text", "VALIDATION_ERROR");
+    const id: string | null = (b.ga_measurement_id ?? "").trim().toUpperCase() || null;
+    if (id && !GA_MEASUREMENT_ID_RE.test(id))
+      throw new AppError(400, "Enter only the Measurement ID, which looks like G-XXXXXXXXXX", "VALIDATION_ERROR");
+    if (typeof b.ga_enabled !== "boolean")
+      throw new AppError(400, "ga_enabled must be a boolean", "VALIDATION_ERROR");
+    if (typeof b.ga_require_consent !== "boolean")
+      throw new AppError(400, "ga_require_consent must be a boolean", "VALIDATION_ERROR");
+    if (b.ga_enabled && !id)
+      throw new AppError(400, "Add a Measurement ID before turning tracking on", "VALIDATION_ERROR");
+    req.body = { ga_measurement_id: id, ga_enabled: b.ga_enabled, ga_require_consent: b.ga_require_consent };
+    return next();
+  } catch (err) { return next(err); }
+};
+
+// ─── Google Ads ───────────────────────────────────────────────────────────────
+
+export const validateUpsertGoogleAds = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const b = req.body ?? {};
+    for (const key of ["google_ads_tag_id", "google_ads_conversion_label"]) {
+      if (b[key] !== undefined && b[key] !== null && typeof b[key] !== "string")
+        throw new AppError(400, `${key} must be text`, "VALIDATION_ERROR");
     }
-
-    if (!isOptNum(b.latitude))
-      throw new AppError(400, "latitude must be a number", "VALIDATION_ERROR");
-
-    if (!isOptNum(b.longitude))
-      throw new AppError(400, "longitude must be a number", "VALIDATION_ERROR");
-
-    if (b.latitude != null && (b.latitude < -90 || b.latitude > 90))
-      throw new AppError(400, "latitude must be between -90 and 90", "VALIDATION_ERROR");
-
-    if (b.longitude != null && (b.longitude < -180 || b.longitude > 180))
-      throw new AppError(400, "longitude must be between -180 and 180", "VALIDATION_ERROR");
-
+    const tagId: string | null = (b.google_ads_tag_id ?? "").trim().toUpperCase() || null;
+    const label: string | null = (b.google_ads_conversion_label ?? "").trim() || null;
+    if (tagId && !/^AW-\d{6,15}$/.test(tagId))
+      throw new AppError(400, "Enter only the tag ID, which looks like AW-123456789", "VALIDATION_ERROR");
+    if (label && !/^[A-Za-z0-9_-]{4,64}$/.test(label))
+      throw new AppError(400, "Enter only the conversion label, which is the part after the slash", "VALIDATION_ERROR");
+    if (typeof b.google_ads_enabled !== "boolean")
+      throw new AppError(400, "google_ads_enabled must be a boolean", "VALIDATION_ERROR");
+    if (b.google_ads_enabled && (!tagId || !label))
+      throw new AppError(400, "Add the tag ID and conversion label before turning tracking on", "VALIDATION_ERROR");
+    req.body = { google_ads_tag_id: tagId, google_ads_conversion_label: label, google_ads_enabled: b.google_ads_enabled };
     return next();
   } catch (err) { return next(err); }
 };
@@ -310,23 +378,6 @@ export const validateUpsertFeatures = (req: Request, _res: Response, next: NextF
       b[field] = clean;
     }
 
-    return next();
-  } catch (err) { return next(err); }
-};
-
-// ─── Staff Visibility ─────────────────────────────────────────────────────────
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export const validateSetStaffVisibility = (req: Request, _res: Response, next: NextFunction) => {
-  try {
-    const { staff_id, visible } = req.body ?? {};
-    if (!isNonEmpty(staff_id) || !UUID_RE.test(staff_id.trim())) {
-      throw new AppError(400, "staff_id must be a valid UUID", "VALIDATION_ERROR");
-    }
-    if (typeof visible !== "boolean") {
-      throw new AppError(400, "visible must be a boolean", "VALIDATION_ERROR");
-    }
     return next();
   } catch (err) { return next(err); }
 };

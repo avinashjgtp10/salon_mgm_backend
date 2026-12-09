@@ -11,22 +11,25 @@ import clientActivityRoutes from "../client-activity/client-activity.super-admin
 import clientManagementRoutes from "../client-management/client-management.routes";
 import salonModulesRoutes from "../salon-modules/salon-modules.routes";
 import aiCredentialsRoutes from "../ai-credentials/ai-credentials.routes";
+import deviceClaimRoutes from "../device/device-claim.routes";
 import modulePlansRoutes from "../module-plans/module-plans.routes";
 import salonSubscriptionRoutes from "../salon-subscription/salon-subscription.routes";
 import planPricingRoutes from "../plan-pricing/plan-pricing.routes";
+import subscriptionDurationRoutes from "../subscription-durations/subscription-durations.routes";
 import countryPricingRoutes from "../plan-pricing/country-pricing.routes";
 import paymentTrackingRoutes from "../payment-tracking/payment-tracking.routes";
-import paymentGatewayRoutes from "../payment-gateway/payment-gateway.routes";
-import platformIntegrationsRoutes from "../platform-integrations/platform-integrations.routes";
+import billingIssuesRoutes from "../billing-issues/billing-issues.routes";
+import { platformAnalyticsAdminRoutes } from "../platform-analytics/platform-analytics.routes";
 import subscriptionInvoiceRoutes from "../subscription-invoices/subscription-invoices.routes";
 import clientAnnouncementsRoutes from "../client-announcements/client-announcements.routes";
 import marketingLogsRoutes from "../marketing-logs/marketing-logs.routes";
 import platformScheduledMessagesRoutes from "../platform-scheduled-messages/platform-scheduled-messages.routes";
+import { loginRateLimitCheck, countLoginOutcome } from "../../middleware/rate-limit.middleware";
 
 const router = Router();
 
 // ── Public: dedicated super-admin login (no JWT required) ────────────────────
-router.post("/login", superAdminController.login);
+router.post("/login", loginRateLimitCheck, countLoginOutcome, superAdminController.login);
 
 // ── All routes below require valid JWT + super_admin role ─────────────────────
 router.use(authMiddleware, superAdminMiddleware);
@@ -47,16 +50,19 @@ router.use("/wa-pricing", pricingSuperAdminRoutes);
 router.use("/salon-modules", salonModulesRoutes);
 // LUNOX (AI): a salon's own Cloudflare key — present = LUNOX on for that salon, absent = locked.
 router.use("/ai-credentials", aiCredentialsRoutes);
+router.use("/device-claim-codes", deviceClaimRoutes);
 router.use("/module-plans", modulePlansRoutes);
 router.use("/salon-subscription", salonSubscriptionRoutes);
 router.use("/plan-pricing", planPricingRoutes);
+// Dynamic subscription durations: the purchasable 3 / 6 / 12 month or custom options per plan, with their price and GST.
+router.use("/subscription-durations", subscriptionDurationRoutes);
 router.use("/country-pricing", countryPricingRoutes);
 // Manual customer / website payments, money added and the combined ledger (separate from Razorpay).
 router.use("/payment-tracking", paymentTrackingRoutes);
-// Platform-wide Razorpay keys (one set for all salons), stored encrypted.
-router.use("/payment-gateway", paymentGatewayRoutes);
-// Platform-wide Google sign-in + billing-email settings, secrets stored encrypted.
-router.use("/platform-integrations", platformIntegrationsRoutes);
+// Subscription payments that need a person: parked payments, charges after cancellation, failed stops, refunds.
+router.use("/billing-issues", billingIssuesRoutes);
+// SalonOx's own Google Analytics Measurement ID.
+router.use("/platform-analytics", platformAnalyticsAdminRoutes);
 router.use("/subscription-invoices", subscriptionInvoiceRoutes);
 // Client Announcements: picks the platform salon and copies salon owners into its client list.
 router.use("/client-announcements", clientAnnouncementsRoutes);

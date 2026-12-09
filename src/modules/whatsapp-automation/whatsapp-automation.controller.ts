@@ -89,38 +89,6 @@ export const whatsappAutomationController = {
     } catch (err) { next(err) }
   },
 
-  // ── Global Template Management (SalonOx Admin Only) ───────────────────────
-
-  // GET /api/v1/wa-automation/templates
-  async getAllTemplates(_req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const templates = await whatsappAutomationService.getAllTemplates()
-      sendSuccess(res, 200, templates, 'Automation templates fetched')
-    } catch (err) { next(err) }
-  },
-
-  // PUT /api/v1/wa-automation/templates/:eventType
-  // Body: { template_name, language }
-  async updateTemplate(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const eventType    = req.params.eventType as AutomationEventType
-      const { template_name, language } = req.body
-      const updated = await whatsappAutomationService.updateTemplate(eventType, template_name, language ?? 'en')
-      sendSuccess(res, 200, updated, 'Template updated')
-    } catch (err) { next(err) }
-  },
-
-  // PATCH /api/v1/wa-automation/templates/:eventType/toggle
-  // Body: { is_active }
-  async toggleTemplate(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const eventType = req.params.eventType as AutomationEventType
-      const { is_active } = req.body
-      const updated = await whatsappAutomationService.toggleTemplate(eventType, is_active)
-      sendSuccess(res, 200, updated, `Template ${is_active ? 'enabled' : 'disabled'}`)
-    } catch (err) { next(err) }
-  },
-
   // ── Test / Manual Trigger (Dev Only) ─────────────────────────────────────
   // POST /api/v1/wa-automation/run-job/:jobName
   // jobName: birthday | pending-payment | package-expiring-7d | package-expiring-24h |
@@ -139,12 +107,6 @@ export const whatsappAutomationController = {
       switch (job) {
         case 'scheduled-due-tick':
           await waScheduledMessagesService.runDueTick(); break
-        case 'scheduled-group-b-preview':
-          await Promise.allSettled([
-            waScheduledMessagesService.upsertGroupBPreview('we_miss_you_30d'),
-            waScheduledMessagesService.upsertGroupBPreview('we_miss_you_60d'),
-            waScheduledMessagesService.upsertGroupBPreview('we_miss_you_90d'),
-          ]); break
         default:
           return next(new AppError(400, `Unknown job: ${job}`, 'VALIDATION_ERROR'))
       }

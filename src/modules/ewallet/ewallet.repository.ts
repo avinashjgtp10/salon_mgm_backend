@@ -1,5 +1,7 @@
+import type { PoolClient } from "pg";
 import pool from "../../config/database";
 import { EwalletLedgerEntry, EwalletLedgerType } from "./ewallet.types";
+import { markGiftCredit, markGiftSpend } from "./ewallet.gift";
 
 export const ewalletRepository = {
   async getBalance(clientId: string): Promise<number> {
@@ -24,10 +26,12 @@ export const ewalletRepository = {
     note?: string;
     paymentMethod?: string;
     createdBy?: string;
-  }): Promise<number> {
-    const { clientId, salonId, type, delta, sourceType, sourceId, note, paymentMethod, createdBy } = params;
+    /** On a credit: how much of it is gift card money already counted in Total Sale. */
+    giftAmount?: number;
+  }, db: PoolClient | typeof pool = pool): Promise<number> {
+    const { clientId, salonId, type, delta, sourceType, sourceId, note, paymentMethod, createdBy, giftAmount } = params;
 
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `UPDATE clients
        SET ewallet_balance = GREATEST(0, ewallet_balance + $1)
        WHERE id = $2
@@ -36,12 +40,18 @@ export const ewalletRepository = {
     );
     const balanceAfter = Number(rows[0]?.ewallet_balance) || 0;
 
-    await pool.query(
+    const { rows: entry } = await db.query(
       `INSERT INTO ewallet_ledger
          (client_id, salon_id, type, amount, balance_after, source_type, source_id, note, payment_method, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING id`,
       [clientId, salonId, type, delta, balanceAfter, sourceType ?? null, sourceId ?? null, note ?? null, paymentMethod ?? null, createdBy ?? null],
     );
+    if (delta < 0) {
+      await markGiftSpend(db, { ledgerId: entry[0]?.id, clientId, amount: -delta, paymentId: sourceType === "payment" ? sourceId ?? null : null });
+    } else if (giftAmount) {
+      await markGiftCredit(db, entry[0]?.id, Math.min(giftAmount, delta));
+    }
 
     return balanceAfter;
   },

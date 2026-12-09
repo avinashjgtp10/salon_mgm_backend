@@ -51,7 +51,7 @@ export const clientPackagesController = {
   async delete(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const salonId = getSalonId(req);
-      await clientPackagesService.delete(req.params.id as string, salonId);
+      await clientPackagesService.delete(req.params.id as string, salonId, (req as any).user?.userId ?? null);
       return sendSuccess(res, 200, null, "Client package deleted successfully");
     } catch (e) { return next(e); }
   },

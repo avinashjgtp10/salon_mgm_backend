@@ -32,19 +32,18 @@ interface Config {
     db: number;
   };
 
-  jwt: {
-    secret: string;
-    expiresIn: string;
-    refreshSecret: string;
-    refreshExpiresIn: string;
-  };
-
   cors: {
     allowedOrigins: string[];
   };
 
   frontend: {
     url: string;
+  };
+
+  googleMaps: {
+    // Browser key for the Maps JavaScript API. Served to the web app by GET /api/v1/public/maps-config,
+    // so it is public by design: restrict it in Google Cloud to our domains (HTTP referrers) and APIs.
+    browserKey: string;
   };
 
   // Publicly-reachable URL for links handed to external services (e.g. WhatsApp
@@ -127,19 +126,16 @@ const config: Config = {
     db: parseInt(process.env.REDIS_DB || '0'),
   },
 
-  jwt: {
-    secret: process.env.JWT_SECRET || 'your-secret-key',
-    expiresIn: process.env.JWT_EXPIRES_IN || '15m',
-    refreshSecret: process.env.REFRESH_TOKEN_SECRET || 'your-refresh-secret',
-    refreshExpiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
-  },
-
   cors: {
     allowedOrigins: (process.env.ALLOWED_ORIGINS || 'http://localhost:3001').split(','),
   },
 
   frontend: {
     url: process.env.FRONTEND_URL || 'http://localhost:3001',
+  },
+
+  googleMaps: {
+    browserKey: (process.env.GOOGLE_MAPS_API_KEY || '').trim(),
   },
 
   publicBaseUrl: (process.env.PUBLIC_BASE_URL || process.env.APP_BASE_URL || '').replace(/\/$/, ''),

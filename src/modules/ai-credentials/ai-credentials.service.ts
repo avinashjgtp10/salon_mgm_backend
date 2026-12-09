@@ -7,8 +7,9 @@ import { isModuleLocked } from "../../middleware/moduleLock.middleware";
 import { decryptSecret, encryptSecret, secretBoxConfigured } from "./secret-box";
 
 // Per-salon Cloudflare Workers AI credentials for LUNOX. A salon WITH a row has LUNOX; a salon without one doesn't
-// (buttons stay visible, clicking shows the "Upgrade your plan" popup). The token is stored encrypted and is never
-// returned by any API — only whether it is set and its last 4 characters.
+// (buttons stay visible, clicking shows the "Upgrade your plan" popup). The token is stored encrypted. The status
+// response only says whether it is set and its last 4 characters; the full token is returned solely by the Super
+// Admin "reveal" route (GET /super-admin/ai-credentials/:salonId/token).
 
 export type SalonAiCredentials = { accountId: string; apiToken: string };
 
@@ -24,7 +25,7 @@ const CACHE_TTL_MS = 60_000;
 const cache = new Map<string, { creds: SalonAiCredentials | null; expiresAt: number }>();
 let warnedMissingTable = false;
 
-// Local development only: a developer's backend often shares the dev database but not the server's JWT_SECRET, so it
+// Local development only: a developer's backend often shares the dev database but not the server's AI_CREDENTIALS_KEY, so it
 // can't decrypt the saved tokens. LUNOX_LOCAL_CF_ACCOUNT_ID + LUNOX_LOCAL_CF_API_TOKEN in a local .env.local (never set
 // on a server, ignored when NODE_ENV=production) are used instead, without touching the shared salon_ai_credentials rows.
 let warnedLocalOverride = false;
@@ -141,12 +142,12 @@ export const aiCredentialsService = {
         try {
             return { api_token: decryptSecret(rows[0].cf_api_token_enc) };
         } catch {
-            throw new AppError(409, "The saved token can't be read any more (the server's JWT_SECRET changed). Paste the token again and save.", "AI_TOKEN_UNREADABLE");
+            throw new AppError(409, "The saved token can't be read any more (the server's encryption key changed). Paste the token again and save.", "AI_TOKEN_UNREADABLE");
         }
     },
 
     async set(salonId: string, body: { account_id?: unknown; api_token?: unknown }, changedBy: string) {
-        if (!secretBoxConfigured()) throw new AppError(503, "The server has no JWT_SECRET to encrypt keys with, so they can't be stored safely yet.", "AI_NOT_CONFIGURED");
+        if (!secretBoxConfigured()) throw new AppError(503, "The server has no encryption key, so they can't be stored safely yet.", "AI_NOT_CONFIGURED");
         const accountId = String(body.account_id ?? "").trim();
         const apiToken = String(body.api_token ?? "").trim();
         if (!/^[a-f0-9]{32}$/i.test(accountId)) throw new AppError(400, "Account ID should be the 32-character id from the Cloudflare dashboard.", "VALIDATION_ERROR");

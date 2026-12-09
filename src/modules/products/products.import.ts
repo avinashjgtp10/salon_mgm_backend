@@ -862,7 +862,8 @@ export const productsImportService = {
                             } as any)
                             : await productsRepository.create(
                                 productData,
-                                salonId
+                                salonId,
+                                requesterUserId
                             );
 
                         // Register the newly created product so a later row in

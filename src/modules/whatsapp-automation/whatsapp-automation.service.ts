@@ -4,13 +4,13 @@
 
 import { maskPhone } from '../utils/mask.util';
 import logger from '../../config/logger'
+import { phoneRuleForDialCode } from '../../config/phoneRules'
 import { whatsappMetaApi } from '../marketing/whatsapp/shared/whatsapp.api'
 import { configRepository } from '../marketing/whatsapp/config/config.repository'
 import { whatsappAutomationRepository } from './whatsapp-automation.repository'
 import { waScheduledMessagesRepository } from './wa-scheduled-messages.repository'
 import { notificationChannelsService } from '../notification-channels/notification-channels.service'
 import {
-  AutomationEventType,
   AutomationTriggerPayload,
   TriggerOutcome,
   UpdateSalonAutomationSettingBody,
@@ -24,7 +24,11 @@ export function formatPhone(phone: string, countryCode?: string | null): string 
   const digits = phone.replace(/\D/g, '')
   if (countryCode) {
     const cc = countryCode.replace(/\D/g, '')
-    if (digits.startsWith(cc)) return digits
+    // A national number can itself begin with the dial code's digits (India: 91xxxxxxxx with +91). Where the national
+    // length is fixed, a number of exactly that length has no dial code on it yet.
+    const rule = phoneRuleForDialCode(cc)
+    const isNational = rule.minLength === rule.nationalLength && digits.length === rule.nationalLength
+    if (digits.startsWith(cc) && !isNational) return digits
     return cc + digits
   }
   // Default to India if no country code provided
@@ -263,20 +267,6 @@ export const whatsappAutomationService = {
     return true
   },
 
-  // ── Admin: Template Management ────────────────────────────────────────────
-
-  async getAllTemplates() {
-    return whatsappAutomationRepository.findAllTemplates()
-  },
-
-  async updateTemplate(eventType: AutomationEventType, templateName: string, language: string) {
-    return whatsappAutomationRepository.updateTemplateName(eventType, templateName, language)
-  },
-
-  async toggleTemplate(eventType: AutomationEventType, isActive: boolean) {
-    return whatsappAutomationRepository.toggleTemplate(eventType, isActive)
-  },
-
   // ── Salon: Automation Settings ────────────────────────────────────────────
 
   async getSalonSettings(salonId: string) {
@@ -299,13 +289,10 @@ export const whatsappAutomationService = {
   // ── Scheduler Jobs ────────────────────────────────────────────────────────
 
   // package_expiring_7d/24h, membership_expiring_7d/24h,
-  // package_appointment_reminder_24h, service_reminder_24h, birthday_wishes,
-  // we_miss_you_30/60/90d, new_year_campaign, pending_payment_reminder — all
-  // moved to the Scheduled Templates system (see wa-scheduled-messages.
-  // service.ts). Package/membership/appointment/birthday events are now
-  // scheduled as real rows the moment their source entity is created; the
-  // condition-based ones (pending payment, we-miss-you) are a 1-day rolling
-  // preview upserted nightly. The actual send for all of them now goes
+  // package_appointment_reminder_24h, service_reminder_24h, birthday_wishes —
+  // all moved to the Scheduled Templates system (see wa-scheduled-messages.
+  // service.ts). They are scheduled as real rows the moment their source
+  // entity is created. The actual send for all of them now goes
   // through waScheduledMessagesService.runDueTick(), not this file — do not
   // re-add per-event run*() methods here for any SCHEDULABLE_EVENTS member,
   // it would double-send alongside the new path.

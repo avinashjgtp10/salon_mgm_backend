@@ -49,6 +49,8 @@ export type AppointmentServiceConsumableRow = {
 };
 
 export type InventoryTransactionParams = {
+  /** How this movement appears in the Stock Ledger. Left out = "usage"/"return" for consumable use, "adjustment_out"/"adjustment_in" otherwise. */
+  ledger?: { type?: import("./stock-ledger.types").StockLedgerTransactionType; reason?: string | null };
   reason: InventoryTransactionReason;
   items: InventoryTransactionItem[];
   salonId: string;
@@ -61,4 +63,6 @@ export type InventoryTransactionParams = {
   // zero — a future retail migration onto this engine would pass true here
   // to preserve that, not because floor-at-zero is the right default.
   allowNegative?: boolean;
+  /** When the stock really moved, for a sale dated in the past (Quick Sale on an earlier date). Left out = now. */
+  occurredAt?: Date | string;
 };

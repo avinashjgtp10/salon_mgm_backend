@@ -1,3 +1,5 @@
+import { assertStockForBill } from '../inventory/sale-stock';
+import { oneStockBillAtATime } from '../inventory/stock-bill-queue';
 import { paymentsRepository } from './payments.repository';
 import { couponsRepository } from '../coupons/coupons.repository';
 import { appointmentsRepository } from '../appointments/appointments.repository';
@@ -7,9 +9,11 @@ import { paymentMethodsService } from '../payment-methods/payment-methods.servic
 import { membershipsRepository } from '../memberships/memberships.repository';
 import { clientMembershipsService } from '../client-memberships/client-memberships.service';
 import { redemptionOtpService } from '../redemption-otp/redemption-otp.service';
+import { spinRedemption } from '../spin-wheel/spin-wheel.redemption';
 import { clientMembershipsRepository } from '../client-memberships/client-memberships.repository';
 import { autoCreatePackagesForBill } from '../transactions/package-autocreate.helper';
 import { rewardPointsRepository } from '../reward-points/reward-points.repository';
+import { reapplyRefundPoints } from '../refunds/refunds.points';
 import { ewalletRepository } from '../ewallet/ewallet.repository';
 import { referralRepository } from '../referral/referral.repository';
 import { CreatePaymentBody, Payment } from './payments.types';
@@ -159,6 +163,10 @@ async function applyMembershipDiscountForBooking(
 }
 
 export const paymentsService = {
+  async getCollectors(appointmentId: string, salonId: string) {
+    return paymentsRepository.findCollectorsByAppointment(appointmentId, salonId);
+  },
+
 
   /**
    * Records a payment. For an appointment payment, the appointment's payment
@@ -175,7 +183,15 @@ export const paymentsService = {
    */
   async create(data: CreatePaymentBody, requesterUserId?: string, options: { posPaymentRequestId?: string } = {}): Promise<Payment> {
     const otp: { clientId?: string } = {};
-    const payment = await paymentsService.createInner(data, requesterUserId, options, otp);
+    const pay = () => paymentsService.createInner(data, requesterUserId, options, otp);
+    const bill = data.appointment_id ? await appointmentsRepository.findById(data.appointment_id) : null;
+    const products = (bill?.product_items ?? []).filter((p: any) => p.product_id);
+    // A bill with products: one at a time per salon, checked first, so a refusal leaves no payment behind and the next
+    // payment sees what this one took. A Payment Machine payment isn't refused here: the client has already been charged.
+    const payment = !products.length ? await pay() : await oneStockBillAtATime(data.salon_id, async () => {
+      if (!options.posPaymentRequestId) await assertStockForBill(pool, data.salon_id, data.appointment_id!, products);
+      return pay();
+    });
     // Client OTP is single-use: a payment that redeemed under a verified code uses it up, so the next redemption asks again.
     if (otp.clientId) await redemptionOtpService.consume(data.salon_id, otp.clientId).catch(() => undefined);
     return payment;
@@ -189,6 +205,13 @@ export const paymentsService = {
       throw new AppError(400, 'A Payment Machine payment must belong to an appointment', 'VALIDATION_ERROR');
     }
     const body: CreatePaymentBody = posPaymentRequestId ? { ...clean, pos_payment_request_id: posPaymentRequestId } : clean;
+
+    // The collector is only a note on the payment, so a bad id is dropped rather than refused: a machine
+    // payment is recorded after the client has already paid.
+    if (body.collected_by_staff_id && !(await paymentsRepository.isSalonStaff(String(body.collected_by_staff_id), body.salon_id))) {
+      logger.warn('Collected By is not a staff member of this salon, not saved', { salonId: body.salon_id, staffId: body.collected_by_staff_id });
+      delete body.collected_by_staff_id;
+    }
 
     // A payment method that has been switched off can't take new money (history
     // keeps its name; this only guards the new payment). Built-ins are checked
@@ -227,9 +250,12 @@ export const paymentsService = {
         if (already) return already;
       }
       await assertNoBlockingPosPayment(body.appointment_id, body.salon_id, { excludeRequestId: posPaymentRequestId });
+      // Spin the Wheel: marks the reward used on this bill and sets its discount, under the same lock.
+      const undoSpin = await spinRedemption.applyToPayment(body, !!posPaymentRequestId);
       try {
         return await paymentsService.recordPayment(body, requesterUserId, lock.release);
       } catch (err: any) {
+        await undoSpin().catch(() => undefined);
         // Belt-and-braces: the unique index refused a second row for the same
         // machine transaction (e.g. another server process) — return the one that exists.
         if (posPaymentRequestId && err?.code === '23505' && err?.constraint === 'payments_pos_payment_request_id_key') {
@@ -1185,6 +1211,15 @@ export const paymentsService = {
       } catch (err: any) {
         logger.warn('[payments] reward earn ledger write failed:', err?.message ?? err);
       }
+      // The rest of a part-paid bill that already has a refund: take back the
+      // refunded share of what was just earned.
+      if (data.appointment_id) {
+        try {
+          await reapplyRefundPoints(data.appointment_id);
+        } catch (err: any) {
+          logger.warn('[payments] reward take-back for refunded bill failed:', err?.message ?? err);
+        }
+      }
     }
 
     // ── Refer & Earn: credit the referrer's wallet once the referred client's
@@ -1275,6 +1310,7 @@ export const paymentsService = {
                 await appointmentConsumablesService.completeAppointment({
                   rows: pendingConsumableRows, salonId: data.salon_id, branchId,
                   bookingId: data.appointment_id, userId: requesterUserId,
+                  scheduledAt: appt?.scheduled_at,
                 }, txClient);
                 await txClient.query('COMMIT');
                 // The stock change is only visible to the alert check now that it has
@@ -1352,11 +1388,13 @@ export const paymentsService = {
           return Math.max(0, unitPrice * q - lineTotal);
         };
 
-        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; name: string; quantity: number; unit_price: number; discount_amount: number; tax_amount?: number; taxable_amount?: number }> = [
+        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; co_staff_ids?: string[]; staff_shares?: Record<string, number>; name: string; quantity: number; unit_price: number; discount_amount: number; tax_amount?: number; taxable_amount?: number }> = [
           ...(appt.services || []).map((s, i) => ({
             item_type: 'service' as const,
             item_id: s.service_id,
             staff_id: s.staff_id || undefined,
+            co_staff_ids: (s as any).co_staff_ids,
+            staff_shares: (s as any).staff_shares,
             name: s.name || 'Service',
             quantity: itemQty(s),
             unit_price: Number(s.price) || 0,
@@ -1412,6 +1450,8 @@ export const paymentsService = {
         }
 
         const { sale, items: saleItemsForEvents, wasIdempotentReuse } = await recordTransaction({
+          stock_shortfall: 'clamp', // the payment is already saved
+          created_by: requesterUserId ?? null,
           salon_id: data.salon_id,
           client_id: data.client_id,
           appointment_id: data.appointment_id,
@@ -1577,11 +1617,13 @@ export const paymentsService = {
     // change), just for package sessions instead.
     if (data.appointment_id && data.status === 'completed' && appt && isPackagePayment) {
       try {
-        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; name: string; quantity: number; unit_price: number; discount_amount: number }> = [
+        const items: Array<{ item_type: 'service' | 'package' | 'product' | 'membership'; item_id?: string; staff_id?: string; co_staff_ids?: string[]; staff_shares?: Record<string, number>; name: string; quantity: number; unit_price: number; discount_amount: number }> = [
           ...(appt.services || []).map((s) => ({
             item_type: 'service' as const,
             item_id: s.service_id,
             staff_id: s.staff_id || undefined,
+            co_staff_ids: (s as any).co_staff_ids,
+            staff_shares: (s as any).staff_shares,
             name: s.name || 'Service',
             quantity: Number(s.quantity) || Number((s as any).qty) || 1,
             unit_price: Number(s.price) || 0,
@@ -1600,6 +1642,8 @@ export const paymentsService = {
 
         if (items.length > 0) {
           const { sale } = await recordTransaction({
+            stock_shortfall: 'clamp',
+            created_by: requesterUserId ?? null,
             salon_id: data.salon_id,
             client_id: data.client_id,
             appointment_id: data.appointment_id,
@@ -1759,8 +1803,12 @@ export const paymentsService = {
     return Object.keys(extras).length ? { ...payment, ...extras } : payment;
   },
 
-  async getByAppointmentId(appointmentId: string): Promise<Payment | null> {
-    return paymentsRepository.findByAppointmentId(appointmentId);
+  /** Latest payment on this salon's appointment; null if the bill has none yet. */
+  async getByAppointmentId(appointmentId: string, salonId: string): Promise<Payment | null> {
+    // 404 rather than 403, so another salon can't learn that the record exists
+    if (!(await paymentsRepository.isSalonAppointment(appointmentId, salonId)))
+      throw new AppError(404, 'Appointment not found', 'NOT_FOUND');
+    return paymentsRepository.findByAppointmentIdForSalon(appointmentId, salonId);
   },
 
   async listBySalon(salonId: string): Promise<Payment[]> {

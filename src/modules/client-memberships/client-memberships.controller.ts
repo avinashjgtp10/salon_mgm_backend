@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { clientMembershipsService } from './client-memberships.service';
+import { bulkAssignMemberships } from './client-memberships.bulk';
 import { redemptionOtpService } from '../redemption-otp/redemption-otp.service';
 import { sendSuccess } from '../utils/response.util';
 import { AppError } from '../../middleware/error.middleware';
@@ -47,6 +48,14 @@ export const clientMembershipsController = {
     } catch (e) { return next(e); }
   },
 
+  async bulkAssign(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const salonId = getSalonId(req);
+      const data = await bulkAssignMemberships(salonId, req.body?.items);
+      return sendSuccess(res, 200, data, 'Memberships assigned');
+    } catch (e) { return next(e); }
+  },
+
   async consume(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const salonId = getSalonId(req);
@@ -86,7 +95,7 @@ export const clientMembershipsController = {
   async delete(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const salonId = getSalonId(req);
-      await clientMembershipsService.delete(req.params.id as string, salonId);
+      await clientMembershipsService.delete(req.params.id as string, salonId, (req as any).user?.userId ?? null);
       return sendSuccess(res, 200, null, 'Client membership deleted successfully');
     } catch (e) { return next(e); }
   },

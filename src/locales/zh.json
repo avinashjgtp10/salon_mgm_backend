@@ -19,6 +19,8 @@
       "quick": "快速销售"
     },
     "method": {
+      "online": "在线支付",
+      "split": "分开支付",
       "cash": "现金",
       "card": "银行卡",
       "upi": "UPI",
@@ -72,6 +74,7 @@
     "yourReferralCode": "您的推荐码",
     "referralEarnings": "推荐收益",
     "apptDetails": "预约详情",
+    "staffLeaveBy": "员工出发时间",
     "staff": "员工",
     "staffName": "员工：{{name}}",
     "paymentMethod": "付款方式",
@@ -270,6 +273,10 @@
       "title": "预约已取消"
     },
     "appointmentLine": "{{client}} — {{date}} {{time}}",
+    "homeServiceLeaveBy": "上门服务：请在 {{leaveBy}} 前出发（预约时间 {{time}}，{{date}}）",
+    "homeServiceClientTime": "{{time}}（上门服务，我们的员工将于 {{leaveBy}} 出发）",
+    "homeServiceRemovedTitle": "已从上门服务中移除",
+    "homeServiceRemovedBody": "{{staff}} 已不再负责：{{client}}，{{date}} {{time}}。无需前往。",
     "paymentComplete": {
       "title": "付款完成"
     },

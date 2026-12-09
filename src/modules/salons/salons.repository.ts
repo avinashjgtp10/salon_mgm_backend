@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import pool from "../../config/database";
+import { safeColumns } from "../../config/sql-columns";
 import { CreateSalonBody, UpdateSalonBody, Salon } from "./salons.types";
 import { invalidateSalonCurrency } from "../../config/currency";
 import { invalidateSalonLanguage } from "../../config/language";
@@ -363,6 +364,7 @@ const SALON_CLEAR_DATA_TABLES = [
   "marketplace_bookings", "marketplace_booking_settings", "marketplace_features",
   "marketplace_images", "marketplace_locations", "marketplace_working_hours",
   "marketplace_listings", "marketplace_profiles",
+  "booking_page_visits",
 
   // Branches (operational locations, not onboarding config)
   "branch_holidays", "branch_timings", "branch_owner_salons", "branches",
@@ -475,9 +477,25 @@ const SALON_SELECT_WITH_OWNER_CONTACT = `
            s.address, s.address_line2, s.city, s.state, s.country, s.pincode, s.timezone,
            s.currency, s.business_category, s.gst_registration_type, s.created_at, s.updated_at,
            -- Read tolerantly: until Migration/add_salon_language.sql runs there is no column, and that must not break salons.
-           COALESCE(to_jsonb(s) ->> 'language', 'en') AS language
+           COALESCE(to_jsonb(s) ->> 'language', 'en') AS language,
+           -- Same tolerance for Migration/add_salon_coordinates.sql. NUMERIC
+           -- would arrive as a string anyway, so the text form loses nothing.
+           to_jsonb(s) ->> 'latitude'  AS latitude,
+           to_jsonb(s) ->> 'longitude' AS longitude,
+           to_jsonb(s) ->> 'place_id'  AS place_id
     FROM salons s
 `;
+
+// Columns the salon update may write. is_active, owner_id and the counters are deliberately absent.
+const EDITABLE_SALON_COLUMNS = [
+    "business_name", "business_type", "business_category", "slug", "description", "logo_url", "banner_url",
+    "email", "phone", "additional_phones", "website_url", "google_review_url",
+    "gst_number", "pan_number", "gst_registration_type",
+    "address", "address_line2", "city", "state", "country", "pincode",
+    "timezone", "currency", "language", "location_type", "team_type", "team_size", "onboarding_completed",
+    "latitude", "longitude", "place_id",
+    "bank_account_holder", "bank_account_number", "bank_account_type", "bank_branch", "bank_ifsc", "bank_name",
+];
 
 export const salonsRepository = {
     async findById(id: string): Promise<Salon | null> {
@@ -532,9 +550,10 @@ export const salonsRepository = {
             `INSERT INTO salons (
         owner_id, business_name, business_type, slug, description,
         logo_url, banner_url, email, phone, website_url, gst_number, pan_number,
-        address, address_line2, city, state, country, pincode
+        address, address_line2, city, state, country, pincode,
+        latitude, longitude, place_id
       )
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
       RETURNING *`,
             [
                 ownerId,
@@ -555,13 +574,17 @@ export const salonsRepository = {
                 data.state ?? null,
                 data.country ?? null,
                 data.pincode ?? null,
+                data.latitude ?? null,
+                data.longitude ?? null,
+                data.place_id ?? null,
             ]
         );
 
         return rows[0];
     },
 
-    async update(id: string, patch: UpdateSalonBody): Promise<Salon> {
+    async update(id: string, body: UpdateSalonBody): Promise<Salon> {
+        const patch = safeColumns(body, { allow: EDITABLE_SALON_COLUMNS });
         const keys = Object.keys(patch) as (keyof UpdateSalonBody)[];
 
         // Nothing to update → return current

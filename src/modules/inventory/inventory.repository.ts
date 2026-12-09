@@ -1,4 +1,9 @@
 import pool from "../../config/database";
+import { stockQty, writeStockLedger } from "./stock-ledger.write";
+import { setDeductedQty, tracksDeductedQty } from "./usage-stock";
+import { EDITABLE_SUPPLIER_COLUMNS } from "./inventory.types";
+import { assertSalonLinks } from "./salon-links";
+import { AppError } from "../../middleware/error.middleware";
 import {
     Supplier, CreateSupplierBody, UpdateSupplierBody, SupplierWithBalance,
     StockMovement, CreateStockMovementBody, ListStockMovementsFilters,
@@ -39,15 +44,19 @@ const BALANCE_JOINS = `
              -- (this one included, oldest-first) exceed the supplier's total
              -- payments — i.e. the payment pool hasn't reached this order yet.
              COUNT(*) FILTER (WHERE cumulative_total > total_paid) AS pending_order_count,
-             MIN(purchase_date) FILTER (WHERE cumulative_total > total_paid) AS earliest_unpaid_date
+             MIN(due_on) FILTER (WHERE cumulative_total > total_paid) AS earliest_unpaid_date
         FROM (
-          SELECT p.supplier_id, p.purchase_date, p.total_amount,
+          SELECT p.supplier_id, p.total_amount,
+                 -- due after the order's payment terms, else the supplier's (none = on the bill date)
+                 p.purchase_date + COALESCE(o.payment_terms_days, sup.payment_terms_days, 0)::int AS due_on,
                  COALESCE(pay.total_paid, 0) AS total_paid,
                  SUM(p.total_amount) OVER (
                    PARTITION BY p.supplier_id
                    ORDER BY p.purchase_date, p.created_at
                  ) AS cumulative_total
             FROM purchases p
+            LEFT JOIN orders o ON o.id = p.order_id
+            LEFT JOIN suppliers sup ON sup.id = p.supplier_id
             LEFT JOIN (
               SELECT supplier_id, SUM(amount) AS total_paid
                 FROM supplier_payments
@@ -124,7 +133,7 @@ export const suppliersRepository = {
         let idx = 2;
 
         if (filters?.search) {
-            conditions.push(`(s.name ILIKE $${idx} OR s.first_name ILIKE $${idx} OR s.last_name ILIKE $${idx} OR s.email ILIKE $${idx})`);
+            conditions.push(`(s.name ILIKE $${idx} OR s.first_name ILIKE $${idx} OR s.last_name ILIKE $${idx} OR s.email ILIKE $${idx} OR s.contact_person ILIKE $${idx} OR s.mobile_number ILIKE $${idx})`);
             values.push(`%${filters.search}%`);
             idx++;
         }
@@ -243,7 +252,7 @@ export const suppliersRepository = {
     },
 
     async update(id: string, patch: UpdateSupplierBody, salonId: string): Promise<Supplier> {
-        const keys = Object.keys(patch) as (keyof UpdateSupplierBody)[];
+        const keys = (Object.keys(patch) as (keyof UpdateSupplierBody)[]).filter((k) => EDITABLE_SUPPLIER_COLUMNS.has(k));
         if (keys.length === 0) {
             const { rows } = await pool.query(
                 `SELECT * FROM suppliers WHERE id = $1 AND salon_id = $2`, [id, salonId]
@@ -270,6 +279,20 @@ export const suppliersRepository = {
 
     async delete(id: string, salonId: string): Promise<void> {
         await pool.query(`DELETE FROM suppliers WHERE id = $1 AND salon_id = $2`, [id, salonId]);
+    },
+
+    /** How many records of each kind still point at this supplier (all FK blockers for delete). */
+    async countDependents(id: string): Promise<{ payments: number; bills: number; orders: number; products: number }> {
+        const { rows } = await pool.query(
+            `SELECT
+                (SELECT COUNT(*)::int FROM supplier_payments WHERE supplier_id = $1) AS payments,
+                (SELECT COUNT(*)::int FROM purchases WHERE supplier_id = $1) AS bills,
+                (SELECT COUNT(*)::int FROM orders WHERE supplier_id = $1) AS orders,
+                (SELECT COUNT(*)::int FROM product_suppliers WHERE supplier_id = $1)
+                  + (SELECT COUNT(*)::int FROM supplier_products WHERE supplier_id = $1) AS products`,
+            [id]
+        );
+        return rows[0];
     },
 };
 
@@ -325,26 +348,52 @@ export const stockMovementsRepository = {
     },
 
     async create(data: CreateStockMovementBody, createdBy: string, salonId: string): Promise<StockMovement> {
-        // Verify product belongs to this salon
-        const { rows: prodRows } = await pool.query(
-            `SELECT id FROM products WHERE id = $1 AND salon_id = $2`, [data.product_id, salonId]
-        );
-        if (!prodRows.length) throw new Error("Product not found in this salon");
+        // "adjustment" and "transfer" don't say which way stock goes, so they can't be applied here.
+        if (data.movement_type !== "in" && data.movement_type !== "out") {
+            throw new AppError(400, "Use the Stock Ledger for adjustments and transfers", "USE_STOCK_LEDGER");
+        }
+        await assertSalonLinks(salonId, { branches: [data.branch_id], suppliers: [data.supplier_id] });
+        const change = data.movement_type === "in" ? data.quantity : -data.quantity;
 
-        const { rows } = await pool.query(
-            `INSERT INTO stock_movements (
+        // Stock, movement and Stock Ledger entry are saved together or not at all.
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            const { rows: prodRows } = await client.query(
+                `SELECT COALESCE(amount, 0) AS amount FROM products WHERE id = $1 AND salon_id = $2 FOR UPDATE`,
+                [data.product_id, salonId]
+            );
+            if (!prodRows.length) throw new AppError(404, "Product not found", "PRODUCT_NOT_FOUND");
+            const balanceAfter = stockQty(Number(prodRows[0].amount) + change);
+            if (change < 0 && balanceAfter < 0) throw new AppError(400, "Quantity exceeds current stock", "QUANTITY_EXCEEDS_STOCK");
+
+            const { rows } = await client.query(
+                `INSERT INTO stock_movements (
         branch_id, product_id, supplier_id,
         movement_type, quantity, unit_price, total_amount,
         notes, created_by
       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-            [
-                data.branch_id, data.product_id, data.supplier_id ?? null,
-                data.movement_type, data.quantity,
-                data.unit_price ?? null, data.total_amount ?? null,
-                data.notes ?? null, createdBy,
-            ]
-        );
-        return rows[0];
+                [
+                    data.branch_id, data.product_id, data.supplier_id ?? null,
+                    data.movement_type, data.quantity,
+                    data.unit_price ?? null, data.total_amount ?? null,
+                    data.notes ?? null, createdBy,
+                ]
+            );
+            await client.query(`UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2`, [balanceAfter, data.product_id]);
+            await writeStockLedger(client, {
+                salonId, productId: data.product_id, branchId: data.branch_id, type: change > 0 ? "adjustment_in" : "adjustment_out",
+                quantity: change, balanceAfter, reference: "Stock movement", notes: data.notes ?? null,
+                supplierId: data.supplier_id ?? null, createdBy,
+            });
+            await client.query("COMMIT");
+            return rows[0];
+        } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+        } finally {
+            client.release();
+        }
     },
 };
 
@@ -355,7 +404,7 @@ export const stockReconciliationRepository = {
      * Fetch all products for the salon joined with their saved reconciliation
      * data and aggregated consumable usage totals.
      */
-    async list(branchId: string, salonId: string, search?: string, categoryId?: string): Promise<StockReconciliationRow[]> {
+    async list(branchId: string, salonId: string, search?: string, categoryId?: string, dateFrom?: string, dateTo?: string): Promise<StockReconciliationRow[]> {
         const conditions: string[] = [
             `p.salon_id = $1`,
         ];
@@ -372,6 +421,25 @@ export const stockReconciliationRepository = {
         }
 
         const where = conditions.join(" AND ");
+
+        // Optional usage period. Goes in the JOIN's ON clause (not WHERE) so
+        // products with no usage in the range still come back with 0.
+        const usageDateConds: string[] = [];
+        if (dateFrom) {
+            usageDateConds.push(`cu.created_at >= $${idx++}::date`);
+            values.push(dateFrom);
+        }
+        if (dateTo) {
+            usageDateConds.push(`cu.created_at < ($${idx++}::date + interval '1 day')`);
+            values.push(dateTo);
+        }
+        const usageDateSql = usageDateConds.length ? ` AND ${usageDateConds.join(" AND ")}` : "";
+        // The saved adjustment (sr.adjust_consumable) is an all-time figure, so
+        // it is ignored when a period is selected: Adjusted = usage in range.
+        const hasRange = usageDateConds.length > 0;
+        const sumExpr = `SUM(CASE WHEN cu.direction = 'return' THEN -cu.qty ELSE cu.qty END)`;
+        const adjustedSql = hasRange ? `COALESCE(${sumExpr}, 0)` : `COALESCE(sr.adjust_consumable, ${sumExpr}, 0)`;
+        const diffSql = hasRange ? `0` : `COALESCE(sr.adjust_consumable, 0) - COALESCE(${sumExpr}, 0)`;
 
         const { rows } = await pool.query(
             `SELECT
@@ -400,16 +468,16 @@ export const stockReconciliationRepository = {
                          ELSE COALESCE(p.amount, 0) END)                     AS stock_difference,
                ROUND(COALESCE(p.amount, 0) * COALESCE(p.retail_price::numeric, 0), 2) AS stock_value,
                COALESCE(SUM(CASE WHEN cu.direction = 'return' THEN -cu.qty ELSE cu.qty END), 0)                AS actual_consumable,
-               COALESCE(sr.adjust_consumable, SUM(CASE WHEN cu.direction = 'return' THEN -cu.qty ELSE cu.qty END), 0) AS adjust_consumable,
+               ${adjustedSql} AS adjust_consumable,
                COALESCE(p.measure_unit, '—')                                 AS unit,
-               COALESCE(sr.adjust_consumable, 0) - COALESCE(SUM(CASE WHEN cu.direction = 'return' THEN -cu.qty ELSE cu.qty END), 0) AS consumable_difference,
+               ${diffSql} AS consumable_difference,
                COALESCE(sr.remark, '')                                        AS remark
              FROM products p
              LEFT JOIN service_categories c   ON c.id = p.category_id
              LEFT JOIN stock_reconciliation sr
                     ON sr.product_id = p.id AND sr.branch_id = $2
              LEFT JOIN consumable_usage cu
-                    ON cu.product_id = p.id AND cu.branch_id = $2
+                    ON cu.product_id = p.id AND cu.branch_id = $2${usageDateSql}
              WHERE ${where}
              GROUP BY p.id, c.name, p.amount, p.bottle_size, p.retail_price, p.measure_unit,
                       sr.adjust_stock, sr.adjust_consumable, sr.remark
@@ -428,6 +496,7 @@ export const consumableUsageRepository = {
         try {
             await client.query("BEGIN");
 
+            const tracked = await tracksDeductedQty(client);
             let recorded = 0;
             for (const item of body.items) {
                 // Verify product belongs to this salon; lock the row so a
@@ -446,10 +515,10 @@ export const consumableUsageRepository = {
                 // instead (see inventory-transactions.repository.ts), which
                 // stamps source='appointment_complete'/'appointment_adjustment'
                 // so reports can tell the two apart.
-                await client.query(
+                const { rows: usageRows } = await client.query(
                     `INSERT INTO consumable_usage
                        (salon_id, branch_id, product_id, booking_id, qty, unit, used_by, direction, source)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'deduct', 'manual')`,
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'deduct', 'manual') RETURNING id`,
                     [
                         salonId, body.branch_id, item.product_id,
                         body.booking_id ?? null, item.qty,
@@ -458,20 +527,30 @@ export const consumableUsageRepository = {
                 );
 
                 // Reduce actual stock — GREATEST prevents negative qty
-                await client.query(
+                const { rows: changed } = await client.query(
                     `UPDATE products
-                     SET amount = GREATEST(amount - $1, 0), updated_at = NOW()
-                     WHERE id = $2 AND salon_id = $3`,
+                     SET amount = GREATEST(amount - $1, LEAST(amount, 0)), updated_at = NOW()
+                     WHERE id = $2 AND salon_id = $3
+                     RETURNING amount`,
                     [item.qty, item.product_id, salonId]
                 );
+                const balanceAfter = Number(changed[0].amount) || 0;
+                // What really left stock: less than what was used when there wasn't enough.
+                const deducted = stockQty(Math.max(0, (Number(prodRows[0].amount) || 0) - balanceAfter));
+                if (tracked) await setDeductedQty(client, usageRows[0]?.id, deducted);
+                await writeStockLedger(client, {
+                    salonId, productId: item.product_id, branchId: body.branch_id, type: "usage",
+                    quantity: balanceAfter - (Number(prodRows[0].amount) || 0), balanceAfter,
+                    reference: "Consumable usage", notes: body.booking_id ? `booking ${body.booking_id}` : null, createdBy: userId,
+                });
 
                 // Audit trail in stock_movements
-                await client.query(
+                if (deducted > 0) await client.query(
                     `INSERT INTO stock_movements
                        (branch_id, product_id, movement_type, quantity, notes, created_by)
                      VALUES ($1, $2, 'out', $3, $4, $5)`,
                     [
-                        body.branch_id, item.product_id, item.qty,
+                        body.branch_id, item.product_id, deducted,
                         `Consumable used in appointment${body.booking_id ? ` (booking ${body.booking_id})` : ''}`,
                         userId,
                     ]
@@ -588,7 +667,7 @@ export const stockTakeRepository = {
                      WHERE product_id = $1 AND branch_id = $2`,
                     [item.product_id, params.branch_id]
                 );
-                const currentQty = parseInt(stockRows[0].current_qty, 10);
+                const currentQty = parseFloat(stockRows[0].current_qty); // a part quantity must not be cut off
                 const diff = item.actual_qty - currentQty;
 
                 if (diff !== 0) {
@@ -614,10 +693,22 @@ export const stockTakeRepository = {
                     // Inventory's "Available" column shows (products.amount),
                     // which is what every other stock-writing flow (Purchase,
                     // Add Stock, appointment consumption) updates directly.
+                    // Locked, so the ledger's "before" is the stock at the very moment it is replaced.
+                    const { rows: locked } = await client.query(
+                        `SELECT COALESCE(amount, 0) AS amount FROM products WHERE id = $1 AND salon_id = $2 FOR UPDATE`,
+                        [item.product_id, params.salonId]
+                    );
+                    if (!locked.length) continue;
                     await client.query(
                         `UPDATE products SET amount = $1, updated_at = NOW() WHERE id = $2 AND salon_id = $3`,
                         [item.actual_qty, item.product_id, params.salonId]
                     );
+                    const change = item.actual_qty - Number(locked[0].amount);
+                    await writeStockLedger(client, {
+                        salonId: params.salonId, productId: item.product_id, branchId: params.branch_id,
+                        type: change > 0 ? "audit_adjustment_in" : "audit_adjustment_out", quantity: change, balanceAfter: item.actual_qty,
+                        reference: "Stock take", reason: item.notes ?? params.notes ?? "Stock take adjustment", createdBy: params.created_by,
+                    });
                 }
             }
 

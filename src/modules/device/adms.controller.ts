@@ -1,18 +1,22 @@
 import { Request, Response } from "express";
 import { deviceService } from "./device.service";
 import logger from "../../config/logger";
+import { AppError } from "../../middleware/error.middleware";
+import { normalizeIp } from "./device.security";
 
 // ── ADMS Protocol Controller ───────────────────────────────────────────────────
 // Handles ZKTeco / ESSL / Realtime / Biomax biometric machine push protocol.
 // Machines are configured with server URL pointing to this backend.
-// No JWT auth — devices identify themselves by serial number (SN query param).
+// No JWT: a machine names itself with its serial number (SN) and its punches are accepted only
+// from an address on that device's allow-list (see device.security.ts).
 
 function getSN(req: Request): string {
     return String(req.query.SN || req.query.sn || "").trim().toUpperCase();
 }
 
 function getIP(req: Request): string {
-    return String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "");
+    // req.ip honours "trust proxy"; the raw X-Forwarded-For header can be set to anything by the caller
+    return normalizeIp(req.ip || req.socket.remoteAddress || "");
 }
 
 // ── Handshake + keepalive ──────────────────────────────────────────────────────
@@ -78,6 +82,10 @@ export async function admsDataPush(req: Request, res: Response) {
         const count = await deviceService.processAttLog(sn, body, ip);
         res.type("text/plain").send(`OK: ${count}`);
     } catch (err) {
+        if (err instanceof AppError && err.statusCode === 403) {
+            res.type("text/plain").status(403).send("ERROR: device not authorised");
+            return;
+        }
         logger.error("ADMS: processAttLog error", { err });
         res.type("text/plain").send("OK: 0");
     }

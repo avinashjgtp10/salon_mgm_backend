@@ -1,11 +1,13 @@
 import { AppError } from "../../middleware/error.middleware";
 import { v4 as uuid } from "uuid";
 import logger from "../../config/logger";
+import redis from "../../config/redis";
+import { configRepository } from "../marketing/whatsapp/config/config.repository";
 import { whatsappAutomationRepository } from "./whatsapp-automation.repository";
 import { whatsappAutomationService } from "./whatsapp-automation.service";
 import { AutomationEventType, PURCHASE_EVENTS, PLATFORM_EVENTS, CAPTION_ONLY_EVENTS } from "./whatsapp-automation.types";
 import { getPlatformSalonId } from "../client-announcements/platform-salon";
-import { isPurchaseEventType, validateNamedPlaceholders, toMetaNumberedBody, daysRemainingValue, variablesForLiveBody, DefaultPurchaseEventType, EVENT_VARIABLE_NAMES } from "./wa-automation-defaults";
+import { DEFAULT_PURCHASE_TEMPLATES, isPurchaseEventType, validateNamedPlaceholders, toMetaNumberedBody, daysRemainingValue, variablesForLiveBody, DefaultPurchaseEventType, EVENT_VARIABLE_NAMES } from "./wa-automation-defaults";
 import { submitBodyOnlyTemplate, syncBodyOnlyTemplateStatus } from "../marketing/whatsapp/shared/template-submission.helper";
 import { submitBillReceiptTemplate, sendBillReceiptTemplateMessage, buildSampleReceiptPdf } from "./wa-bill-receipt-template.helper";
 import { salonsRepository } from "../salons/salons.repository";
@@ -26,7 +28,7 @@ const TEST_SAMPLE_VALUES: Record<string, string> = {
     feedback_line: "We'd love your feedback: https://feedback.salonox.com/f/abc123",
     amount_used: "500", points_earned: "50", total_points: "320",
     referred_customer_name: "Rahul Verma", reward: "100", points_used: "50", remaining_points: "270",
-    referral_code: "SAMPLE10", opening_date: "25 Sep 2026", opening_time: "9:00 AM", opening_amount: "500",
+    referral_code: "SAMPLE10", offer: "10% off", coupon_code: "DIWALI7KQ2", opening_date: "25 Sep 2026", opening_time: "9:00 AM", opening_amount: "500",
     closing_date: "25 Sep 2026", closing_time: "9:00 PM",
     collection_breakdown: "Cash: 500.00 | Card: 300.00 | UPI: 200.00",
     total_collection: "1,000", expenses: "100", in_store_cash: "400",
@@ -49,11 +51,24 @@ function isMetaDeletedError(err: any): boolean {
     return status === 404 || status === 400 && (msg.includes("does not exist") || msg.includes("unsupported get request") || msg.includes("nonexisting"));
 }
 
+// Automatic submissions in progress on this server, by salon and message.
+const submitting = new Map<string, Promise<void>>();
+
 export const waPurchaseTemplatesService = {
     async list(salonId: string) {
         // SalonOx's own owner-facing messages are listed (and seeded) for the platform salon only.
         const isPlatformSalon = (await getPlatformSalonId().catch(() => null)) === salonId;
-        return whatsappAutomationRepository.findAllSalonPurchaseTemplates(salonId, isPlatformSalon);
+        // Opening Message Settings sends the Spin the Wheel, Gift Card and Coupon Code messages for approval if they haven't gone yet.
+        // Done before the list is read, so the page shows the new status straight away.
+        await Promise.all((["spin_reward_code", "gift_card_code", "coupon_code"] as const).map((event) => this.autoSubmit(salonId, event).catch(() => undefined)));
+        const rows = await whatsappAutomationRepository.findAllSalonPurchaseTemplates(salonId, isPlatformSalon);
+        // Meta can re-categorize a template we submitted as UTILITY to MARKETING, which is billed higher and limited per
+        // recipient. The category Meta approved (category) is shown next to the one we asked for (expected_category).
+        return rows.map((row) => {
+            const expected = isPurchaseEventType(row.event_type) ? DEFAULT_PURCHASE_TEMPLATES[row.event_type].category : null;
+            const actual = (row as { category?: string | null }).category ?? null;
+            return { ...row, expected_category: expected, category_changed: row.status === "APPROVED" && !!expected && !!actual && actual !== expected };
+        });
     },
 
     // Called once, fire-and-forget, right after a salon finishes WhatsApp
@@ -85,6 +100,26 @@ export const waPurchaseTemplatesService = {
 
         logger.info(`[WA-TRACE] submitAllDefaults for salon ${salonId}: ${submitted.length} submitted, ${skipped.length} skipped, ${failed.length} failed`);
         return { submitted, skipped, failed };
+    },
+
+    // Submits a message that is still an untouched draft. Does nothing without a connected WhatsApp, and a short lock
+    // stops two page loads sending it twice. Throws Meta's reason if Meta refuses it.
+    async autoSubmit(salonId: string, eventType: AutomationEventType): Promise<void> {
+        const config = await configRepository.findBySalonId(salonId);
+        if (!config?.phone_number_id || !config?.access_token) return;
+        const existing = await whatsappAutomationRepository.findOrSeedSalonPurchaseTemplate(salonId, eventType);
+        if (existing.status !== "DRAFT" || !existing.body_text?.trim()) return;
+        // Two requests arriving together share the one submission, so both see its result.
+        const key = `wa-auto-submit:${salonId}:${eventType}`;
+        let running = submitting.get(key);
+        if (!running) {
+            running = (async () => {
+                if (!(await redis.set(key, "1", "EX", 60, "NX"))) return;
+                await this.submitForApproval(salonId, eventType);
+            })().finally(() => submitting.delete(key));
+            submitting.set(key, running);
+        }
+        await running;
     },
 
     // "Send Test" — fires the salon's own LIVE approved template at an
@@ -165,6 +200,10 @@ export const waPurchaseTemplatesService = {
         const existing = await whatsappAutomationRepository.findOrSeedSalonPurchaseTemplate(salonId, eventType);
         if (existing.status === "APPROVED") {
             return whatsappAutomationRepository.upsertPendingBodyText(salonId, eventType, bodyText.trim());
+        }
+        if (existing.status === "PENDING") {
+            if (existing.body_text?.trim() === bodyText.trim()) return existing;
+            throw new AppError(400, "This message is waiting for Meta's approval. You can edit it once Meta has replied.", "TEMPLATE_PENDING");
         }
         return whatsappAutomationRepository.upsertDraftTemplate(salonId, eventType, bodyText.trim());
     },

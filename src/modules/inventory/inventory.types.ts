@@ -91,6 +91,18 @@ export type CreateSupplierBody = {
 // immutable thereafter — never part of the writable body.
 export type UpdateSupplierBody = Partial<CreateSupplierBody>;
 
+/** The only columns an update may write. Request field names are never put into SQL unless they are listed here. */
+export const EDITABLE_SUPPLIER_COLUMNS: ReadonlySet<string> = new Set<keyof CreateSupplierBody>([
+    "name", "description", "first_name", "last_name", "mobile_country_code", "mobile_number", "telephone_country_code",
+    "telephone_number", "email", "website", "street", "suburb", "city", "state", "zip_code", "country", "same_as_physical",
+    "postal_street", "postal_suburb", "postal_city", "postal_state", "postal_zip_code", "postal_country", "is_active",
+    "supplier_type", "contact_person", "address", "gstin", "pan", "business_registration_number", "payment_terms_days",
+    "credit_limit", "bank_account_holder_name", "bank_name", "bank_account_number", "bank_ifsc_code", "notes",
+]);
+
+/** Set by the server. A client that sends a saved record back has these dropped, so they can never be changed. */
+export const SERVER_SUPPLIER_FIELDS = ["id", "salon_id", "supplier_code", "created_by", "created_at", "updated_at"];
+
 // ─── Supplier balance (derived from purchases − supplier_payments) ───────────
 
 export type SupplierPaymentStatus = "paid" | "due" | "overdue";
@@ -126,11 +138,18 @@ export type CreateSupplierPaymentBody = {
     payment_date: string;
     payment_method: PayoutMethod;
     note?: string;
+    /** The bills (purchase ids) this payment is for. Leave out to pay the supplier's balance, oldest bills first. */
+    purchase_ids?: string[];
 };
+
+/** How a payment was split over the bills it was made for. */
+export type PaymentAllocation = { purchase_id: string; amount: number };
 
 export type ListSupplierPaymentsFilters = {
     page?: number;
     limit?: number;
+    /** Only payments that were allocated to these bills (one purchase order's bills). */
+    purchase_ids?: string[];
 };
 
 // ─── Stock Movement ──────────────────────────────────────────────────────────

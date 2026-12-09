@@ -19,6 +19,8 @@
       "quick": "빠른 판매"
     },
     "method": {
+      "online": "온라인 결제",
+      "split": "분할 결제",
       "cash": "현금",
       "card": "카드",
       "upi": "UPI",
@@ -72,6 +74,7 @@
     "yourReferralCode": "내 추천 코드",
     "referralEarnings": "추천 수익",
     "apptDetails": "예약 상세",
+    "staffLeaveBy": "직원 출발 시간",
     "staff": "직원",
     "staffName": "직원: {{name}}",
     "paymentMethod": "결제 수단",
@@ -270,6 +273,10 @@
       "title": "예약 취소"
     },
     "appointmentLine": "{{client}} — {{date}} {{time}}",
+    "homeServiceLeaveBy": "방문 서비스: {{leaveBy}}까지 출발하세요 (예약 {{time}}, {{date}})",
+    "homeServiceClientTime": "{{time}} (방문 서비스, 직원이 {{leaveBy}}에 출발합니다)",
+    "homeServiceRemovedTitle": "방문 서비스에서 제외됨",
+    "homeServiceRemovedBody": "{{staff}}님은 더 이상 담당이 아닙니다: {{client}}, {{date}} {{time}}. 방문할 필요가 없습니다.",
     "paymentComplete": {
       "title": "결제 완료"
     },

@@ -162,6 +162,11 @@ export const configService = {
     const existingBefore = await configRepository.findBySalonId(salonId)
     const wasConfiguredBefore = !!existingBefore?.phone_number_id
 
+    const connectionChanged = !!existingBefore && (
+      (existingBefore.phone_number_id ?? '') !== (cleanBody.phone_number_id ?? '') ||
+      (existingBefore.waba_id ?? '') !== (cleanBody.waba_id ?? '')
+    )
+
     let saved: Awaited<ReturnType<typeof configRepository.upsert>>
     try {
       saved = await configRepository.upsert(salonId, cleanBody as any)
@@ -176,9 +181,20 @@ export const configService = {
       throw err
     }
 
+    // A different phone number / WABA: forget the old verified tick (and number) so the screen asks for a new test.
+    if (connectionChanged) {
+      await configRepository.markUnverified(salonId)
+      saved = { ...saved, is_verified: false, display_phone: null } as typeof saved
+    }
+
     // ── Auto-register webhook with Meta ───────────────────────────────────────
     // Re-fetch so we have the full config including any previously saved secrets
     const fullConfig = await configRepository.findBySalonId(salonId)
+    // What the admin is told: saving the credentials works even when Meta refuses the webhook, but it must not look done.
+    const webhook: { registered: boolean; error: string | null } = {
+      registered: false,
+      error: 'App ID, App Secret, Access Token and Verify Token are all needed to register the webhook with Meta.',
+    }
 
     if (
       fullConfig?.app_id &&
@@ -205,7 +221,11 @@ export const configService = {
         })
 
         logger.info(`✅ Webhook registered: ${callbackUrl} for salon ${salonId}`)
+        webhook.registered = true
+        webhook.error = null
       } catch (err: any) {
+        const metaMsg = err?.response?.data?.error?.error_user_msg ?? err?.response?.data?.error?.message ?? err?.message
+        webhook.error = String(metaMsg ?? 'Meta did not accept the webhook registration.')
         logger.warn(
           `⚠️  Webhook auto-registration failed for salon ${salonId}: ${err?.message}`,
           { response: err?.response?.data }
@@ -230,6 +250,8 @@ export const configService = {
         ? saved.access_token.slice(0, 8) + '••••••••'
         : null,
       app_secret: saved.app_secret ? '••••••••' : null,
+      webhook,
+      connection_changed: connectionChanged,
     }
   },
 
@@ -262,14 +284,14 @@ export const configService = {
       config.access_token,
       config.waba_id
     )
-    // fetchPhoneNumberLimits returns daily_limit: 0 when every Meta lookup
-    // fails — don't let a transient failure wipe out a known-good limit
+    // Nothing came back (dead token, Meta unreachable): change nothing rather than record a healthy, verified number.
+    if (limits.daily_limit <= 0 && !limits.quality_rating) return config
     const resolvedLimit = limits.daily_limit > 0 ? limits.daily_limit : config.daily_limit
 
     return configRepository.setVerified(
       salonId,
       (await withDisplayPhone(salonId, config)).display_phone ?? '',
-      limits.quality_rating,
+      limits.quality_rating ?? config.quality_rating,
       resolvedLimit
     )
   },
@@ -296,14 +318,14 @@ export const configService = {
     await configRepository.setVerified(
       salonId,
       d.display_phone_number,
-      d.quality_rating ?? limits.quality_rating ?? 'GREEN',
+      d.quality_rating ?? limits.quality_rating ?? config.quality_rating ?? 'GREEN',
       resolvedLimit
     )
 
     return {
       success:       true,
       tier:          String(resolvedLimit),
-      qualityRating: d.quality_rating ?? limits.quality_rating ?? 'GREEN',
+      qualityRating: d.quality_rating ?? limits.quality_rating ?? config.quality_rating ?? 'GREEN',
     }
   },
 }

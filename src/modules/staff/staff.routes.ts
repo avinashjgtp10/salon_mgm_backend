@@ -192,7 +192,10 @@ router.get("/:id",    auth, ownerAdminStaff, requirePermission("view_team"), sta
 router.get("/:id/permissions",   auth, ownerAdminStaff, requirePermission("view_team"), requireAnyPermission(["view_roles", "manage_roles"]), staffPermissionsController.getEffective);
 router.patch("/:id/permissions", auth, ownerAdmin, requirePermission("manage_roles"), staffPermissionsController.setOverrides);
 router.patch("/:id/role",        auth, ownerAdmin, requirePermission("manage_roles"), staffPermissionsController.assignRole);
-router.patch("/:id",  auth, ownerAdminStaff, editStaff, validateUpdateStaff, staffController.update);
+// This route can also create blocked times (body.blocked_times), which needs Manage Blocked Day too.
+const manageEmbeddedBlocks = (req: Request, res: Response, next: NextFunction) =>
+  req.body?.blocked_times === undefined ? next() : manageBlockedDay(req, res, next);
+router.patch("/:id",  auth, ownerAdminStaff, editStaff, manageEmbeddedBlocks, validateUpdateStaff, staffController.update);
 router.patch("/:id/activate",   auth, ownerAdminStaff, deactivateStaff, staffController.activate);
 router.patch("/:id/deactivate", auth, ownerAdminStaff, deactivateStaff, staffController.deactivate);
 router.delete("/:id", auth, ownerAdminStaff, deleteStaffPerm, staffController.delete);

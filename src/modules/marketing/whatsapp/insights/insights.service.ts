@@ -8,7 +8,6 @@ import pool from '../../../../config/database'
 import { AppError } from '../../../../middleware/error.middleware'
 import { configRepository } from '../config/config.repository'
 import logger from '../../../../config/logger'
-import { getSalonCurrency } from '../../../../config/currency'
 
 const WA_BASE_URL    = process.env.WA_BASE_URL    ?? 'https://graph.facebook.com'
 const WA_API_VERSION = process.env.WA_API_VERSION ?? 'v22.0'
@@ -46,10 +45,21 @@ const isFatal = (e: any) => {
   return d.code === 190 || d.status === 401 || [4, 17, 32, 613, 80008].includes(d.code as number) || d.status === 429
 }
 
+// Meta is slow and rate-limits this: the same salon asking again for the same period within a few minutes gets the last
+// complete answer. Only answers with no errors are kept.
+const CACHE_MS = 5 * 60 * 1000
+const MAX_WORK_MS = 60_000
+const cache = new Map<string, { at: number; data: any }>()
+
 export const insightsService = {
 
   async getInsights(salonId: string, daysRaw: number) {
-    const days = Math.min(Math.max(Math.round(daysRaw) || 30, 1), 90)
+    // Meta serves 90 days at most and rejects a start right on that edge, so 90 is answered as 89 (and says so).
+    const days = Math.min(Math.max(Math.round(daysRaw) || 30, 1), 89)
+    const cacheKey = `${salonId}:${days}`
+    const hit = cache.get(cacheKey)
+    if (hit && Date.now() - hit.at < CACHE_MS) return hit.data
+    const startedAt = Date.now()
     const config = await configRepository.findBySalonId(salonId)
     if (!config) throw new AppError(400, 'WhatsApp is not connected for this salon', 'WA_NOT_CONFIGURED')
 
@@ -63,11 +73,14 @@ export const insightsService = {
 
     // ── Currency of the account (prices come back as bare numbers) ───────────
     // If Meta cannot tell us, the salon's own currency is the closest guess (not a hardcoded one: a UAE salon must not see rupees).
-    let currency: string = await getSalonCurrency(salonId)
+    // Meta's amounts are in the account's own billing currency, which may differ from the salon's. When Meta does not say,
+    // the currency is left unknown (null) rather than labelling Meta's numbers with the salon's currency.
+    let currency: string | null = null
     try {
       const r = await http.get(base, { headers, params: { fields: 'currency' } })
       if (r.data?.currency) currency = String(r.data.currency)
-    } catch { /* keep the salon's currency */ }
+    } catch { /* currency stays unknown */ }
+    if (!currency) errors.push('Currency: Meta did not say which currency this account is billed in, so amounts are shown without a currency symbol.')
 
     // ── What Meta billed ──────────────────────────────────────────────────────
     const byCategory: Record<string, { volume: number; cost: number; freeVolume: number }> = {}
@@ -155,6 +168,10 @@ export const insightsService = {
     let lastFailure: any = null
     outer:
     for (let i = 0; i < ids.length; i += 10) {
+      if (Date.now() - startedAt > MAX_WORK_MS) {
+        errors.push(`Templates: Meta was slow, so only the first ${i} of ${ids.length} templates are shown. Try again in a minute.`)
+        break
+      }
       const batch = ids.slice(i, i + 10)
       try {
         await fetchLenient(batch)
@@ -182,7 +199,7 @@ export const insightsService = {
       .filter((t) => t.sent > 0)
       .sort((a, b) => b.sent - a.sent)
 
-    return {
+    const result = {
       days, currency, start, end,
       totals: { cost: totalCost, billableVolume, freeVolume, volume: billableVolume + freeVolume },
       byCategory: Object.entries(byCategory).map(([category, v]) => ({ category, ...v })).sort((a, b) => b.cost - a.cost),
@@ -190,5 +207,7 @@ export const insightsService = {
       templates,
       errors,
     }
+    if (errors.length === 0) cache.set(cacheKey, { at: Date.now(), data: result })
+    return result
   },
 }

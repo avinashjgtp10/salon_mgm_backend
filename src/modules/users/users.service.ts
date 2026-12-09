@@ -10,6 +10,8 @@ import { rolesRepository } from "../roles/roles.repository";
 import { salonsService } from "../salons/salons.service";
 
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // A user's WhatsApp Alerts list: the primary users.phone plus up to this many numbers in total.
 const MAX_ALERT_NUMBERS = 5;
 
@@ -143,6 +145,22 @@ export const usersService = {
     }
 
     return toSafeUser(user);
+  },
+
+  // GET /users/:id. Only a platform admin may read any user; everyone else is limited to themselves and the people of
+  // their own salon. An unrelated user gets the same 404 as a missing one, so ids can't be probed.
+  async getByIdFor(requester: { userId: string; role?: string; salonId?: string | null }, id: string) {
+    const allowed =
+      requester.role === "admin" ||
+      requester.userId === id ||
+      (UUID_RE.test(id) && (await usersRepo.belongsToCallerSalon(id, requester.userId, requester.salonId ?? null)));
+
+    if (!allowed) {
+      logger.warn(`User lookup refused - not in the caller's salon`, { id, byUserId: requester.userId });
+      throw new AppError(404, "User not found", "USER_NOT_FOUND");
+    }
+
+    return this.getById(id);
   },
 
   async update(id: string, input: UpdateUserInput) {

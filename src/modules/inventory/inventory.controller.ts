@@ -310,7 +310,12 @@ export const stockReconciliationController = {
 
             logger.debug("GET /inventory/stock-reconciliation called", { branchId, salonId });
 
-            const rows = await stockReconciliationService.list({ branchId, salonId, search, categoryId });
+            const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+            const dateFrom = typeof req.query.date_from === "string" && dateRe.test(req.query.date_from) ? req.query.date_from : undefined;
+            const dateTo = typeof req.query.date_to === "string" && dateRe.test(req.query.date_to) ? req.query.date_to : undefined;
+            if (dateFrom && dateTo && dateTo < dateFrom) throw new AppError(400, "date_to must be on or after date_from", "VALIDATION_ERROR");
+
+            const rows = await stockReconciliationService.list({ branchId, salonId, search, categoryId, dateFrom, dateTo });
             sendSuccess(res, 200, rows, "Stock reconciliation fetched successfully");
         } catch (err) { next(err); }
     },

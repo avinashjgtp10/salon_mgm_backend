@@ -3,6 +3,7 @@ import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { appointmentsService } from "../appointments/appointments.service";
 import { attendanceService } from "../attendance/attendance.service";
+import type { PunchPosition } from "../attendance/attendance.types";
 import { staffAttendanceState, staffSelfCheckIn, staffSelfCheckOut, staffSelfStartBreak, staffSelfCompletePendingCheckOut, staffSelfBulkCheckOut } from "../attendance/staffAttendance.service";
 import { notificationsService } from "../notifications/notifications.service";
 import {
@@ -64,24 +65,51 @@ const serviceStaffIds = (services: unknown): string[] => {
   }
   if (!Array.isArray(list)) return [];
   return list
-    .map((service) => (service && typeof service === "object" ? (service as { staff_id?: unknown }).staff_id : null))
+    .flatMap((service) => {
+      if (!service || typeof service !== "object") return [];
+      const { staff_id, co_staff_ids } = service as { staff_id?: unknown; co_staff_ids?: unknown };
+      return [staff_id, ...(Array.isArray(co_staff_ids) ? co_staff_ids : [])];
+    })
     .filter((id): id is string | number => id !== null && id !== undefined)
     .map(String);
 };
 
 // Location captured by the app at the punch: the address text, or the raw
 // coordinates when no address could be resolved. Anything else is ignored.
-const punchLocation = (body: unknown): string | null => {
+function selectedPunchTime(value: unknown, now: Date): Date {
+  if (value === undefined) return now;
+  const time = typeof value === "string" ? new Date(value) : null;
+  if (!time || !Number.isFinite(time.getTime()) || time.toISOString() !== value || time > now) {
+    throw new AppError(400, "Choose a valid time at or before the current time.", "INVALID_PUNCH_TIME");
+  }
+  return time;
+}
+
+// Where the app says the staff member was at the punch: the coordinates, and
+// the address text its own geocoder made of them.
+//
+// The coordinates are the part worth keeping, because they can be measured
+// against the salon's own position - the only way to answer whether someone
+// punched in at work. The text is whatever the device managed to resolve,
+// which is sometimes nothing, so it still falls back to the coordinates and
+// check_in_location stays populated exactly as it was before.
+const punchPosition = (body: unknown): PunchPosition => {
   const input = (body && typeof body === "object" ? body : {}) as {
     location?: unknown; latitude?: unknown; longitude?: unknown;
   };
-  const text = typeof input.location === "string" ? input.location.trim() : "";
-  if (text) return text.slice(0, MAX_LOCATION_LENGTH);
   const latitude = Number(input.latitude);
   const longitude = Number(input.longitude);
   const validCoordinates = Number.isFinite(latitude) && Number.isFinite(longitude) &&
     Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
-  return validCoordinates ? `${latitude}, ${longitude}` : null;
+  const text = typeof input.location === "string" ? input.location.trim() : "";
+
+  return {
+    location: text
+      ? text.slice(0, MAX_LOCATION_LENGTH)
+      : validCoordinates ? `${latitude}, ${longitude}` : null,
+    latitude: validCoordinates ? latitude : null,
+    longitude: validCoordinates ? longitude : null,
+  };
 };
 
 export const mobileStaffController = {
@@ -222,7 +250,8 @@ export const mobileStaffController = {
   async checkIn(req: MobileStaffRequest, res: Response, next: NextFunction) {
     try {
       const { userId, salonId } = getStaff(req);
-      const state = await staffSelfCheckIn(userId, salonId, new Date(), punchLocation(req.body));
+      const now = new Date();
+      const state = await staffSelfCheckIn(userId, salonId, now, punchPosition(req.body), selectedPunchTime(req.body?.punch_time, now));
       return sendSuccess(res, 200, { self_attendance: state }, "Checked in successfully");
     } catch (err) { return next(err); }
   },
@@ -242,9 +271,10 @@ export const mobileStaffController = {
       if (pendingId !== undefined && (typeof pendingId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pendingId))) {
         throw new AppError(400, "A valid pending attendance id is required.", "VALIDATION_ERROR");
       }
+      const now = new Date();
       const state = pendingId
         ? await staffSelfCompletePendingCheckOut(userId, salonId, pendingId)
-        : await staffSelfCheckOut(userId, salonId, new Date(), punchLocation(req.body));
+        : await staffSelfCheckOut(userId, salonId, now, punchPosition(req.body), selectedPunchTime(req.body?.punch_time, now));
       return sendSuccess(res, 200, { self_attendance: state }, "Checked out successfully");
     } catch (err) { return next(err); }
   },

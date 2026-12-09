@@ -1,4 +1,6 @@
-import pool from "../../config/database";
+import { topupCollectionRows, walletRevenueRows } from "../ewallet/ewallet.collections";
+// Money read for display has refunds already taken off — see refunds.netPool.ts.
+import pool from "../refunds/refunds.netPool";
 import { getSalonTimezone, salonWallClockNow } from "../../config/salonTimezone";
 import logger from "../../config/logger";
 import { reportsRepository } from "../reports/reports.repository";
@@ -114,6 +116,9 @@ export const salonDashboardRepository = {
            SELECT event_at, amount FROM sales_rows
            UNION ALL
            SELECT event_at, amount FROM open_partial_rows
+           UNION ALL
+           -- E-wallet: top-ups in, wallet spend out.
+           SELECT event_at, amount FROM (${await walletRevenueRows("= $1")}) wr
          ),
          -- The DB session runs in UTC (see database.ts), but the salon's
          -- business day is Asia/Kolkata (IST, UTC+5:30) — bare CURRENT_DATE/
@@ -311,6 +316,11 @@ export const salonDashboardRepository = {
         SELECT event_at, amount FROM sales_rows
         UNION ALL
         SELECT event_at, amount FROM open_partial_rows
+        UNION ALL
+        SELECT wr.event_at, wr.amount FROM (${await walletRevenueRows("= $1")}) wr
+        LEFT JOIN clients cl ON cl.id = wr.client_id
+        WHERE wr.event_at >= NOW() - INTERVAL '13 months'
+          ${genderClause}
       )`;
 
     let sql: string;
@@ -449,6 +459,11 @@ export const salonDashboardRepository = {
          SELECT event_at, amount, bills FROM sales_rows
          UNION ALL
          SELECT event_at, amount, bills FROM open_partial_rows
+         UNION ALL
+         SELECT wr.event_at, wr.amount, 0 FROM (${await walletRevenueRows("= $1")}) wr
+         LEFT JOIN clients cl ON cl.id = wr.client_id
+         WHERE wr.event_at >= ($2::date - INTERVAL '1 day')
+           ${genderClause}
        )
        SELECT d::text AS day, COALESCE(SUM(amount), 0)::numeric AS sales, COALESCE(SUM(bills), 0)::int AS bills
        FROM (SELECT (event_at AT TIME ZONE '${tz}')::date AS d, amount, bills FROM events) x
@@ -569,6 +584,8 @@ export const salonDashboardRepository = {
     const { where, values, nextIndex } = reportsRepository._buildSalesSummaryWhere(salonId, dateFilters);
     const unbilled = reportsRepository._UNBILLED_APPOINTMENT_ROWS_CTE(dateFilters, nextIndex);
 
+    const topupRows = await topupCollectionRows(values.length + unbilled.values.length + 1);
+
     const { rows } = await pool.query<{ payment_method: string | null; amount: string }>(
       `WITH sales_side AS (
          SELECT
@@ -672,12 +689,15 @@ export const salonDashboardRepository = {
          SELECT payment_method, paid_amount FROM appt_leg_rows
          UNION ALL
          SELECT payment_method, paid_amount FROM walkin_leg_rows
+         UNION ALL
+         -- Money paid into client e-wallets, under the method it was paid by.
+         ${topupRows}
        )
        SELECT payment_method, COALESCE(SUM(paid_amount), 0) AS amount
        FROM collected
        WHERE payment_method IS NOT NULL
        GROUP BY payment_method`,
-      [...values, ...unbilled.values]
+      [...values, ...unbilled.values, dateFilters.start_date, dateFilters.end_date]
     );
 
     const total = rows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);

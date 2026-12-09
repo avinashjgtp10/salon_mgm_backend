@@ -1,4 +1,5 @@
 import pool from "../../config/database";
+import { safeColumns } from "../../config/sql-columns";
 import {
     CreateStaffAddressBody,
     CreateStaffBody,
@@ -558,7 +559,8 @@ export const staffAddressRepository = {
         return rows[0];
     },
 
-    async update(id: string, staffId: string, patch: UpdateStaffAddressBody): Promise<StaffAddress | null> {
+    async update(id: string, staffId: string, body: UpdateStaffAddressBody): Promise<StaffAddress | null> {
+        const patch = safeColumns(body, { block: ["id", "staff_id", "created_at", "updated_at"] });
         const keys = Object.keys(patch) as (keyof UpdateStaffAddressBody)[];
         if (keys.length === 0) return this.findById(id, staffId);
 
@@ -609,7 +611,8 @@ export const staffEmergencyContactRepository = {
         return rows[0];
     },
 
-    async update(id: string, staffId: string, patch: UpdateEmergencyContactBody): Promise<StaffEmergencyContact | null> {
+    async update(id: string, staffId: string, body: UpdateEmergencyContactBody): Promise<StaffEmergencyContact | null> {
+        const patch = safeColumns(body, { block: ["id", "staff_id", "created_at", "updated_at"] });
         const keys = Object.keys(patch) as (keyof UpdateEmergencyContactBody)[];
         if (keys.length === 0) return this.findById(id, staffId);
 
@@ -718,7 +721,8 @@ export const staffLeavesRepository = {
         return rows[0];
     },
 
-    async update(id: string, staffId: string, patch: UpdateStaffLeaveBody): Promise<StaffLeave | null> {
+    async update(id: string, staffId: string, body: UpdateStaffLeaveBody): Promise<StaffLeave | null> {
+        const patch = safeColumns(body, { block: ["id", "staff_id", "created_at", "updated_at"] });
         const keys = Object.keys(patch) as (keyof UpdateStaffLeaveBody)[];
         if (keys.length === 0) return this.findById(id, staffId);
 

@@ -9,9 +9,13 @@ import { AppError } from "../../middleware/error.middleware";
 import { sendSuccess } from "../utils/response.util";
 import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import { clientsService } from "./clients.service";
+import { lookupClientsByPhones } from "./clients.phone-lookup";
 import { clientsRepository } from "./clients.repository";
+import { getClientCoupons } from "./client-coupons";
 import { ClientsListQuery, CreateClientBody, UpdateClientBody, CampaignFilterParams, PackageMembershipFilter, BlockedStatusFilter, DatesSavedFilter } from "./clients.types";
 import pool from "../../config/database";
+import netPool from "../refunds/refunds.netPool";
+import { withRefundedAmounts } from "../refunds/refunds.repository";
 import { resolveClientExportColumns, buildClientExportRows } from "./clients.export-columns";
 import { getSalonCurrency, formatMoneyAscii, dateLocale } from "../../config/currency";
 
@@ -433,6 +437,14 @@ export const clientsController = {
         } catch (e) { return next(e); }
     },
 
+    // POST /api/v1/clients/lookup-phones  { phones: string[] }
+    async lookupPhones(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const matches = await lookupClientsByPhones(getSalonId(req), req.body?.phones);
+            return sendSuccess(res, 200, matches, "Phone lookup results");
+        } catch (e) { return next(e); }
+    },
+
     // GET /api/v1/clients/filter — Smart Filter for campaigns
     async filterForCampaign(req: AuthRequest, res: Response, next: NextFunction) {
         try {
@@ -531,12 +543,18 @@ export const clientsController = {
                         MAX(a.scheduled_at) FILTER (WHERE a.status = 'paid') AS last_visit_at,
                         ARRAY_AGG(DISTINCT s_item->>'service_id')
                             FILTER (WHERE s_item->>'service_id' IS NOT NULL) AS service_ids,
-                        ARRAY_AGG(DISTINCT s_item->>'staff_id')
-                            FILTER (WHERE s_item->>'staff_id'   IS NOT NULL) AS staff_ids
+                        ARRAY_AGG(DISTINCT member.staff_id)
+                            FILTER (WHERE member.staff_id       IS NOT NULL) AS staff_ids
                     FROM appointments a
                     LEFT JOIN LATERAL jsonb_array_elements(
                         COALESCE(a.services, '[]'::jsonb)
                     ) s_item ON true
+                    -- the service's main staff member and anyone sharing it
+                    LEFT JOIN LATERAL jsonb_array_elements_text(
+                        jsonb_build_array(s_item->>'staff_id')
+                        || CASE WHEN jsonb_typeof(s_item->'co_staff_ids') = 'array'
+                                THEN s_item->'co_staff_ids' ELSE '[]'::jsonb END
+                    ) AS member(staff_id) ON true
                     WHERE a.salon_id = $1
                     GROUP BY a.client_id
                 )`;
@@ -586,6 +604,19 @@ export const clientsController = {
     },
 
     // GET /api/v1/clients/:clientId/history
+    async getCoupons(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const salonId = getSalonId(req);
+            const clientId = String(req.params.clientId || "").trim();
+            if (!isValidUUID(clientId)) throw new AppError(400, "Invalid clientId format", "VALIDATION_ERROR");
+
+            const client = await clientsRepository.findById(clientId, salonId);
+            if (!client) throw new AppError(404, "Client not found", "NOT_FOUND");
+
+            return sendSuccess(res, 200, await getClientCoupons(salonId, clientId, client.phone_number ?? null), "Client coupons fetched");
+        } catch (e) { return next(e); }
+    },
+
     async getHistory(req: AuthRequest, res: Response, next: NextFunction) {
         try {
             const salonId = getSalonId(req);
@@ -623,6 +654,10 @@ export const clientsController = {
                         a.package_items,
                         a.membership_items,
                         a.staff_id,
+                        -- For the departure time on a reprinted bill. The address is
+                        -- deliberately not selected (see homeServiceAddress.ts).
+                        a.is_home_service,
+                        a.home_service_travel_minutes,
                         -- Actual cash/tender collected so far (NOT net_amount, which is
                         -- the recomputed bill total and is nonzero even when unpaid).
                         COALESCE(
@@ -741,7 +776,9 @@ export const clientsController = {
                                 -- different staff member per line) falling back
                                 -- to the sale's own staff — same COALESCE
                                 -- convention already used by sales.repository.ts.
-                                'staff_id',    COALESCE(si.staff_id, s.staff_id)
+                                'staff_id',    COALESCE(si.staff_id, s.staff_id),
+                                -- to_jsonb: also works before the co_staff_ids migration
+                                'co_staff_ids', to_jsonb(si) -> 'co_staff_ids'
                             ) ORDER BY si.created_at ASC
                         ) FILTER (WHERE si.id IS NOT NULL) AS items
                      FROM sales s
@@ -838,7 +875,7 @@ export const clientsController = {
                 //    money when a visit is settled from a wallet balance (that value was
                 //    already recognized as revenue when the wallet was funded/the
                 //    membership was sold), so it shouldn't inflate a client's spend.
-                pool.query(
+                netPool.query(
                     `SELECT COALESCE(SUM(
                         GREATEST(0, paid_amount - COALESCE(ewallet_used, 0) - COALESCE(membership_wallet_used, 0))
                      ), 0) AS lifetime_spend
@@ -897,7 +934,9 @@ export const clientsController = {
                                               ?? apptRes.rows[0]?.scheduled_at
                                               ?? null,
                 },
-                appointments: apptRes.rows,
+                // Visit rows keep their billed amounts (they print as invoices);
+                // refunded_amount lets the screen take refunds off total spend.
+                appointments: await withRefundedAmounts(apptRes.rows),
                 sales:        salesRes.rows,
                 packages:     pkgRows,
                 memberships:  memRes.rows,

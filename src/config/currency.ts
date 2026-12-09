@@ -104,6 +104,15 @@ export function formatMoney(amount: unknown, currency?: string | null, opts: Mon
     return `${signWithSpacing(currencySymbol(code))}${formatDigits(amount, code, opts)}`;
 }
 
+/**
+ * Amounts on the client's bill (the bill PDF and the item lines of the WhatsApp bill message). An Indian-rupee bill prints
+ * plain figures, without the rupee sign; every other currency keeps its label ("AED 1,234.50"), which a VAT bill needs.
+ */
+export function formatBillMoney(amount: unknown, currency?: string | null, opts: MoneyOptions = {}): string {
+    const code = normalizeCurrency(currency);
+    return code === "INR" ? formatDigits(amount, code, opts) : formatMoney(amount, code, opts);
+}
+
 /** formatMoney for places that cannot print the symbol (PDFKit documents): "Rs. 1,234.50" / "AED 1,234.50". */
 export function formatMoneyAscii(amount: unknown, currency?: string | null, opts: MoneyOptions = {}): string {
     const code = normalizeCurrency(currency);
@@ -135,6 +144,24 @@ function signWithSpacing(sign: string): string {
 export function applyCurrencyMarker(text: string, currency?: string | null, opts: { sms?: boolean } = {}): string {
     const sign = opts.sms ? asciiCurrencyLabel(currency) : currencySymbol(currency);
     return text.split(CURRENCY_MARKER).join(signWithSpacing(sign));
+}
+
+const RUPEE_BEFORE_VARIABLE = /(?:₹|(?<![A-Za-z])Rs\.)\s?(?=\{\{)/g;
+
+/**
+ * A salon's saved template wording keeps the sign it was created with, so a salon that has since moved off rupees
+ * still holds "₹{{amount}}". Swaps a rupee sign written right before a {{variable}} for the salon's own.
+ */
+export function replaceStaleRupeeSign(text: string, currency?: string | null, opts: { sms?: boolean } = {}): string {
+    if (normalizeCurrency(currency) === "INR") return text;
+    const sign = signWithSpacing(opts.sms ? asciiCurrencyLabel(currency) : currencySymbol(currency));
+    return text.replace(RUPEE_BEFORE_VARIABLE, () => sign);
+}
+
+/** replaceStaleRupeeSign for a salon's saved wording; the salon is only looked up when there is a rupee sign to check. */
+export async function withSalonCurrencySign(salonId: string, text: string, opts: { sms?: boolean } = {}): Promise<string> {
+    if (!text || text.search(RUPEE_BEFORE_VARIABLE) < 0) return text;
+    return replaceStaleRupeeSign(text, await getSalonCurrency(salonId), opts);
 }
 
 // ── Per-salon lookups ──────────────────────────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 import { Sale, SaleItem, TipBreakdownEntry } from "./sales.types";
 import { formatSalonPhones } from "../salons/salon-phones";
 import { DEFAULT_SALON_TIMEZONE } from "../../config/salonTimezone";
-import { formatMoney, dateLocale } from "../../config/currency";
+import { formatBillMoney, dateLocale } from "../../config/currency";
 import { languageDateLocale, languageDir, normalizeLanguage } from "../../config/language";
 import { translator } from "../../config/i18n";
 import { TaxBreakdownEntry } from "../payments/payments.types";
@@ -50,6 +50,8 @@ export function buildReceiptHtml(params: {
         id: string;
         scheduledAt: string;
         durationMinutes: number;
+        /** Set only for a Home Service. */
+        homeServiceTravelMinutes?: number | null;
         status: string;
         notes: string | null;
     } | null;
@@ -63,7 +65,7 @@ export function buildReceiptHtml(params: {
     rewardPointsValue?: number;
     referralCreditUsed?: number;
     packageCoveredAmount?: number;
-    /** "narrow" (default) = the 80mm receipt used for WhatsApp / downloaded PDFs; "a4" = the full A4 invoice. */
+    /** "a4" (default) = the full A4 invoice used for WhatsApp / downloaded PDFs; "narrow" = the 80mm thermal-style receipt. */
     layout?: "narrow" | "a4";
 }): string {
     const {
@@ -118,6 +120,10 @@ export function buildReceiptHtml(params: {
         ? `${formatTime12(appointment.scheduledAt)} – ${formatTime12(new Date(new Date(appointment.scheduledAt).getTime() + appointment.durationMinutes * 60000).toISOString())}`
         : "—";
 
+    const staffLeaveTime = appointment?.homeServiceTravelMinutes
+        ? formatTime12(new Date(new Date(appointment.scheduledAt).getTime() - appointment.homeServiceTravelMinutes * 60000).toISOString())
+        : "";
+
     const rawPs = dueAmount > 0 ? "Partial" : "Paid";
     const PAY_COLOR: Record<string, string> = { Paid: "#15803d", Partial: "#7c3aed", Unpaid: "#b45309" };
     const PAY_BG: Record<string, string> = { Paid: "#dcfce7", Partial: "#ede9fe", Unpaid: "#fef3c7" };
@@ -131,7 +137,7 @@ export function buildReceiptHtml(params: {
     // Every amount on the printed page goes through this — the previous
     // version of this file never prepended a currency symbol at all, so
     // every figure on the WhatsApp-sent PDF read as a bare number.
-    const fmt = (n: number) => formatMoney(n, salon.currency);
+    const fmt = (n: number) => formatBillMoney(n, salon.currency);
 
     // A package-covered visit collects no new money (the package's price was
     // already booked as revenue at purchase time) — same isPackagePaid
@@ -470,6 +476,7 @@ ${dir === "rtl" ? RTL_A4_CSS : ""}
       <div class="inv-info-grid">
         ${infoCell(tr("receipt.date"), apptDate)}
         ${infoCell(tr("receipt.time"), apptTime)}
+        ${staffLeaveTime ? infoCell(tr("receipt.staffLeaveBy"), staffLeaveTime) : ""}
         ${infoCell(tr("receipt.staff"), allStaffDisplay)}
         ${infoCell(tr("receipt.paymentMethod"), splitLegs.length > 0
             ? splitLegs.map((leg) => methodText(leg.label)).join(" + ").toUpperCase()
@@ -531,7 +538,8 @@ ${dir === "rtl" ? RTL_A4_CSS : ""}
 </body>
 </html>`;
 
-    if (params.layout === "a4") return a4Html;
+    // The A4 invoice is the bill. The 80mm thermal-style layout is only for a caller that asks for it.
+    if (params.layout !== "narrow") return a4Html;
 
     // ── Narrow receipt (80mm) ─────────────────────────────────────────────────
     // Same figures as the A4 invoice above (nothing is recomputed), laid out as a compact receipt: centered
@@ -640,6 +648,7 @@ ${dir === "rtl" ? RTL_NARROW_CSS : ""}
   <hr class="rule">
   ${kvRow(tr("receipt.invoice"), String(invoiceNo))}
   ${kvRow(tr("receipt.date"), receiptDate)}
+  ${staffLeaveTime ? kvRow(tr("receipt.time"), apptStartTime ?? "") + kvRow(tr("receipt.staffLeaveBy"), staffLeaveTime) : ""}
   ${kvRow(tr("receipt.client"), client.name || tr("receipt.walkIn"))}
   ${kvRow(tr("receipt.phone"), client.phone || "")}
   ${kvRow(tr("receipt.paymentMethod"), methodLabel)}

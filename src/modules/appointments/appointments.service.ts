@@ -1,3 +1,5 @@
+import pool from "../../config/database";
+import { assertStockForBill } from "../inventory/sale-stock";
 import ExcelJS from "exceljs";
 import { randomUUID } from "crypto";
 import logger from "../../config/logger";
@@ -5,6 +7,8 @@ import { getSalonTimezone } from "../../config/salonTimezone";
 import { AppError } from "../../middleware/error.middleware";
 import { assertModuleUnlocked } from "../../middleware/moduleLock.middleware";
 import { appointmentsRepository } from "./appointments.repository";
+import { staffChanges } from "./homeServiceStaff";
+import { maskClientName } from "../notifications/staffNotificationContent";
 import { salesRepository } from "../sales/sales.repository";
 import type { SaleItem } from "../sales/sales.types";
 import { productsRepository } from "../products/products.repository";
@@ -16,6 +20,7 @@ import { resolveConversionRatio, FAMILY_MESSAGE } from "../inventory/unit-famili
 import type { UnitConversion } from "../inventory/consumable-inventory.types";
 import { commissionCalculationService } from "../commission/commissionCalculation.service";
 import { blockedTimesRepository } from "../blocked_times/blocked_times.repository";
+import { bedsAppointments } from "../beds/beds.service";
 import { recordTransaction } from "../transactions/transaction-recorder.service";
 import { whatsappAutomationService } from "../whatsapp-automation/whatsapp-automation.service";
 import { whatsappAutomationRepository } from "../whatsapp-automation/whatsapp-automation.repository";
@@ -33,6 +38,10 @@ import type { ActiveTaxRow } from "../pricing/pricing.engine";
 import { computeAppointmentTotals } from "./appointment-totals";
 import { getActiveTaxes, arePackageTaxesInclusive } from "../settings/tax.util";
 import { paymentsRepository } from "../payments/payments.repository";
+import { assertBillNotRefunded, changesBill } from "../refunds/refunds.lock";
+import { spinRedemption } from "../spin-wheel/spin-wheel.redemption";
+import { transferBillToClient } from "../payments/bill-client-transfer";
+import { withRefundedAmounts } from "../refunds/refunds.repository";
 import { clientPackagesService } from "../client-packages/client-packages.service";
 import { clientPackagesRepository } from "../client-packages/client-packages.repository";
 import { autoCreatePackagesForBill } from "../transactions/package-autocreate.helper";
@@ -51,6 +60,7 @@ import {
 import { getBillRoundingUnit, formatSalonMoney, getSalonCurrency, getSalonDateLocale } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
 import { describePaymentMethod } from "../payments/payment-method-label";
+import { keptConsumables } from "./appointments.consumables";
 
 // A "Booked" (never paid) appointment has no persisted, tax-inclusive total
 // anywhere — `appointments` only stores the raw inputs (discount, ex_charges,
@@ -523,6 +533,54 @@ async function resolveReceiptContext(appointmentId: string, salonId: string) {
     };
 }
 
+// The time as written in the client's confirmation and reschedule messages. A Home
+// Service adds the departure time inside the same value: the Meta-approved templates
+// have fixed slots, and a slot can't contain a line break.
+async function clientTimeText(appointment: Appointment): Promise<string> {
+    const time = await formatTime(appointment.scheduled_at, appointment.salon_id);
+    if (!appointment.is_home_service || !appointment.home_service_travel_minutes) return time;
+    const leave = new Date(new Date(appointment.scheduled_at).getTime() - appointment.home_service_travel_minutes * 60000);
+    const nt = await salonTranslator(appointment.salon_id);
+    return nt("notify.homeServiceClientTime", { time, leaveBy: await formatTime(leave.toISOString(), appointment.salon_id) });
+}
+
+// A failure here must never fail the booking itself.
+async function saveHomeServiceAddress(clientId?: string | null, address?: string | null): Promise<void> {
+    if (!clientId || !address?.trim()) return;
+    try {
+        await clientsRepository.addHomeAddressIfNew(clientId, address.trim());
+    } catch (err: any) {
+        logger.warn("Saving home service address to the client profile failed", { clientId, message: err?.message });
+    }
+}
+
+// Tells each person taken off a Home Service, with the visit as they knew it.
+// Its own type: the staff app rebuilds "appointment" alerts from who is assigned
+// now, which would drop this one from the removed person's list.
+async function notifyRemovedFromHomeService(before: Appointment, staffIds: string[]) {
+    const nt = await salonTranslator(before.salon_id);
+    const date = formatDate(before.scheduled_at, await getSalonTimezone(before.salon_id));
+    const time = await formatTime(before.scheduled_at, before.salon_id);
+    for (const staffId of staffIds) {
+        const staff = await staffService.getById(staffId, before.salon_id).catch(() => null);
+        if (!staff?.is_active || !staff.user_id) continue;
+        await notificationsService.create({
+            salon_id: before.salon_id,
+            type: "appointment_removed",
+            reference_id: before.id,
+            target_staff_user_id: staff.user_id,
+            event_key: "newAppointment",
+            // Owners see this too, so it names the person instead of saying "you".
+            title: nt("notify.homeServiceRemovedTitle"),
+            body: nt("notify.homeServiceRemovedBody", {
+                staff: [staff.first_name, staff.last_name].filter(Boolean).join(" "),
+                client: maskClientName(before.client_name ?? nt("notify.walkIn")),
+                date, time,
+            }),
+        });
+    }
+}
+
 // ── Service ───────────────────────────────────────────────────────────────────
 
 export const appointmentsService = {
@@ -582,8 +640,15 @@ export const appointmentsService = {
         }
         body.services = stripConsumables(body.services) as typeof body.services;
 
+        // Beds: hard-block a double-booked / inactive / under-maintenance bed before writing.
+        await bedsAppointments.validate(body.salon_id, body.services, body.scheduled_at, body.duration_minutes);
         const appointment = await appointmentsRepository.create(body, requesterUserId);
+        if (body.services?.some((s: any) => s.bed_id)) {
+            try { await bedsAppointments.sync(body.salon_id, appointment); }
+            catch (e) { await appointmentsRepository.update(appointment.id, { status: "deleted" } as any).catch(() => {}); throw e; }
+        }
         logger.info("appointmentsService.create success", { appointmentId: appointment.id });
+        if (body.is_home_service) await saveHomeServiceAddress(body.client_id, body.home_service_address);
 
         if (consumableRows.length) {
             await appointmentsRepository.replaceServiceConsumables(appointment.id, consumableRows);
@@ -612,7 +677,10 @@ export const appointmentsService = {
         // Fire notification (fire-and-forget). Skipped for Quick Sale: it books
         // and checks out in one step, so nothing was "booked" for later and the
         // checkout's "Payment Complete" notification is the only one wanted.
-        if (body.source !== "quick_sale") {
+        // The exception is a Quick Sale for a Home Service still to be visited: its
+        // staff need telling when to leave. The client only sends travel minutes then.
+        const upcomingHomeVisit = !!body.is_home_service && !!body.home_service_travel_minutes;
+        if (body.source !== "quick_sale" || upcomingHomeVisit) {
             const nt = await salonTranslator(appointment.salon_id);
             notificationsService.create({
                 salon_id: appointment.salon_id,
@@ -656,7 +724,7 @@ export const appointmentsService = {
                                 "1": full.client_name                      ?? "Valued Customer",
                                 "2": (full as any).salon_name              ?? "our salon",
                                 "3": formatDate(full.scheduled_at, await getSalonTimezone(full.salon_id)),
-                                "4": await formatTime(full.scheduled_at, full.salon_id),
+                                "4": await clientTimeText(full),
                                 "5": full.services?.[0]?.name ?? full.title ?? "your service",
                                 "6": full.staff_name ?? "our team",
                             },
@@ -724,7 +792,8 @@ export const appointmentsService = {
     async getById(id: string): Promise<Appointment> {
         const found = await appointmentsRepository.findById(id);
         if (!found) throw new AppError(404, "Appointment not found", "NOT_FOUND");
-        let appointment = await enrichItemsWithTax(deriveDisplayStatus(found));
+        const [withRefunds] = await withRefundedAmounts([found]);
+        let appointment = await enrichItemsWithTax(deriveDisplayStatus(withRefunds));
         appointment = await attachConsumables(appointment);
         if (!needsTaxBackfill(appointment)) return appointment;
         const activeTaxes = await getActiveTaxes(appointment.salon_id).catch(() => []);
@@ -782,6 +851,7 @@ export const appointmentsService = {
         });
 
         await appointmentsRepository.update(appointmentId, { [arrayKey]: items } as UpdateAppointmentBody);
+        if (arrayKey === "services") await bedsAppointments.setProgress(appointmentId, itemId, status).catch((e: any) => logger.error("bed progress sync failed", { appointmentId, itemId, message: e?.message }));
 
         if (status === "completed") {
             notifyNewlyReadyStaff(existing, { ...existing, [arrayKey]: items }, salonId).catch((err: any) => {
@@ -902,8 +972,17 @@ export const appointmentsService = {
         let patch = params.patch;
         const existing = await appointmentsRepository.findById(appointmentId);
         if (!existing) throw new AppError(404, "Appointment not found", "NOT_FOUND");
+        if (changesBill(existing, patch)) await assertBillNotRefunded(appointmentId, "edited");
         await assertNoNewLockedItems(existing.salon_id, patch.package_items, existing.package_items, "packages");
         await assertNoNewLockedItems(existing.salon_id, patch.membership_items, existing.membership_items, "memberships");
+
+        // Changing the client takes the bill with it. Done before anything below
+        // reads existing.client_id, so a reprice in this same save can't write the old one back.
+        if (patch.client_id !== undefined && String(patch.client_id ?? "") !== String(existing.client_id ?? "")
+            && !["cancelled", "deleted"].includes(existing.status)) {
+            const moved = await transferBillToClient({ appointmentId, salonId: existing.salon_id, toClientId: patch.client_id ?? null });
+            if (moved) existing.client_id = patch.client_id!;
+        }
 
         // "no-show" is the one non-terminal terminal state: a reschedule (time,
         // staff, or duration change) brings it back to "booked" instead of being
@@ -919,6 +998,9 @@ export const appointmentsService = {
                                 "discount_value", "discount_type", "discount_applies_to",
                                 "ex_charges", "tip_amount", "tip_added_to_salon", "include_gst"]
                                 .some((k) => k in patch);
+
+        // Set once this edit has rewritten the bill's lines with each line's own staff.
+        let saleLinesRefreshed = false;
 
         if (existing.status === "no-show" && isReschedule) {
             patch = { ...patch, status: "booked" };
@@ -943,6 +1025,9 @@ export const appointmentsService = {
                 tip_added_to_salon: patch.tip_added_to_salon ?? (existing as any).tip_added_to_salon,
                 include_gst:      patch.include_gst        ?? existing.include_gst,
             };
+            // Products this edit adds must be in stock, or nothing about the bill or its payment changes.
+            await assertStockForBill(pool, existing.salon_id, appointmentId, merged.product_items ?? [], existing.product_items ?? []);
+
             const activeTaxes = await getActiveTaxes(existing.salon_id).catch(() => []);
             const totals = computeAppointmentTotals(merged, activeTaxes, await getBillRoundingUnit(existing.salon_id));
             const newGrandTotal = totals.grandTotal;
@@ -972,7 +1057,7 @@ export const appointmentsService = {
                     const buildItems = (): import("../transactions/transaction.types").TransactionItemInput[] => [
                         ...(merged.services ?? []).filter((s: any) => !s.is_package_service).map((s: any) => ({
                             item_type: "service" as const, item_id: s.service_id ?? undefined,
-                            staff_id: s.staff_id ?? undefined, name: s.name,
+                            staff_id: s.staff_id ?? undefined, co_staff_ids: s.co_staff_ids, staff_shares: s.staff_shares, name: s.name,
                             quantity: Number(s.quantity) || Number(s.qty) || 1, unit_price: Number(s.price) || 0,
                         })),
                         ...(merged.package_items ?? []).map((p: any) => ({
@@ -997,6 +1082,8 @@ export const appointmentsService = {
                         appointment_id: appointmentId,
                         staff_id: existing.staff_id ?? undefined,
                         origin: "calendar_checkout",
+                        updated_by: params.requesterUserId,
+                        stock_shortfall: "clamp", // checked above; the payment may already be changed
                         payment_label: existingPayment?.payment_method || "cash",
                         items: buildItems(),
                         discount_amount: totals.manualDiscount,
@@ -1006,6 +1093,7 @@ export const appointmentsService = {
                         tip_added_to_salon: !!merged.tip_added_to_salon,
                         created_at: existing.scheduled_at,
                     });
+                    saleLinesRefreshed = true;
 
                     // The reverse case: a package REMOVED on this edit (or
                     // the last one, emptying package_items entirely) leaves
@@ -1151,13 +1239,18 @@ export const appointmentsService = {
                 : null;
             const unitContext = await buildUnitConversionContext(patch.services as IncomingAppointmentServiceItem[], existing.salon_id);
             newConsumableRows = flattenServiceConsumables(patch.services as IncomingAppointmentServiceItem[], branchId, unitContext);
+            if ((patch.services as IncomingAppointmentServiceItem[]).some((s) => s.consumables === undefined)) {
+                newConsumableRows.push(...keptConsumables(
+                    patch.services as IncomingAppointmentServiceItem[], await appointmentsRepository.getServiceConsumables(appointmentId), branchId));
+            }
             patch = { ...patch, services: stripConsumables(patch.services as IncomingAppointmentServiceItem[]) as typeof patch.services };
 
             if (wasFirstTimePaid && branchId) {
                 const items = appointmentConsumablesService.collectServiceRowItems(newConsumableRows);
                 if (items.length) {
                     applyConsumableChange = () => appointmentConsumablesService.completeAppointment(
-                        { rows: newConsumableRows!, salonId: existing.salon_id, branchId, bookingId: appointmentId, userId: params.requesterUserId }
+                        { rows: newConsumableRows!, salonId: existing.salon_id, branchId, bookingId: appointmentId, userId: params.requesterUserId,
+                          scheduledAt: (patch as { scheduled_at?: Date | string }).scheduled_at ?? existing.scheduled_at }
                     );
                 }
             } else if (hadPriorDeduction && branchId) {
@@ -1174,7 +1267,17 @@ export const appointmentsService = {
         // Overlapping appointments for the same staff are allowed (e.g. hair color
         // processing time) — no conflict check on reschedule/staff/duration changes.
 
+        const bedsTouched = "services" in patch || "scheduled_at" in patch || "duration_minutes" in patch;
+        // A move/resize that does not resend the rows (drag and drop) leaves their saved row times stale,
+        // so their beds follow the appointment window instead.
+        const bedRows = (rows: any[] | undefined) => "services" in patch ? rows : (rows ?? []).map((r: any) => ({ ...r, start_time: undefined, end_time: undefined }));
+        if (bedsTouched) {
+            await bedsAppointments.validate(existing.salon_id, bedRows(patch.services ?? existing.services),
+                patch.scheduled_at ?? existing.scheduled_at, patch.duration_minutes ?? existing.duration_minutes, appointmentId);
+        }
         const updated = await appointmentsRepository.update(appointmentId, patch);
+        if (bedsTouched) await bedsAppointments.sync(existing.salon_id, { ...updated, services: bedRows(updated.services ?? patch.services ?? existing.services) });
+        if (existing.is_home_service) await saveHomeServiceAddress(patch.client_id ?? existing.client_id, patch.home_service_address);
 
         // Apply the pre-validated consumable deduction/return now that the
         // core appointment write has succeeded, then persist the new
@@ -1213,7 +1316,7 @@ export const appointmentsService = {
             // Awaited (still non-fatal) so the commission recalculation just below reads the sale_items
             // that already carry the new staff.
             try {
-                await salesRepository.reassignStaffForAppointment(appointmentId, patch.staff_id);
+                await salesRepository.reassignStaffForAppointment(appointmentId, patch.staff_id, saleLinesRefreshed);
             } catch (err: any) {
                 logger.warn("Sale staff reassignment failed (non-fatal)", {
                     appointmentId, newStaffId: patch.staff_id, err: err?.message,
@@ -1232,6 +1335,10 @@ export const appointmentsService = {
         const staffSignature = (a: any): string => [
             a?.staff_id,
             ...(a?.services ?? []).map((i: any) => i?.staff_id),
+            // Extra staff on shared services: adding or removing one changes the split.
+            ...(a?.services ?? []).map((i: any) => (i?.co_staff_ids ?? []).join(",")),
+            // Their percentages (sorted, as the database doesn't keep key order).
+            ...(a?.services ?? []).map((i: any) => Object.entries(i?.staff_shares ?? {}).sort().join(";")),
             ...(a?.package_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.product_items ?? []).map((i: any) => i?.staff_id),
             ...(a?.membership_items ?? []).map((i: any) => i?.staff_id),
@@ -1321,7 +1428,21 @@ export const appointmentsService = {
         const scheduledAtChanged = !!patch.scheduled_at &&
             new Date(patch.scheduled_at).getTime() !== new Date(existing.scheduled_at).getTime();
         const staffChanged = !!patch.staff_id && patch.staff_id !== existing.staff_id;
-        if (scheduledAtChanged || staffChanged) {
+        // A new travel time moves a Home Service's departure time.
+        const travelChanged = !!existing.is_home_service && !!patch.home_service_travel_minutes &&
+            patch.home_service_travel_minutes !== existing.home_service_travel_minutes;
+        // Home Service only: someone taken off the visit must not still travel to it.
+        // "paid" counts while the visit is still ahead: a Quick Sale or prepaid booking.
+        const stillToVisit = updated.status === "booked" || updated.status === "partial"
+            || (updated.status === "paid" && new Date(updated.scheduled_at).getTime() > Date.now());
+        const visitStaff = existing.is_home_service && stillToVisit
+            ? staffChanges(existing, updated)
+            : { removed: [], added: [] };
+        if (visitStaff.removed.length) {
+            notifyRemovedFromHomeService(existing, visitStaff.removed).catch((err: any) =>
+                logger.error("Home service removal notification failed", { appointmentId, message: err?.message }));
+        }
+        if (scheduledAtChanged || staffChanged || travelChanged || visitStaff.added.length) {
             const nt = await salonTranslator(existing.salon_id);
             notificationsService.create({
                 salon_id: existing.salon_id,
@@ -1339,6 +1460,11 @@ export const appointmentsService = {
                     error: err,
                 });
             });
+        }
+
+        if (String(patch.status ?? "") === "cancelled" && String(existing.status) !== "cancelled") {
+            waScheduledMessagesService.cancelForReference('appointment', appointmentId)
+                .catch((err: any) => logger.error("[wa-scheduled] cancel-on-status failed:", err?.message ?? err));
         }
 
         // ── Package linkage: keep the schedule row's denormalized date in sync ──
@@ -1399,7 +1525,7 @@ export const appointmentsService = {
                             "3": formatDate(existing.scheduled_at, await getSalonTimezone(existing.salon_id)),
                             "4": await formatTime(existing.scheduled_at, existing.salon_id),
                             "5": formatDate(full.scheduled_at, await getSalonTimezone(full.salon_id)),
-                            "6": await formatTime(full.scheduled_at, full.salon_id),
+                            "6": await clientTimeText(full),
                             "7": full.services?.[0]?.name ?? full.title ?? "your service",
                             "8": full.staff_name ?? "our team",
                         },
@@ -1458,16 +1584,22 @@ export const appointmentsService = {
         appointmentId: string;
         requesterUserId: string;
         body: CancelAppointmentBody;
+        restoreStock?: boolean;
     }): Promise<Appointment> {
         const existing = await appointmentsRepository.findById(params.appointmentId);
         if (!existing) throw new AppError(404, "Appointment not found", "NOT_FOUND");
         if (["paid", "cancelled", "deleted"].includes(existing.status))
             throw new AppError(400, `Appointment is already '${existing.status}'`, "BAD_REQUEST");
+        await assertBillNotRefunded(params.appointmentId, "cancelled");
 
         const cancelled = await appointmentsRepository.cancelWithReason(
             params.appointmentId,
-            params.body?.reason ?? null
+            params.body?.reason ?? null,
+            params.requesterUserId || null,
+            params.restoreStock ?? true
         );
+
+        await spinRedemption.releaseForBill(params.appointmentId);
 
         // ── Package linkage: cancel never deducts the reserved session — the
         // service becomes reschedulable again. No-op for any appointment not
@@ -1478,11 +1610,6 @@ export const appointmentsService = {
         // package-linked one is handled inside cancelScheduleForAppointment above.
         waScheduledMessagesService.cancelForReference('appointment', params.appointmentId, 'service_reminder_24h')
             .catch((err: any) => logger.error("[wa-scheduled] cancel-on-cancel failed:", err?.message ?? err));
-
-        // No stock restore needed here — cancel() is only reachable for a
-        // not-yet-paid appointment (guarded above), and stock is no longer
-        // deducted before checkout (see create()'s comment), so there's
-        // nothing to give back.
 
         // ── Push Notification: Appointment Cancelled (to salon owner) ─────────
         const nt = await salonTranslator(existing.salon_id);
@@ -1557,18 +1684,17 @@ export const appointmentsService = {
         return cancelled;
     },
 
-    async delete(appointmentId: string): Promise<Appointment> {
+    async delete(appointmentId: string, requesterUserId: string | null = null, restoreStock = true): Promise<Appointment> {
         const existing = await appointmentsRepository.findById(appointmentId);
         if (!existing) throw new AppError(404, "Appointment not found", "NOT_FOUND");
-        const deleted = await appointmentsRepository.deleteById(appointmentId);
+        await assertBillNotRefunded(appointmentId, "deleted");
+        // Product stock the bill took is given back in the same transaction (see appointmentsRepository.deleteById).
+        const deleted = await appointmentsRepository.deleteById(appointmentId, requesterUserId, restoreStock);
         if (!deleted) throw new AppError(500, "Failed to delete appointment", "INTERNAL_ERROR");
-        logger.info("appointmentsService.delete success", { appointmentId });
-
-        // No stock restore here either (see cancel()'s comment) — for an
-        // already-PAID appointment being hard-deleted, this never correctly
-        // reversed the checkout-time stock_ledger deduction anyway (it wrote
-        // through the old unaudited path instead); that's a separate,
-        // pre-existing gap this fix doesn't attempt to close.
+        logger.info("appointmentsService.delete success", { appointmentId, restoreStock, requesterUserId });
+        waScheduledMessagesService.cancelForReference('appointment', appointmentId)
+            .catch((err: any) => logger.error("[wa-scheduled] cancel-on-delete failed:", err?.message ?? err));
+        await spinRedemption.releaseForBill(appointmentId);
 
         return deleted;
     },
@@ -1577,12 +1703,12 @@ export const appointmentsService = {
     // delete() logic (hard delete + stock restore) so behavior stays identical to
     // deleting one at a time — just looped, with per-id failures collected instead
     // of aborting the whole batch.
-    async bulkDelete(appointmentIds: string[]): Promise<{ deleted: string[]; failed: { id: string; reason: string }[] }> {
+    async bulkDelete(appointmentIds: string[], requesterUserId: string | null = null, restoreStock = true): Promise<{ deleted: string[]; failed: { id: string; reason: string }[] }> {
         const deleted: string[] = [];
         const failed: { id: string; reason: string }[] = [];
         for (const id of appointmentIds) {
             try {
-                await this.delete(id);
+                await this.delete(id, requesterUserId, restoreStock);
                 deleted.push(id);
             } catch (err: any) {
                 failed.push({ id, reason: err?.message || "Unknown error" });
@@ -1854,6 +1980,8 @@ export const appointmentsService = {
                     item_type: "service",
                     item_id: s.service_id,
                     staff_id: s.staff_id ?? undefined,
+                    co_staff_ids: (s as any).co_staff_ids,
+                    staff_shares: (s as any).staff_shares,
                     name: s.name,
                     quantity: Number(s.quantity) || Number((s as any).qty) || 1,
                     unit_price: s.price,
@@ -1909,6 +2037,7 @@ export const appointmentsService = {
         }
 
         const { sale, items } = await recordTransaction({
+            created_by:      requesterUserId,
             salon_id:        existing.salon_id,
             client_id:       existing.client_id  ?? undefined,
             appointment_id:  appointmentId,

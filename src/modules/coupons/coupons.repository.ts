@@ -31,20 +31,6 @@ export const couponsRepository = {
     );
   },
 
-  async list(salonId?: string): Promise<Coupon[]> {
-    if (salonId) {
-      const { rows } = await pool.query(
-        `SELECT * FROM coupons WHERE (salon_id = $1 OR salon_id IS NULL) AND is_active = TRUE ORDER BY created_at DESC`,
-        [salonId]
-      );
-      return rows;
-    }
-    const { rows } = await pool.query(
-      `SELECT * FROM coupons WHERE is_active = TRUE ORDER BY created_at DESC`
-    );
-    return rows;
-  },
-
   // ---------------- MANAGEMENT (Settings → Coupons) ----------------
   // Scoped strictly to this salon's own coupons — never the global
   // (salon_id IS NULL) ones, which no single salon's UI should edit/delete.

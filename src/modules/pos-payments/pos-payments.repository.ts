@@ -298,14 +298,47 @@ export const posPaymentsRepository = {
   },
 
   /** For pos-payments.scheduler.ts — actively poll anything still open past a short window. */
-  async listNonTerminalOlderThan(minutesAgo: number): Promise<PosPaymentRequest[]> {
+  /**
+   * Open requests due for a confirmation poll.
+   *
+   * maxAgeDays bounds the window at the OLD end. Without it, a request the
+   * provider never resolves is polled forever: Paytm answers its in-progress
+   * codes (0010/0030/0404) indefinitely, so nothing ever moves it to a
+   * terminal status and it stays in this result set for good. Two such
+   * requests on dev ran up 43,604 event rows — 98.6% of the whole table —
+   * and a provider call every 45s for over a week.
+   *
+   * Anything that old has already passed expires_at and been flagged
+   * needs_review by the expiry sweep, so dropping it from the poll loses no
+   * information: it stays open and visible for a human to reconcile, which
+   * is the only thing that can actually resolve it.
+   */
+  async listNonTerminalOlderThan(minutesAgo: number, maxAgeDays?: number): Promise<PosPaymentRequest[]> {
     const { rows } = await pool.query(
       `SELECT * FROM pos_payment_requests
-       WHERE status = ANY($1::text[]) AND created_at < NOW() - ($2 || ' minutes')::interval
+       WHERE status = ANY($1::text[])
+         AND created_at < NOW() - ($2 || ' minutes')::interval
+         AND ($3::int IS NULL OR created_at > NOW() - ($3 || ' days')::interval)
        ORDER BY created_at ASC LIMIT 200`,
-      [NON_TERMINAL_STATUSES, minutesAgo],
+      [NON_TERMINAL_STATUSES, minutesAgo, maxAgeDays ?? null],
     );
     return rows;
+  },
+
+  /**
+   * Has this request already logged this event type recently? Used to throttle
+   * the per-poll "still pending" trace so a stuck request writes one row an
+   * hour instead of one every 45 seconds.
+   */
+  async hasEventSince(requestId: string, eventType: string, withinMinutes: number): Promise<boolean> {
+    const { rows } = await pool.query(
+      `SELECT 1 FROM pos_payment_events
+       WHERE pos_payment_request_id = $1 AND event_type = $2
+         AND created_at > NOW() - ($3 || ' minutes')::interval
+       LIMIT 1`,
+      [requestId, eventType, withinMinutes],
+    );
+    return rows.length > 0;
   },
 
   /**

@@ -1,3 +1,5 @@
+import pool from '../../config/database';
+import { assertStockForBill } from '../inventory/sale-stock';
 import logger from '../../config/logger';
 import { withPoolTransaction } from '../../config/database';
 import { AppError } from '../../middleware/error.middleware';
@@ -5,6 +7,7 @@ import { appointmentsRepository } from '../appointments/appointments.repository'
 import { appointmentsService } from '../appointments/appointments.service';
 import { paymentsService } from '../payments/payments.service';
 import { paymentSettingsRepository } from '../payment-settings/payment-settings.repository';
+import { tabbyService } from '../tabby/tabby.service';
 import { DuplicatePosRequestError, posPaymentsRepository } from './pos-payments.repository';
 import { providerFactory } from './providers/provider.factory';
 import { buildTxnContext, toRequestedAt } from './pos-payments.txn-context';
@@ -20,6 +23,9 @@ import {
 } from './providers/provider.types';
 import type { Payment } from '../payments/payments.types';
 import { getSalonMoneyFormatter, formatSalonMoney } from "../../config/currency";
+
+// One "still pending" / "outcome unknown" trace row per request per hour.
+const POLL_TRACE_THROTTLE_MINUTES = 60;
 
 const AMOUNT_TOLERANCE = 0.5; // rupees — guards against float/rounding noise, not real mismatches
 // Provider statuses that prove no money moved — the only basis for marking a
@@ -80,7 +86,16 @@ export const posPaymentsService = {
     // Replayed verbatim into paymentsService.create() on success — pin it to
     // the tenant and appointment that were actually checked, the same way
     // payments.controller.ts enforces salon_id from the JWT.
+    if (appointmentId) {
+      const bill = await appointmentsRepository.findById(appointmentId);
+      await assertStockForBill(pool, salonId, appointmentId, bill?.product_items ?? []);
+    }
     const payload = { ...params.payload, salon_id: salonId, appointment_id: appointmentId };
+    // The "Tabby" label and the tabby provider go together, in both directions: a card
+    // machine can't be sent a Tabby bill, and a Tabby QR can't record as Card or UPI.
+    if ((params.provider === 'tabby') !== (String(payload.payment_method ?? '') === 'Tabby')) {
+      throw new AppError(400, 'Tabby payments must use the Tabby payment method', 'INVALID_PAYMENT_METHOD');
+    }
     const paymentMode = resolvePosPaymentMode(payload, params.paymentMode);
     assertPosAmountMatchesPayload(params.amount, payload, await getSalonMoneyFormatter(salonId));
 
@@ -93,11 +108,27 @@ export const posPaymentsService = {
     // a refusal here leaves no request behind and nothing is sent.
     let environment: string | null = null;
     if (params.provider !== 'manual') {
-      const config = await paymentSettingsRepository.findProviderConfig(salonId, params.provider);
-      if (!config?.is_enabled) {
-        throw new AppError(400, 'The payment machine is turned off in Settings — choose "Payment collected elsewhere" or another method.', 'PROVIDER_NOT_CONFIGURED');
+      if (params.provider === 'tabby') {
+        // Tabby has its own setup (Add-ons) and runs in TEST or LIVE, remembered on the request.
+        environment = await tabbyService.getPosEnvironment(salonId);
+        // No terminal to choose for a QR: use (or create) the salon's one Tabby QR terminal.
+        if (!params.terminalId) params.terminalId = await tabbyService.ensureQrTerminal(salonId);
+      } else {
+        const config = await paymentSettingsRepository.findProviderConfig(salonId, params.provider);
+        if (!config?.is_enabled) {
+          throw new AppError(400, 'The payment machine is turned off in Settings — choose "Payment collected elsewhere" or another method.', 'PROVIDER_NOT_CONFIGURED');
+        }
+        // The salon's saved mode, snapshotted onto the request so follow-ups
+        // keep addressing the same gateway. This is passed to getProvider as
+        // an explicit snapshot, which OVERRIDES config.environment — so
+        // hardcoding it here silently sent every Sale to staging, however
+        // the salon was configured. A salon on production then signed with
+        // production credentials against the staging gateway, which answers
+        // 0330 "Invalid checksum" because it has never heard of that
+        // merchant: Test connection passed while every real sale failed.
+        // Only an explicit 'production' may move real money.
+        environment = config.environment === 'production' ? 'production' : 'sandbox';
       }
-      environment = 'sandbox';
       if (!params.terminalId) throw new AppError(400, 'Choose which payment machine to use', 'TERMINAL_REQUIRED');
     }
 
@@ -120,6 +151,8 @@ export const posPaymentsService = {
         throw new AppError(400, 'Selected terminal belongs to a different branch', 'TERMINAL_BRANCH_MISMATCH');
       }
       terminalProviderId = terminal.provider_terminal_id?.trim() || null;
+      // Tabby reads the unique terminal id from the session; without one set, our own id is unique too.
+      if (params.provider === 'tabby' && !terminalProviderId) terminalProviderId = terminal.id;
       if (params.provider === 'paytm' && !terminalProviderId) {
         throw new AppError(400, 'This payment machine has no TID — add it in Settings → POS / Payment Machine', 'TERMINAL_UNAVAILABLE');
       }
@@ -170,6 +203,8 @@ export const posPaymentsService = {
         requestedAt: toRequestedAt(request.created_at),
         paymentMode,
         customerPhone: (appt as any).client_phone ?? null,
+        requestId: request.id,
+        appointmentId,
       });
     } catch (err: any) {
       logger.error('[pos-payments] provider createPayment failed — nothing reached the machine', { requestId: request.id, message: err?.message });
@@ -257,11 +292,26 @@ export const posPaymentsService = {
     // ordinary "still processing" answer doesn't write a row on every poll —
     // the frontend polls far too often for that, and the per-call log line in
     // logs/ already carries every single exchange with its result code.
+    //
+    // Throttled to one row per type per hour. For a request that resolves
+    // normally these codes appear a handful of times and every one is kept.
+    // For a request the provider never resolves they are the STEADY STATE —
+    // Paytm answers 0404 on every poll forever — so writing one row per poll
+    // turns a stuck request into an unbounded table: two of them on dev wrote
+    // 43,604 rows, 98.6% of pos_payment_events. The evidence the checklist
+    // asks for is "we read this as still pending and did not finalise early",
+    // which one row an hour shows just as well as 80 of them, and the
+    // per-call log line in logs/ still carries every single exchange.
     const rawDetail = (live.raw ?? {}) as { retryable?: boolean; outcomeUnknown?: boolean; reason?: string };
     if (rawDetail.retryable || rawDetail.outcomeUnknown) {
-      await posPaymentsRepository
-        .addEvent(request.id, rawDetail.retryable ? 'STATUS_PENDING_RETRYABLE' : 'STATUS_OUTCOME_UNKNOWN', request.status, request.status, live.raw)
-        .catch((err: any) => logger.warn('[pos-payments] could not record the poll result', { requestId: request.id, message: err?.message }));
+      const eventType = rawDetail.retryable ? 'STATUS_PENDING_RETRYABLE' : 'STATUS_OUTCOME_UNKNOWN';
+      try {
+        if (!await posPaymentsRepository.hasEventSince(request.id, eventType, POLL_TRACE_THROTTLE_MINUTES)) {
+          await posPaymentsRepository.addEvent(request.id, eventType, request.status, request.status, live.raw);
+        }
+      } catch (err: any) {
+        logger.warn('[pos-payments] could not record the poll result', { requestId: request.id, message: err?.message });
+      }
     }
 
     if (live.status === request.status) return request; // no change

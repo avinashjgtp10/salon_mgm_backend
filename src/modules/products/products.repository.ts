@@ -4,6 +4,8 @@ import {
     ProductPhoto, Brand, CreateBrandBody, UpdateBrandBody,
 } from "./products.types";
 import { alertUnitSizeSql, isLowStockSql } from "../inventory/low-stock.sql";
+import { writeStockLedger } from "../inventory/stock-ledger.write";
+import { AppError } from "../../middleware/error.middleware";
 
 const PRODUCT_COLUMNS = `id, name, barcode, brand_id, category_id, supplier_id, measure_unit, product_type, size, amount, bottle_size, qty_alert,
     short_description, description, remark, lot_number, supply_price, retail_sales_enabled,
@@ -16,6 +18,16 @@ const PRODUCT_COLUMNS_P = `p.id, p.name, p.barcode, p.brand_id, p.category_id, p
     p.retail_price, p.markup_percentage, p.tax_type, p.custom_tax_rate, p.tax_group, p.hsn_sac,
     p.team_commission_enabled, p.team_commission_rate, p.expiry_date, p.is_active, p.is_public, p.created_at, p.updated_at,
     ${alertUnitSizeSql("p")} AS qty_alert_unit_size`;
+
+// The columns "save product" may write. `amount` (the stock) is deliberately NOT one of them: stock changes only through
+// stock movements, each recorded in the Stock Ledger, so saving a form can never undo a sale or any other movement made
+// while it was open. The list is also what keeps request field names out of the SQL.
+export const EDITABLE_PRODUCT_COLUMNS: ReadonlySet<string> = new Set([
+    "name", "barcode", "brand_id", "category_id", "supplier_id", "measure_unit", "product_type", "size", "bottle_size",
+    "qty_alert", "qty_alert_unit_size", "short_description", "description", "remark", "lot_number", "supply_price",
+    "retail_sales_enabled", "retail_price", "markup_percentage", "tax_type", "custom_tax_rate", "tax_group", "hsn_sac",
+    "team_commission_enabled", "team_commission_rate", "expiry_date", "is_active", "is_public",
+]);
 
 // ─── Products Repository ──────────────────────────────────────────────────────
 
@@ -46,6 +58,12 @@ const buildProductOrderBy = (filters: ProductListFilters, p: string): string => 
 };
 
 export const productsRepository = {
+    /** How many services use this product as a consumable (the same count the Consumable Inventory list shows as "Assigned Services"). */
+    async countAssignedServices(productId: string): Promise<number> {
+        const { rows } = await pool.query(`SELECT COUNT(*)::int AS n FROM service_consumables WHERE product_id = $1`, [productId]);
+        return rows[0]?.n ?? 0;
+    },
+
     async findById(id: string, salonId: string): Promise<Product | null> {
         const { rows } = await pool.query(
             `SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = $1 AND salon_id = $2`,
@@ -226,8 +244,11 @@ export const productsRepository = {
         return rows;
     },
 
-    async create(data: CreateProductBody, salonId: string): Promise<Product> {
-        const { rows } = await pool.query(
+    async create(data: CreateProductBody, salonId: string, createdBy: string | null = null): Promise<Product> {
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+        const { rows } = await client.query(
             `INSERT INTO products (
         salon_id,
         name, barcode, brand_id, category_id, supplier_id, measure_unit, product_type, size, amount, bottle_size, qty_alert,
@@ -250,18 +271,31 @@ export const productsRepository = {
         // Kept out of the INSERT above so creating a product doesn't depend on
         // the qty_alert_unit_size column existing — only a product that really
         // sets a Low Stock Alert unit size needs the migration.
+        let created = rows[0];
         if (data.qty_alert_unit_size != null) {
-            const { rows: withAlert } = await pool.query(
+            const { rows: withAlert } = await client.query(
                 `UPDATE products SET qty_alert_unit_size = $1 WHERE id = $2 AND salon_id = $3 RETURNING ${PRODUCT_COLUMNS}`,
-                [data.qty_alert_unit_size, rows[0].id, salonId]
+                [data.qty_alert_unit_size, created.id, salonId]
             );
-            return withAlert[0];
+            created = withAlert[0];
         }
-        return rows[0];
+        const opening = Number(created.amount) || 0;
+        await writeStockLedger(client, {
+            salonId, productId: created.id, type: "opening_stock", quantity: opening, balanceAfter: opening,
+            reference: "Opening stock", supplierId: data.supplier_id ?? null, createdBy,
+        });
+            await client.query("COMMIT");
+            return created;
+        } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+        } finally {
+            client.release();
+        }
     },
 
     async update(id: string, patch: UpdateProductBody, salonId: string): Promise<Product> {
-        const keys = Object.keys(patch) as (keyof UpdateProductBody)[];
+        const keys = (Object.keys(patch) as (keyof UpdateProductBody)[]).filter((k) => EDITABLE_PRODUCT_COLUMNS.has(String(k)));
         if (keys.length === 0) {
             const { rows } = await pool.query(
                 `SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = $1 AND salon_id = $2`, [id, salonId]
@@ -274,10 +308,21 @@ export const productsRepository = {
         setParts.push(`updated_at = NOW()`);
         values.push(id);
         values.push(salonId);
+        let where = `id = $${values.length - 1} AND salon_id = $${values.length}`;
+        // The stock is a number in this product's unit: relabelling it (10 pcs becoming 10 ml) would silently change what is
+        // on the shelf. Checked inside the UPDATE itself, so stock arriving at the same moment can't slip past.
+        const newUnit = keys.includes("measure_unit") ? patch.measure_unit : undefined;
+        if (newUnit) {
+            values.push(newUnit);
+            where += ` AND (measure_unit IS NULL OR LOWER(measure_unit::text) = LOWER($${values.length}::text) OR COALESCE(amount, 0) = 0)`;
+        }
         const { rows } = await pool.query(
-            `UPDATE products SET ${setParts.join(", ")} WHERE id = $${values.length - 1} AND salon_id = $${values.length} RETURNING ${PRODUCT_COLUMNS}`,
+            `UPDATE products SET ${setParts.join(", ")} WHERE ${where} RETURNING ${PRODUCT_COLUMNS}`,
             values
         );
+        if (!rows[0] && newUnit) {
+            throw new AppError(409, "The unit can't be changed while this product has stock. Reduce the stock to 0 with a Stock Ledger adjustment, make the change, then add the stock again.", "UNIT_CHANGE_WITH_STOCK");
+        }
         return rows[0];
     },
 
@@ -388,7 +433,7 @@ export const brandsRepository = {
     },
 
     async update(id: string, patch: UpdateBrandBody, salonId: string): Promise<Brand> {
-        const keys = Object.keys(patch) as (keyof UpdateBrandBody)[];
+        const keys = (Object.keys(patch) as (keyof UpdateBrandBody)[]).filter((k) => k === "name");
         if (keys.length === 0) {
             const { rows } = await pool.query(
                 `SELECT * FROM product_brands WHERE id = $1 AND salon_id = $2`, [id, salonId]

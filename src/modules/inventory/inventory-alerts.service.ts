@@ -41,6 +41,12 @@ interface AlertCandidateRow {
   branch_id: string | null;
 }
 
+// The date that matters: the next batch still to expire, else the latest batch (all gone by), else the product's own.
+const EXPIRY_SQL = `COALESCE(
+              (SELECT MIN(pi.expiry_date) FROM purchase_items pi WHERE pi.product_id = p.id AND pi.expiry_date >= CURRENT_DATE),
+              (SELECT MAX(pi.expiry_date) FROM purchase_items pi WHERE pi.product_id = p.id),
+              p.expiry_date)`;
+
 // One row per candidate product, with the same low_stock/expiry math as
 // the Product Inventory list — plus a best-effort branch_id (most recent
 // stock_movements row for the product, falling back to the salon's main
@@ -52,7 +58,7 @@ async function fetchCandidates(productIds: string[], salonId: string): Promise<A
   const { rows } = await pool.query<AlertCandidateRow>(
     `SELECT p.id, p.salon_id, p.name,
             COALESCE(p.amount, 0)::float8 AS amount,
-            p.qty_alert, ${alertUnitSizeSql("p")}::float8 AS qty_alert_unit_size, p.bottle_size, p.measure_unit, p.expiry_date,
+            p.qty_alert, ${alertUnitSizeSql("p")}::float8 AS qty_alert_unit_size, p.bottle_size, p.measure_unit, (${EXPIRY_SQL})::text AS expiry_date,
             (
               SELECT sm.branch_id FROM stock_movements sm
                WHERE sm.product_id = p.id
@@ -109,6 +115,12 @@ function deriveStatus(row: AlertCandidateRow): InventoryAlertStatus | null {
   return null;
 }
 
+/** The expiry date as shown in notifications: dd-MM-yyyy (the database gives yyyy-mm-dd). Anything else is shown as it came. */
+export function formatExpiryDate(date: string | null): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date ?? ""));
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : String(date ?? "");
+}
+
 function buildNotificationCopy(row: AlertCandidateRow, status: InventoryAlertStatus, currency: string, t: Translator): { title: string; body: string } {
   switch (status) {
     case "out_of_stock":
@@ -122,7 +134,7 @@ function buildNotificationCopy(row: AlertCandidateRow, status: InventoryAlertSta
         body: t("notify.inventory.low.body", { name: row.name, remaining: describeRemaining(row, currency, t), threshold: describeThreshold(row, currency) }),
       };
     case "expired": {
-      return { title: t("notify.inventory.expired.title"), body: t("notify.inventory.expired.body", { name: row.name, date: String(row.expiry_date) }) };
+      return { title: t("notify.inventory.expired.title"), body: t("notify.inventory.expired.body", { name: row.name, date: formatExpiryDate(row.expiry_date) }) };
     }
     case "expiring_soon": {
       const expiry = new Date(row.expiry_date as string);
@@ -131,7 +143,7 @@ function buildNotificationCopy(row: AlertCandidateRow, status: InventoryAlertSta
       const daysLeft = Math.max(0, Math.floor((expiry.getTime() - today.getTime()) / 86_400_000));
       return {
         title: t("notify.inventory.expiring.title"),
-        body: t(daysLeft === 1 ? "notify.inventory.expiringOne" : "notify.inventory.expiringMany", { name: row.name, date: String(row.expiry_date), days: daysLeft }),
+        body: t(daysLeft === 1 ? "notify.inventory.expiringOne" : "notify.inventory.expiringMany", { name: row.name, date: formatExpiryDate(row.expiry_date), days: daysLeft }),
       };
     }
   }
@@ -198,7 +210,7 @@ export const inventoryAlertsService = {
     const { rows } = await pool.query<AlertCandidateRow>(
       `SELECT p.id, p.salon_id, p.name,
               COALESCE(p.amount, 0)::float8 AS amount,
-              p.qty_alert, ${alertUnitSizeSql("p")}::float8 AS qty_alert_unit_size, p.bottle_size, p.measure_unit, p.expiry_date,
+              p.qty_alert, ${alertUnitSizeSql("p")}::float8 AS qty_alert_unit_size, p.bottle_size, p.measure_unit, (${EXPIRY_SQL})::text AS expiry_date,
               (
                 SELECT sm.branch_id FROM stock_movements sm
                  WHERE sm.product_id = p.id
@@ -206,8 +218,7 @@ export const inventoryAlertsService = {
               ) AS branch_id
          FROM products p
         WHERE p.is_active = true
-          AND p.expiry_date IS NOT NULL
-          AND p.expiry_date <= CURRENT_DATE + INTERVAL '${EXPIRY_WARNING_DAYS} days'`
+          AND (${EXPIRY_SQL}) <= CURRENT_DATE + INTERVAL '${EXPIRY_WARNING_DAYS} days'`
     );
     for (const row of rows) {
       await checkOne(row).catch((err) =>

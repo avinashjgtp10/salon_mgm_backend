@@ -88,7 +88,7 @@ export const salesController = {
             const id = req.params.id as string;
             if (!userId) throw new AppError(401, "Unauthorized", "UNAUTHORIZED");
             if (!id) throw new AppError(400, "id is required", "VALIDATION_ERROR");
-            const sale = await salesService.delete(id);
+            const sale = await salesService.delete(id, userId);
             return sendSuccess(res, 200, sale, "Sale deleted successfully");
         } catch (err) { return next(err); }
     },
@@ -132,12 +132,14 @@ export const salesController = {
             const file = (req as any).file as Express.Multer.File | undefined;
             if (!file) throw new AppError(400, "file is required", "VALIDATION_ERROR");
             const dry_run = String(req.body.dry_run || "").toLowerCase() === "true";
+            const batchSize = Math.floor(Number(req.body.batch_size));
             const result = await salesImportService.importSales({
                 file: file.buffer,
                 filename: file.originalname,
                 salonId,
                 requesterUserId: userId,
                 dry_run,
+                batch_size: batchSize > 0 ? batchSize : undefined,
             });
             return sendSuccess(res, 200, result, dry_run ? "Preview generated" : "Import completed");
         } catch (err) { return next(err); }

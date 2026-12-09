@@ -6,11 +6,12 @@ import { Router } from 'express'
 import { waScheduledMessagesController } from './wa-scheduled-messages.controller'
 import { authMiddleware } from '../../middleware/auth.middleware'
 import { roleMiddleware } from '../../middleware/role.middleware'
+import { requireModule } from '../../middleware/moduleLock.middleware'
 import { requirePermission } from '../../middleware/permission.middleware'
 
 const router = Router()
 
-router.use(authMiddleware)
+router.use(authMiddleware, requireModule('marketing'))
 
 // Previously used the unrelated Automation module's view_wa_automation/
 // manage_wa_automation — replaced with Scheduled Templates' own dedicated

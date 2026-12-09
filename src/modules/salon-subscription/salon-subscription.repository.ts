@@ -1,15 +1,34 @@
+import { dbDate } from "../subscription-billing/plan-tier";
 import pool from "../../config/database";
 import { billingSchemaReady } from "../subscription-pricing/billing-schema";
 
 export const salonSubscriptionRepository = {
+    // What Super Admin can give a salon: the CURRENT duration options set up under Duration & Pricing (e.g. 3 / 6 / 12 months for each of
+    // Basic, Advance and Growth), plus any custom plan with no tier (like "Manual Grant"). The original fixed monthly / quarterly /
+    // yearly rows (1 / 3 / 12 months) are left out: they are the old plan setup and would otherwise be offered next to the new one.
+    // If the duration columns don't exist yet (that database update not run), the old list is all there is, so it is used as before.
     async listActivePlans() {
-        const { rows } = await pool.query(
-            `SELECT id, name, price, billing_cycle
-             FROM subscription_plans
-             WHERE is_active = TRUE
-             ORDER BY name ASC, price ASC`
-        );
-        return rows;
+        try {
+            const { rows } = await pool.query(
+                `SELECT id, name, price, billing_cycle, tier, duration_label, duration_value, duration_unit
+                 FROM subscription_plans
+                 WHERE is_active = TRUE
+                   AND ((duration_value IS NOT NULL AND is_archived = FALSE) OR tier IS NULL)
+                 ORDER BY CASE tier WHEN 'basic' THEN 1 WHEN 'advance' THEN 2 WHEN 'growth' THEN 3 ELSE 4 END,
+                          (duration_value * CASE duration_unit WHEN 'days' THEN 1 WHEN 'months' THEN 30 ELSE 365 END) ASC NULLS LAST,
+                          name ASC, price ASC`
+            );
+            return rows;
+        } catch (err: any) {
+            if (err?.code !== "42703") throw err;   // 42703 = a column is missing (the duration update has not been run)
+            const { rows } = await pool.query(
+                `SELECT id, name, price, billing_cycle
+                 FROM subscription_plans
+                 WHERE is_active = TRUE AND slug NOT LIKE 'duration-%'
+                 ORDER BY name ASC, price ASC`
+            );
+            return rows;
+        }
     },
 
     async findPlan(planId: string) {
@@ -18,6 +37,17 @@ export const salonSubscriptionRepository = {
             [planId]
         );
         return rows[0] ?? null;
+    },
+
+    // The saved countries that decide a salon's billing currency: its owner's account and the salon itself.
+    async billingCountries(salonId: string): Promise<{ user_country: string | null; salon_country: string | null }> {
+        const { rows } = await pool.query(
+            `SELECT u.country AS user_country, sa.country AS salon_country
+             FROM salons sa LEFT JOIN users u ON u.id = sa.owner_id
+             WHERE sa.id = $1`,
+            [salonId]
+        );
+        return rows[0] ?? { user_country: null, salon_country: null };
     },
 
     // Who to tell when a plan is given to the salon: its owner.
@@ -104,7 +134,7 @@ export const salonSubscriptionRepository = {
 
     // The salon's current subscription: the newest active/trialing row, whether or not its end date has passed
     // (an expired one can be revived by moving its end date forward). Locked FOR UPDATE inside the caller's txn.
-    async adjustExpiry(salonId: string, newEnd: Date) {
+    async adjustExpiry(salonId: string, computeEnd: (currentEnd: Date | null) => Date) {
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
@@ -118,7 +148,11 @@ export const salonSubscriptionRepository = {
             );
             const row = rows[0];
             if (!row) { await client.query("ROLLBACK"); return null; }
-            if (row.current_period_start && newEnd.getTime() <= new Date(row.current_period_start).getTime()) {
+            // Computed from the locked row, so two extensions made at once both count.
+            const previousEnd = row.status === "trialing" ? row.trial_end ?? row.current_period_end : row.current_period_end ?? row.trial_end;
+            const newEnd = computeEnd(dbDate(previousEnd));
+            const start = dbDate(row.current_period_start);
+            if (start && newEnd.getTime() <= start.getTime()) {
                 await client.query("ROLLBACK");
                 return "before_start" as const;
             }
@@ -134,7 +168,7 @@ export const salonSubscriptionRepository = {
                 [row.id, newEnd.toISOString()]
             );
             await client.query("COMMIT");
-            return { previous_end: row.status === "trialing" ? row.trial_end : row.current_period_end, updated: upd.rows[0] };
+            return { previous_end: previousEnd, updated: upd.rows[0] };
         } catch (err) {
             await client.query("ROLLBACK");
             throw err;
@@ -154,7 +188,7 @@ export const salonSubscriptionRepository = {
                 `UPDATE subscriptions
                  SET status = 'cancelled', cancelled_at = NOW(), updated_at = NOW()
                  WHERE salon_id = $1 AND status IN ('active', 'trialing')
-                 RETURNING id`,
+                 RETURNING id, razorpay_subscription_id`,
                 [salonId]
             );
             const { rows } = await client.query(
@@ -165,7 +199,8 @@ export const salonSubscriptionRepository = {
                 [salonId, planId, start.toISOString(), end.toISOString()]
             );
             await client.query("COMMIT");
-            return { subscription: rows[0], replaced: cancelled.rowCount ?? 0 };
+            const replacedRazorpayIds: string[] = (cancelled.rows ?? []).map((r: any) => r.razorpay_subscription_id).filter(Boolean);
+            return { subscription: rows[0], replaced: cancelled.rowCount ?? 0, replacedRazorpayIds };
         } catch (err) {
             await client.query("ROLLBACK");
             throw err;
