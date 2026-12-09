@@ -118,7 +118,16 @@ export const posPaymentsService = {
         if (!config?.is_enabled) {
           throw new AppError(400, 'The payment machine is turned off in Settings — choose "Payment collected elsewhere" or another method.', 'PROVIDER_NOT_CONFIGURED');
         }
-        environment = 'sandbox';
+        // The salon's saved mode, snapshotted onto the request so follow-ups
+        // keep addressing the same gateway. This is passed to getProvider as
+        // an explicit snapshot, which OVERRIDES config.environment — so
+        // hardcoding it here silently sent every Sale to staging, however
+        // the salon was configured. A salon on production then signed with
+        // production credentials against the staging gateway, which answers
+        // 0330 "Invalid checksum" because it has never heard of that
+        // merchant: Test connection passed while every real sale failed.
+        // Only an explicit 'production' may move real money.
+        environment = config.environment === 'production' ? 'production' : 'sandbox';
       }
       if (!params.terminalId) throw new AppError(400, 'Choose which payment machine to use', 'TERMINAL_REQUIRED');
     }
