@@ -19,6 +19,12 @@ import { NON_TERMINAL_STATUSES, PosPaymentRequest, REVIEW_EXPIRY_DEFERRED } from
 
 const POLL_SWEEP_MINUTES_OLD = 0.5; // only sweep requests that have had at least ~30s to be created
 const SWEEP_INTERVAL_MS = 45 * 1000;
+// Stop polling a request this old. The provider has had a week of 45-second
+// checks; if it still has not resolved, it never will on its own — only a
+// human looking at the terminal or the Paytm dashboard can close it out, and
+// it is already flagged needs_review for exactly that. Without this bound the
+// sweep re-checks such a request forever.
+const POLL_MAX_AGE_DAYS = 7;
 
 let sweepInterval: NodeJS.Timeout | null = null;
 // A sweep can outlast the interval (up to 200 requests × a 15s provider
@@ -30,7 +36,7 @@ let sweepInterval: NodeJS.Timeout | null = null;
 let sweepInFlight = false;
 
 async function runConfirmationSweep(): Promise<void> {
-  const stale = await posPaymentsRepository.listNonTerminalOlderThan(POLL_SWEEP_MINUTES_OLD);
+  const stale = await posPaymentsRepository.listNonTerminalOlderThan(POLL_SWEEP_MINUTES_OLD, POLL_MAX_AGE_DAYS);
   for (const request of stale) {
     if (request.provider === 'manual') continue; // manual never auto-transitions
     try {

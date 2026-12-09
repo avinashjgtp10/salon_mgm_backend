@@ -37,9 +37,12 @@ export type PaytmEnvironment = 'sandbox' | 'production';
 // doesn't exist") and Abort on securegw-edc.paytm.com answered 1851 ("No txn
 // found to abort") — both mean Paytm parsed the ECR envelope and verified the
 // checksum against the live Merchant Key, so signing and routing are correct.
-// The hosts are deliberately NOT uniform: abort is on paytm.com while
-// sale/status are on paytmpayments.in. That looks like a typo and is not —
-// do not "tidy" them onto one domain.
+// The hosts are deliberately NOT uniform — sale is on paytmpayments.in,
+// status on paytm.in, abort on paytm.com. That looks like three typos and is
+// not; these are the hosts Paytm documents. Do not "tidy" them onto one
+// domain. (securegw-edc.paytmpayments.in also answers Status identically —
+// verified 2026-12-09 — but it is an undocumented alias, so the documented
+// paytm.in host is the one used here.)
 // Sale shares the status host and was not exercised, because a Sale would
 // queue a real charge on a real terminal; confirm it with one minimal test
 // payment at the counter before the client takes live money.
@@ -51,7 +54,7 @@ const ECR_ENDPOINTS: Record<PaytmEnvironment, { sale: string; status: string; ab
   },
   production: {
     sale: 'https://securegw-edc.paytmpayments.in/ecr/payment/request',
-    status: 'https://securegw-edc.paytmpayments.in/ecr/V2/payment/status',
+    status: 'https://securegw-edc.paytm.in/ecr/V2/payment/status',
     abort: 'https://securegw-edc.paytm.com/ecr/abort/txn',
   },
 };

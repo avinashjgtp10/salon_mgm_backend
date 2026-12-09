@@ -23,9 +23,9 @@ const SANDBOX_URLS = [
 ];
 const PRODUCTION_URLS = [
   'https://securegw-edc.paytmpayments.in/ecr/payment/request',
-  'https://securegw-edc.paytmpayments.in/ecr/V2/payment/status',
+  'https://securegw-edc.paytm.in/ecr/V2/payment/status',
   'https://securegw-edc.paytm.com/ecr/abort/txn',
-  'https://securegw-edc.paytmpayments.in/ecr/V2/payment/status',
+  'https://securegw-edc.paytm.in/ecr/V2/payment/status',
 ];
 
 /** Sale, Status, Abort, connection probe — in that order. */
