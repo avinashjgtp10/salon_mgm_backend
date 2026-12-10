@@ -202,11 +202,10 @@ export const configService = {
       fullConfig?.access_token &&
       fullConfig?.webhook_verify_token
     ) {
+      // Each salon gets their own webhook URL with salonId in it
+      const callbackUrl = getWebhookUrl(salonId)
       try {
         const appAccessToken = `${fullConfig.app_id}|${fullConfig.app_secret}`
-
-        // Each salon gets their own webhook URL with salonId in it
-        const callbackUrl = getWebhookUrl(salonId)
 
         await whatsappMetaApi.registerWebhook({
           appId:       fullConfig.app_id,
@@ -225,7 +224,8 @@ export const configService = {
         webhook.error = null
       } catch (err: any) {
         const metaMsg = err?.response?.data?.error?.error_user_msg ?? err?.response?.data?.error?.message ?? err?.message
-        webhook.error = String(metaMsg ?? 'Meta did not accept the webhook registration.')
+        // The address we gave Meta is shown so a wrong APP_URL on the server can be spotted without server access.
+        webhook.error = `${String(metaMsg ?? 'Meta did not accept the webhook registration.')} (Callback URL sent to Meta: ${callbackUrl})`
         logger.warn(
           `⚠️  Webhook auto-registration failed for salon ${salonId}: ${err?.message}`,
           { response: err?.response?.data }
