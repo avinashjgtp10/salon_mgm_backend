@@ -13,7 +13,7 @@ import {
   PURCHASE_EVENTS,
   PLATFORM_EVENTS,
 } from './whatsapp-automation.types'
-import { DEFAULT_PURCHASE_TEMPLATES, isPurchaseEventType } from './wa-automation-defaults'
+import { DEFAULT_PURCHASE_TEMPLATES, SUPERSEDED_DEFAULT_BODIES, isPurchaseEventType } from './wa-automation-defaults'
 import { translationFor } from '../../config/i18n'
 import { DEFAULT_LANGUAGE, getSalonLanguage } from '../../config/language'
 import { applyCurrencyMarker, getSalonCurrency, withSalonCurrencySign } from '../../config/currency'
@@ -50,7 +50,23 @@ export const whatsappAutomationRepository = {
     if (rows[0]) {
       // Wording Meta already holds (pending / approved) is shown as it is; only editable wording follows the salon's currency.
       if (!['DRAFT', 'REJECTED'].includes(rows[0].status)) return rows[0]
-      return { ...rows[0], body_text: await withSalonCurrencySign(salonId, rows[0].body_text) }
+      let row = rows[0]
+      // An untouched draft still holding wording we have since replaced (it was too short for its variables, so Meta refused it)
+      // is moved to the current default. Wording the salon edited never matches, so it is left alone.
+      const superseded = isPurchaseEventType(eventType) ? SUPERSEDED_DEFAULT_BODIES[eventType] : undefined
+      if (superseded?.length) {
+        const currency = await getSalonCurrency(salonId)
+        const isOld = superseded.some((b) => b === row.body_text || applyCurrencyMarker(b, currency) === row.body_text)
+        if (isOld && isPurchaseEventType(eventType)) {
+          const { rows: updated } = await pool.query(
+            `UPDATE wa_automation_templates SET body_text = $1, updated_at = NOW()
+             WHERE salon_id = $2 AND event_type = $3 AND status IN ('DRAFT', 'REJECTED') RETURNING *`,
+            [applyCurrencyMarker(DEFAULT_PURCHASE_TEMPLATES[eventType].bodyText, currency), salonId, eventType]
+          )
+          if (updated[0]) row = updated[0]
+        }
+      }
+      return { ...row, body_text: await withSalonCurrencySign(salonId, row.body_text) }
     }
     if (!isPurchaseEventType(eventType)) throw new Error(`Not a purchase event type: ${eventType}`)
 
