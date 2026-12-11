@@ -8,6 +8,7 @@ import { phoneRuleForDialCode } from '../../config/phoneRules'
 import { whatsappMetaApi } from '../marketing/whatsapp/shared/whatsapp.api'
 import { configRepository } from '../marketing/whatsapp/config/config.repository'
 import { whatsappAutomationRepository } from './whatsapp-automation.repository'
+import { isPurchaseEventType, variablesForLiveBody } from './wa-automation-defaults'
 import { waScheduledMessagesRepository } from './wa-scheduled-messages.repository'
 import { notificationChannelsService } from '../notification-channels/notification-channels.service'
 import {
@@ -66,6 +67,10 @@ function getNextRetryAt(attemptCount: number): Date | null {
   next.setMinutes(next.getMinutes() + minutes)
   return next
 }
+
+// Meta answers that sending again cannot change: bad request, wrong template, or the recipient cannot get it.
+const PERMANENT_ERROR_CODES = new Set([100, 130472, 131008, 131009, 131026, 131049, 132000, 132001])
+const OUTDATED_WORDING_REASON = "This message's approved wording is out of date. Save and resubmit it under Marketing > Templates."
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -163,7 +168,8 @@ export const whatsappAutomationService = {
         to:            formattedPhone,
         templateName:  template.template_name,
         language:      template.language,
-        variables,
+        // An optional placeholder the approved wording leaves out must not be sent: Meta checks the count.
+        variables:     isPurchaseEventType(eventType) ? variablesForLiveBody(variables, template.body_text, eventType) : variables,
         buttonSuffix:  template.has_button ? payload.buttonSuffix ?? undefined : undefined,
       })
       return {}
@@ -228,9 +234,12 @@ export const whatsappAutomationService = {
 
         logger.warn(`[WA-TRACE] ❌ FAILED ${templateName} to ${maskPhone(to)} — attempt ${attempt}/${MAX_ATTEMPTS} — Meta [${errorCode}] ${errorMsg}`)
 
-        const nextRetryAt = attempt < MAX_ATTEMPTS ? getNextRetryAt(attempt) : null
-        await whatsappAutomationRepository.markFailed(logId, errorMsg, metaResponse, nextRetryAt)
+        const permanent = PERMANENT_ERROR_CODES.has(Number(errorCode))
+        const nextRetryAt = !permanent && attempt < MAX_ATTEMPTS ? getNextRetryAt(attempt) : null
+        const reason = Number(errorCode) === 132000 ? OUTDATED_WORDING_REASON : errorMsg
+        await whatsappAutomationRepository.markFailed(logId, reason, metaResponse, nextRetryAt)
 
+        if (permanent) return
         if (attempt === MAX_ATTEMPTS) {
           logger.error(`[WA-AUTO] ❌ All ${MAX_ATTEMPTS} attempts exhausted for log ${logId}`)
           return

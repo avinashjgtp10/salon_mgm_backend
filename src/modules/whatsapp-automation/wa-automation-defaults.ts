@@ -45,7 +45,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         // both get rewarded" reads as marketing copy) — this event submits
         // under category UTILITY, and Meta's content-policy check rejects a
         // UTILITY submission whose wording looks like a MARKETING message.
-        bodyText: "Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nReferral code on your profile: {{referral_code}}\nThis is an automated message about your new client profile.",
+        bodyText: "Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nThis is an automated message about your new client profile.\nIf any detail here looks incorrect, please contact the salon.",
     },
     package_purchased: {
         label: "Package Purchased",
@@ -352,6 +352,8 @@ export function toMetaNumberedBody(bodyText: string, eventType: DefaultPurchaseE
 // bill_receipt's {{feedback_line}} is our own feedback link, which a salon may not want next to (or instead of) its own.
 const OPTIONAL_VARIABLE_NAMES: Partial<Record<DefaultPurchaseEventType, string[]>> = {
     bill_receipt: ["feedback_line"],
+    // Naming the referral code makes Meta class the welcome as MARKETING (billed higher, and limited per recipient).
+    client_welcome: ["referral_code"],
 };
 
 // Drops the values of optional placeholders the live (Meta-approved) wording doesn't use, because Meta rejects a send whose
@@ -408,7 +410,7 @@ export { FEEDBACK_FORM_BASE_URL };
 export const SUPERSEDED_DEFAULT_BODIES: Record<string, string[]> = {
     cash_counter_opened: ["*Cash Counter Opened — {{salon_name}}*\n\nYour cash counter has been opened and is now ready for today's transactions.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}"],
     cash_counter_opened_updated: ["*Cash Counter Updated — {{salon_name}}*\n\nYour cash counter opening details have been updated successfully.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}"],
-    client_welcome: ["Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nReferral code on your profile: {{referral_code}}"],
+    client_welcome: ["Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nReferral code on your profile: {{referral_code}}", "Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nReferral code on your profile: {{referral_code}}\nThis is an automated message about your new client profile."],
     package_purchased: ["Hi {{customer_name}},\nYour purchase of {{package_name}} is confirmed.\n\nPackage: {{package_name}}\nServices: {{services}}\nSessions: {{total_sessions}}\nValid Until: {{expiry_date}}\nAmount: ¤{{package_value}}\nInvoice: {{invoice_number}}"],
     membership_purchased: ["Hi {{customer_name}},\n\nYour {{membership_name}} is now active.\n\nMembership: {{membership_name}}\nBenefit: {{benefit}}\nStart Date: {{start_date}}\nValid Until: {{expiry_date}}\nMembership Price: ¤{{membership_price}}\nInvoice: {{invoice_number}}"],
     bill_receipt: ["Hi {{customer_name}},\nYour bill from {{salon_name}} is attached with this message.\n{{items}}\n{{feedback_line}}"],

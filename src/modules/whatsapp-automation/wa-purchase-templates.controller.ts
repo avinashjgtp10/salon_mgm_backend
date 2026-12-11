@@ -56,6 +56,18 @@ export const waPurchaseTemplatesController = {
         }
     },
 
+    // POST /api/v1/wa-automation/purchase-templates/:salonId/:eventType/default-wording
+    async useDefaultWording(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const salonId = await resolveOwnedSalonId(req);
+            const eventType = req.params.eventType as string;
+            const updated = await waPurchaseTemplatesService.useDefaultWording(salonId, eventType);
+            sendSuccess(res, 200, updated, "Default wording applied");
+        } catch (err) {
+            next(err);
+        }
+    },
+
     // POST /api/v1/wa-automation/purchase-templates/:salonId/:eventType/reset
     // Returns a template to a clean DRAFT state so it can be resubmitted after
     // its Meta-side copy was deleted or rejected.

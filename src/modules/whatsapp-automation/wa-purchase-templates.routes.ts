@@ -17,6 +17,8 @@ router.patch("/:salonId/:eventType", waPurchaseTemplatesController.updateWording
 router.post("/:salonId/:eventType/submit", waPurchaseTemplatesController.submitForApproval);
 // POST /api/v1/wa-automation/purchase-templates/:salonId/:eventType/reset
 router.post("/:salonId/:eventType/reset", waPurchaseTemplatesController.reset);
+// POST /api/v1/wa-automation/purchase-templates/:salonId/:eventType/default-wording
+router.post("/:salonId/:eventType/default-wording", waPurchaseTemplatesController.useDefaultWording);
 // POST /api/v1/wa-automation/purchase-templates/:salonId/:eventType/sync
 router.post("/:salonId/:eventType/sync", waPurchaseTemplatesController.syncStatus);
 // POST /api/v1/wa-automation/purchase-templates/:salonId/:eventType/test-send  body: { phone }

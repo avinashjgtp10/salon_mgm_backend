@@ -1,6 +1,7 @@
 import { Worker, Job } from 'bullmq'
 import pool from '../../../../config/database'
-import { redisConnection, CampaignJobData } from './campaign.queue'
+import { redisConnection, CampaignJobData, CAMPAIGN_QUEUE_PREFIX } from './campaign.queue'
+import { pacedSend, runInParallel, BATCH_PARALLEL } from './send-pace'
 import { whatsappMetaApi } from '../shared/whatsapp.api'
 import { buildTemplateSendComponents } from '../shared/template-components'
 import { ensureTemplateMediaFresh, MediaRefreshError } from '../shared/template-media-refresh'
@@ -125,13 +126,14 @@ export const campaignWorker = new Worker<CampaignJobData>(
 
     let sent = 0, failed = 0, blocked = 0
 
-    for (const contact of contacts) {
+    // A few contacts at a time; how fast the messages actually go out is limited by pacedSend (see send-pace.ts).
+    await runInParallel(contacts, BATCH_PARALLEL, async (contact: any) => {
       // Pause must stop sending NOW, not after the rest of this batch: re-check
       // before every contact. The remaining contacts stay PENDING (this check
       // runs before the claim below, so nothing is claimed and lost) and are
       // picked up again by Resume.
       const { rows: [live] } = await pool.query(`SELECT status FROM wa_campaigns WHERE id = $1`, [campaignId])
-      if (!live || live.status === 'PAUSED') break
+      if (!live || live.status === 'PAUSED') return false
 
       // ← normalize phone before sending — prevents duplicate conversations
       const normalizedPhone = normalizePhone(contact.phone)
@@ -146,11 +148,11 @@ export const campaignWorker = new Worker<CampaignJobData>(
         const claimKey = `wa-claim:${contact.id}:${new Date(contact.updated_at).getTime()}`
         // Short-lived, so a worker that crashed after claiming doesn't leave the contact stuck for hours.
         const claimed = await redisConnection.set(claimKey, '1', 'EX', 10 * 60, 'NX')
-        if (!claimed) continue
+        if (!claimed) return
       } catch { /* fail open */ }
 
       // This batch read the contact a while ago; another copy of it may have handled the contact since.
-      if (await campaignsRepository.getContactStatus(contact.id) !== 'PENDING') continue
+      if (await campaignsRepository.getContactStatus(contact.id) !== 'PENDING') return
 
       if (recentlySent.has(digitsOf(contact.phone))) {
         await pool.query(
@@ -159,7 +161,7 @@ export const campaignWorker = new Worker<CampaignJobData>(
            WHERE id=$2`,
           [`This template was already sent to this number in the last ${TEMPLATE_COOLDOWN_HOURS} hours`, contact.id]
         )
-        continue
+        return
       }
 
       try {
@@ -176,14 +178,14 @@ export const campaignWorker = new Worker<CampaignJobData>(
           { variables: contact.variables, fallbackName: contact.name, flowToken: `${salonId}:${campaignId}` }
         )
 
-        const result = await whatsappMetaApi.sendTemplateMessage({
+        const result = await pacedSend(() => whatsappMetaApi.sendTemplateMessage({
           phoneNumberId: waConfig.phone_number_id,
           accessToken:   waConfig.access_token,
           to:            normalizedPhone,   // ← use normalized
           templateName:  campaign.template_name,
           language:      campaign.language,
           components,
-        })
+        }))
 
         const wamid = result?.messages?.[0]?.id
 
@@ -262,10 +264,8 @@ export const campaignWorker = new Worker<CampaignJobData>(
         logger.warn(`[WA-CAMPAIGN] ❌ ${(isBlocked || isBilling) ? 'BLOCKED' : 'FAILED'} to ${maskPhone(normalizedPhone)} — Meta [${code}] ${msg}`, { ...logCtx, contactId: contact.id })
         if (isBlocked || isBilling) { blocked++ } else { failed++ }
       }
-
-      // 200ms delay between sends — respects Meta TPS limit
-      await new Promise(r => setTimeout(r, 200))
-    }
+      return undefined
+    })
 
     // Recompute the campaign's counts ABSOLUTELY from the contacts table (the
     // single source of truth), not by incrementing. The old `sent_count = sent_count + $1`
@@ -283,7 +283,7 @@ export const campaignWorker = new Worker<CampaignJobData>(
   // timeouts on the unprotected top-of-job queries was the main driver of
   // batches failing outright at scale. 10 leaves real headroom for the rest
   // of the app sharing the same pool.
-  { connection: redisConnection, concurrency: 10 }
+  { connection: redisConnection, prefix: CAMPAIGN_QUEUE_PREFIX, concurrency: 10 }
 )
 
 campaignWorker.on('failed', (j, e) => logger.error(
