@@ -49,6 +49,7 @@ export async function getOnlineTabbyConfig(salonId: string) {
  */
 export async function checkOnlineEligibility(body: {
   salon_id: string; service_ids: string[]; home_service?: boolean; client_email: string; client_phone: string;
+  service_options?: PublicBookingRequest['service_options'];
 }) {
   const row = await activeOnlineConfig(body.salon_id);
   if (!row) return { available: false, eligible: false, reason: null, amount: null, currency: null };

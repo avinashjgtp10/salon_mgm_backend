@@ -18,6 +18,8 @@ export interface PublicBookingRequest {
     // staff_id, or none, for the whole cart) needs no separate code path
     // beyond building a uniform service_staff internally.
     service_staff?: BookingServiceSelection[];
+    /** The length chosen for each service sold in several lengths. Left out, the shortest is booked. */
+    service_options?: Array<{ service_id: string; duration: number }>;
     scheduled_at: string;
     client_name: string;
     client_email: string;
