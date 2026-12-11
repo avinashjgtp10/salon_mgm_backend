@@ -994,9 +994,14 @@ export const appointmentsService = {
         // touch payment status. Field list mirrors computeAppointmentTotals's
         // inputs exactly so this decision and the recompute below can never
         // disagree about what "changed the bill" means.
+        // Only a Home Service carries a travel charge.
+        if ("travel_charge" in patch && !existing.is_home_service) {
+            const { travel_charge: _ignored, ...rest } = patch;
+            patch = rest;
+        }
         const isContentEdit = ["services", "package_items", "product_items", "membership_items",
                                 "discount_value", "discount_type", "discount_applies_to",
-                                "ex_charges", "tip_amount", "tip_added_to_salon", "include_gst"]
+                                "ex_charges", "travel_charge", "tip_amount", "tip_added_to_salon", "include_gst"]
                                 .some((k) => k in patch);
 
         // Set once this edit has rewritten the bill's lines with each line's own staff.
@@ -1021,6 +1026,7 @@ export const appointmentsService = {
                 discount_value:   patch.discount_value    ?? existing.discount_value,
                 discount_applies_to: patch.discount_applies_to ?? existing.discount_applies_to,
                 ex_charges:       patch.ex_charges        ?? existing.ex_charges,
+                travel_charge:    patch.travel_charge     ?? existing.travel_charge,
                 tip_amount:       patch.tip_amount         ?? existing.tip_amount,
                 tip_added_to_salon: patch.tip_added_to_salon ?? (existing as any).tip_added_to_salon,
                 include_gst:      patch.include_gst        ?? existing.include_gst,
@@ -1089,6 +1095,7 @@ export const appointmentsService = {
                         discount_amount: totals.manualDiscount,
                         tax_amount: totals.gstAmount,
                         ex_charges: Number(merged.ex_charges) || 0,
+                        travel_charge: Number(merged.travel_charge) || 0,
                         tip_amount: Number(merged.tip_amount) || 0,
                         tip_added_to_salon: !!merged.tip_added_to_salon,
                         created_at: existing.scheduled_at,
@@ -2055,6 +2062,7 @@ export const appointmentsService = {
             // Fall back to the appointment's own stored values when the caller
             // (this fallback path) doesn't explicitly pass them.
             ex_charges:      saleExtras.ex_charges ?? existing.ex_charges,
+            travel_charge:   existing.travel_charge,
             tip_amount:      saleExtras.tip_amount ?? existing.tip_amount,
             tip_added_to_salon: (saleExtras as any).tip_added_to_salon ?? (existing as any).tip_added_to_salon,
             tip_breakdown:   saleExtras.tip_breakdown ?? (existing as any).tip_breakdown,

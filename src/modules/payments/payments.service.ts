@@ -296,6 +296,7 @@ export const paymentsService = {
     // was owed/collected. ex_charges counts as salon revenue; tip does not —
     // it passes straight through to staff (see recordTransaction() call below).
     let exChargesAmt = 0;
+    let travelChargeAmt = 0;
     let tipAmt = 0;
     // "Add Tip to Salon" — checked: tip counts toward Grand Total/revenue
     // (see computeBillTotals calls + recordTransaction() below); unchecked
@@ -495,6 +496,7 @@ export const paymentsService = {
           // Computed here (earlier than before) because the sequential
           // deduction ceiling just below needs them.
           exChargesAmt = Number(appt.ex_charges) || 0;
+          travelChargeAmt = Number(appt.travel_charge) || 0;
           tipAmt       = Number(appt.tip_amount) || 0;
           tipAddedToSalon = !!(appt as any).tip_added_to_salon;
           tipBreakdown = (appt as any).tip_breakdown ?? null;
@@ -610,6 +612,7 @@ export const paymentsService = {
             referralDiscount,
             taxes: activeTaxesForCeiling,
             exCharges: exChargesAmt,
+            travelCharge: travelChargeAmt,
             tip: tipAmt,
             tipAddedToSalon,
             roundSubtotalBeforeDiscount: true,
@@ -831,7 +834,7 @@ export const paymentsService = {
           // matching computeBillTotals's new formula.
           let grandTotal = Math.round(Math.max(0,
             actualBill - frontendManualDiscount - frontendCouponDiscount - membershipDiscountUsed
-          ) + exChargesAmt - referralDiscount - ewallet - membershipWalletUsed
+          ) + exChargesAmt + travelChargeAmt - referralDiscount - ewallet - membershipWalletUsed
             - rewardPointsRedeemedValue - referralCreditRequestedValue);
           let effectiveBill = grandTotal;
           try {
@@ -857,6 +860,7 @@ export const paymentsService = {
               referralDiscount,
               taxes: activeTaxes,
               exCharges: exChargesAmt,
+              travelCharge: travelChargeAmt,
               tip: tipAmt,
               tipAddedToSalon,
               eWalletUsed: ewallet,
@@ -1481,6 +1485,7 @@ export const paymentsService = {
             + (Number(data.membership_discount_used) || 0),
           tax_amount: taxAmount,
           ex_charges: exChargesAmt,
+          travel_charge: travelChargeAmt,
           tip_amount: tipAmt,
           tip_added_to_salon: tipAddedToSalon,
           tip_breakdown: tipBreakdown,

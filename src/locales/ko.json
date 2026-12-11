@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "홈 서비스 요금",
+    "homeServiceTravel": "홈 서비스 출장비",
     "salonFallback": "매장",
     "notBilled": "아직 청구되지 않음",
     "walkIn": "워크인",

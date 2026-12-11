@@ -97,6 +97,8 @@ export type BookingContext = {
     staff: Array<{ id: string; name: string }>;
     /** The salon has Home Service on and at least one service offers it. */
     homeOffered?: boolean;
+    /** Added once to a home visit; absent when the salon charges none. */
+    homeTravelCharge?: number;
 };
 
 /** The services bookable at home, priced at their home price. */
@@ -126,9 +128,11 @@ export async function loadBookingContext(salonId: string, salon: BookingContext[
     const [services, staff] = await Promise.all([bookingsRepository.findActiveServices(salonId), bookingsRepository.findActiveStaff(salonId)]);
     if (!services.length || !staff.length) return null;
     // The setting is only read when some service could be booked at home.
-    const homeOffered = services.some(isHomeBookable) && (await bookingsRepository.findHomeServiceConfig(salonId)).enabled;
+    const homeConfig = services.some(isHomeBookable) ? await bookingsRepository.findHomeServiceConfig(salonId) : null;
+    const homeOffered = !!homeConfig?.enabled;
     return {
         salonId, salon, from, phone, tz: salon.timezone || "Asia/Kolkata", services, homeOffered,
+        homeTravelCharge: homeConfig?.travelCharge,
         staff: staff.map((s: any) => ({ id: String(s.id), name: [s.first_name, s.last_name].filter(Boolean).join(" ").trim() })),
     };
 }
@@ -540,6 +544,6 @@ export async function confirmBooking(ctx: BookingContext, draft: BookingDraft): 
     const stylist = ctx.staff.find((s) => s.id === draft.staffId);
     return {
         kind: "say", draft: null, done: "booked",
-        text: `Booked! ${draft.home ? "Home service: " : ""}${service.name}${stylist ? ` with ${stylist.name}` : ""} on ${niceDate(draft.date)} at ${draft.time}, ${priceText(ctx, service)}. ${draft.home ? `We'll visit you at: ${draft.homeAddress}` : "See you then."}`,
+        text: `Booked! ${draft.home ? "Home service: " : ""}${service.name}${stylist ? ` with ${stylist.name}` : ""} on ${niceDate(draft.date)} at ${draft.time}, ${priceText(ctx, service)}${draft.home && ctx.homeTravelCharge ? ` plus ${formatMoney(ctx.homeTravelCharge, ctx.salon.currency)} home service travel charge` : ""}. ${draft.home ? `We'll visit you at: ${draft.homeAddress}` : "See you then."}`,
     };
 }

@@ -63,6 +63,7 @@ async function attachPublicExtras(salon: any) {
         ...profile,
         ...bookingPolicy,
         home_service_enabled: homeService.enabled,
+        home_service_travel_charge: homeService.travelCharge ?? 0,
         // null for every salon today (the brand-kit editor was removed), in
         // which case the booking page uses its own neutral palette.
         brand_kit: brandKit,
@@ -738,7 +739,10 @@ export const bookingsService = {
         }
         const priced = found.map((s) => ({ ...s!, price: homeConfig ? s!.home_service_price : s!.price }));
         const totals = computeAppointmentTotals(
-            { services: priced.map((s) => ({ price: Number(s.price) || 0, quantity: 1 })), include_gst: true },
+            {
+                services: priced.map((s) => ({ price: Number(s.price) || 0, quantity: 1 })),
+                travel_charge: homeConfig?.travelCharge, include_gst: true,
+            },
             await getActiveTaxes(body.salon_id),
             await getBillRoundingUnit(body.salon_id),
         );
@@ -747,7 +751,10 @@ export const bookingsService = {
             subtotal: Math.round(priced.reduce((sum, s) => sum + (Number(s.price) || 0), 0) * 100) / 100,
             currency: String((salon as any).currency || "AED"),
             salon: salon as any,
-            items: priced.map((s) => ({ title: String(s.name), unit_price: Number(s.price) || 0 })),
+            items: [
+                ...priced.map((s) => ({ title: String(s.name), unit_price: Number(s.price) || 0 })),
+                ...(homeConfig?.travelCharge ? [{ title: "Home Service Travel Charges", unit_price: homeConfig.travelCharge }] : []),
+            ],
         };
     },
 
@@ -940,7 +947,9 @@ export const bookingsService = {
                 scheduledAt: body.scheduled_at,
                 durationMinutes,
                 notes: body.notes || null,
-                homeService: home ? { address: homeAddress, travelMinutes: home.travelMinutes, location: body.home_location } : null,
+                homeService: home
+                    ? { address: homeAddress, travelMinutes: home.travelMinutes, travelCharge: homeConfig?.travelCharge, location: body.home_location }
+                    : null,
                 services: services.map((s, i) => ({
                     service_id: body.service_ids[i],
                     name: s!.name,
@@ -1119,7 +1128,7 @@ export const bookingsService = {
                 // template is approved with a fixed parameter count — adding
                 // them to `variables` would break the WhatsApp send for every
                 // salon whose template is already approved with six.
-                const totalAmount = services.reduce((sum, s) => sum + (Number(s!.price) || 0), 0);
+                const totalAmount = services.reduce((sum, s) => sum + (Number(s!.price) || 0), 0) + (homeConfig?.travelCharge ?? 0);
                 // Public booking takes no payment, so nothing is collected up
                 // front and the whole amount is still due at the salon. Written
                 // out rather than assumed, so it stays correct if a deposit

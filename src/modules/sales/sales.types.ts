@@ -36,6 +36,8 @@ export type Sale = {
     tax_amount: string;
     // Counts as revenue — included in total_amount, unlike tip_amount.
     ex_charges: string;
+    // Home Service travel charge; included in total_amount.
+    travel_charge?: string;
     total_amount: string;
     payment_method: PaymentMethod | null;
     payment_reference: string | null;
@@ -97,6 +99,7 @@ export type CreateSaleBody = {
     tip_breakdown?: TipBreakdownEntry[] | null;
     tax_amount?: string;
     ex_charges?: string;
+    travel_charge?: string;
     payment_method?: PaymentMethod;
     payment_reference?: string;
     notes?: string;

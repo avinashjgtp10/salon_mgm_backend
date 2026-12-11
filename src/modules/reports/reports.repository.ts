@@ -500,7 +500,7 @@ const APPOINTMENT_BASE_CTES = `
                 )
                 -
                 ${_UNBILLED_MANUAL_DISCOUNT}
-                + COALESCE(a.ex_charges::numeric, 0)
+                + COALESCE(a.ex_charges::numeric, 0) + COALESCE(a.travel_charge::numeric, 0)
                 + (
                   (
                     (
@@ -511,7 +511,7 @@ const APPOINTMENT_BASE_CTES = `
                     )
                     -
                     ${_UNBILLED_MANUAL_DISCOUNT}
-                    + COALESCE(a.ex_charges::numeric, 0)
+                    + COALESCE(a.ex_charges::numeric, 0) + COALESCE(a.travel_charge::numeric, 0)
                   ) * COALESCE(a.gst_percent::numeric, 0) / 100
                 )
                 -- tip_amount deliberately excluded — never part of the bill
@@ -1914,11 +1914,12 @@ _UNBILLED_APPOINTMENT_ROWS_CTE(
       -- benefit, grouped into membership_wallet_used below instead, not here
       -- (see the identical split in sales_side above).
       base.manual_discount AS discount_amount,
-      (GREATEST(base.items_total - base.manual_discount - base.membership_discount_used, 0)
+      ((GREATEST(base.items_total - base.manual_discount - base.membership_discount_used, 0) + base.travel_charge)
         * base.gst_percent / 100) AS tax_amount,
       GREATEST(
         GREATEST(base.items_total - base.manual_discount - base.membership_discount_used, 0)
           * (1 + base.gst_percent / 100)
+          + base.travel_charge * (1 + base.gst_percent / 100)
           + base.ex_charges + base.tip_amount,
         0
       ) AS price,
@@ -1976,6 +1977,7 @@ _UNBILLED_APPOINTMENT_ROWS_CTE(
         COALESCE(pay.membership_discount_used, 0) AS membership_discount_used,
         COALESCE(a.gst_percent, 0) AS gst_percent,
         COALESCE(a.ex_charges, 0) AS ex_charges,
+        COALESCE(a.travel_charge, 0) AS travel_charge,
         COALESCE(a.tip_amount, 0) AS tip_amount,
         COALESCE(pay.total_paid, 0) AS paid_amount,
         COALESCE(pay.latest_due, 0) AS due_amount,
@@ -2867,7 +2869,7 @@ async getSaleDetail(salonId: string, saleId: string): Promise<SaleDetailResponse
   const { rows: saleRows } = await safeQuery(() => pool.query(
     `SELECT
       s.id, s.invoice_number, s.status, s.created_at, s.appointment_id,
-      s.subtotal, s.discount_amount, s.tip_amount, s.tax_amount, s.ex_charges, s.total_amount,
+      s.subtotal, s.discount_amount, s.tip_amount, s.tax_amount, s.ex_charges, s.travel_charge, s.total_amount,
       s.payment_method, s.payment_reference, s.notes,
       s.coupon_code, s.discount_percent, s.discount_type,
       s.manual_discount_amount, s.coupon_id, s.coupon_discount_amount, s.coupon_discount_type,
@@ -2901,6 +2903,7 @@ async getSaleDetail(salonId: string, saleId: string): Promise<SaleDetailResponse
     tip_amount: Number(saleRow.tip_amount ?? 0),
     tax_amount: Number(saleRow.tax_amount ?? 0),
     ex_charges: Number(saleRow.ex_charges ?? 0),
+    travel_charge: Number(saleRow.travel_charge ?? 0),
     total_amount: Number(saleRow.total_amount ?? 0),
     payment_method: saleRow.payment_method,
     payment_reference: saleRow.payment_reference,
@@ -3246,6 +3249,7 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
       GREATEST(
         GREATEST(a.items_total - a.manual_discount - a.membership_discount_used, 0)
           * (1 + a.gst_percent / 100)
+          + a.travel_charge * (1 + a.gst_percent / 100)
           + a.ex_charges + a.tip_amount,
         0
       ) AS amount,
@@ -3263,6 +3267,7 @@ _UNBILLED_APPOINTMENT_DAILY_ROWS_CTE(
              NULL::text AS ticket_no,
              COALESCE(a.gst_percent, 0) AS gst_percent,
              COALESCE(a.ex_charges, 0) AS ex_charges,
+             COALESCE(a.travel_charge, 0) AS travel_charge,
              COALESCE(a.tip_amount, 0) AS tip_amount,
              COALESCE(items_totals.items_total, 0) AS items_total,
              CASE
@@ -9978,6 +9983,7 @@ _PAYMENT_COLLECTION_AGG(
             0
           ) * (1 + COALESCE(a.gst_percent, 0) / 100)
             + COALESCE(a.ex_charges, 0)
+            + COALESCE(a.travel_charge, 0) * (1 + COALESCE(a.gst_percent, 0) / 100)
             -- Tip is included here only because _UNBILLED_APPOINTMENT_ROWS_CTE
             -- includes it in its price, and matching that report exactly is
             -- the point. (Note the billed side differs: sales.total_amount
@@ -16884,7 +16890,7 @@ async getSalesSummaryTable(
                 THEN COALESCE(ai.gross_amount, 0) * COALESCE(a.discount_value::numeric, 0) / 100
                 ELSE COALESCE(a.discount_value::numeric, 0)
               END
-            + COALESCE(a.ex_charges::numeric, 0)
+            + COALESCE(a.ex_charges::numeric, 0) + COALESCE(a.travel_charge::numeric, 0)
           ) * COALESCE(a.gst_percent::numeric, 0) / 100,
           2
         ) AS tax,
@@ -16896,7 +16902,7 @@ async getSalesSummaryTable(
               THEN COALESCE(ai.gross_amount, 0) * COALESCE(a.discount_value::numeric, 0) / 100
               ELSE COALESCE(a.discount_value::numeric, 0)
             END
-          + COALESCE(a.ex_charges::numeric, 0)
+          + COALESCE(a.ex_charges::numeric, 0) + COALESCE(a.travel_charge::numeric, 0)
           + (
             (
               COALESCE(ai.gross_amount, 0)
@@ -16905,7 +16911,7 @@ async getSalesSummaryTable(
                   THEN COALESCE(ai.gross_amount, 0) * COALESCE(a.discount_value::numeric, 0) / 100
                   ELSE COALESCE(a.discount_value::numeric, 0)
                 END
-              + COALESCE(a.ex_charges::numeric, 0)
+              + COALESCE(a.ex_charges::numeric, 0) + COALESCE(a.travel_charge::numeric, 0)
             ) * COALESCE(a.gst_percent::numeric, 0) / 100
           )
           + COALESCE(a.tip_amount::numeric, 0),
@@ -16920,7 +16926,7 @@ async getSalesSummaryTable(
                 THEN COALESCE(ai.gross_amount, 0) * COALESCE(a.discount_value::numeric, 0) / 100
                 ELSE COALESCE(a.discount_value::numeric, 0)
               END
-            + COALESCE(a.ex_charges::numeric, 0)
+            + COALESCE(a.ex_charges::numeric, 0) + COALESCE(a.travel_charge::numeric, 0)
             + (
               (
                 COALESCE(ai.gross_amount, 0)
@@ -16929,7 +16935,7 @@ async getSalesSummaryTable(
                     THEN COALESCE(ai.gross_amount, 0) * COALESCE(a.discount_value::numeric, 0) / 100
                     ELSE COALESCE(a.discount_value::numeric, 0)
                   END
-                + COALESCE(a.ex_charges::numeric, 0)
+                + COALESCE(a.ex_charges::numeric, 0) + COALESCE(a.travel_charge::numeric, 0)
               ) * COALESCE(a.gst_percent::numeric, 0) / 100
             )
             + COALESCE(a.tip_amount::numeric, 0),

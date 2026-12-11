@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "سعر الخدمة المنزلية",
+    "homeServiceTravel": "رسوم التنقل للخدمة المنزلية",
     "salonFallback": "صالون",
     "notBilled": "لم تصدر فاتورة بعد",
     "walkIn": "عميل زائر",

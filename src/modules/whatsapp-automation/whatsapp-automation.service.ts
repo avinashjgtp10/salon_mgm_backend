@@ -22,7 +22,8 @@ import {
 
 // Format phone to E.164 e.g. "+91" + "9876543210" → "919876543210"
 export function formatPhone(phone: string, countryCode?: string | null): string {
-  const digits = phone.replace(/\D/g, '')
+  // A number saved the local way ("09876543210", "00971...") has no leading zero once it is sent.
+  const digits = phone.replace(/\D/g, '').replace(/^0+/, '')
   if (countryCode) {
     const cc = countryCode.replace(/\D/g, '')
     // A national number can itself begin with the dial code's digits (India: 91xxxxxxxx with +91). Where the national

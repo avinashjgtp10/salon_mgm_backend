@@ -669,7 +669,7 @@ export const bookingsRepository = {
         notes?: string | null;
         services: unknown[];
         /** Set for a Home Service. */
-        homeService?: { address: string; travelMinutes: number; location?: HomeLocation } | null;
+        homeService?: { address: string; travelMinutes: number; travelCharge?: number; location?: HomeLocation } | null;
     }, client?: import("pg").PoolClient) {
         // Online booking passes its locking transaction, so the new appointment is committed as the lock is released.
         const { rows } = await (client ?? pool).query(
@@ -685,7 +685,7 @@ export const bookingsRepository = {
                 ends_at,
                 colour, created_by,
                 services, source, is_any_staff, booking_number,
-                is_home_service, home_service_address, home_service_travel_minutes
+                is_home_service, home_service_address, home_service_travel_minutes, travel_charge
             ) VALUES (
                 $1, $2, $3, $4,
                 $5, $6, $7,
@@ -693,7 +693,7 @@ export const bookingsRepository = {
                 ($8::timestamptz + ($9::integer * INTERVAL '1 minute')),
                 $10, $11,
                 $12::jsonb, $13, $14, (SELECT last_number FROM n),
-                $15, $16, $17
+                $15, $16, $17, $18
             )
             RETURNING *`,
             [
@@ -714,6 +714,7 @@ export const bookingsRepository = {
                 !!params.homeService,
                 params.homeService?.address ?? null,
                 params.homeService?.travelMinutes ?? null,
+                params.homeService?.travelCharge ?? 0,
             ]
         );
         // A separate write, so only bookings that carry a pin depend on its columns.
