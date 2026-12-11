@@ -53,6 +53,9 @@ export type MarketplaceProfile = {
   // Theme — "#rrggbb" accent for the public booking page; null = built-in default.
   // Optional: absent until Migration/add_marketplace_theme_color.sql has run.
   theme_color?: string | null;
+  // Overall look of the public booking page (one of PAGE_STYLES below); null = "luxe".
+  // Optional: absent until Migration/add_marketplace_page_style.sql has run.
+  page_style?: string | null;
   // Public booking page title/subtitle — optional until
   // Migration/add_marketplace_booking_headline.sql has run; null = defaults.
   booking_headline?: string | null;
@@ -119,6 +122,17 @@ export type UpsertGoogleAdsBody = {
 export type UpsertThemeBody = {
   /** "#rrggbb", or null to go back to the default colour. */
   theme_color: string | null;
+};
+
+/**
+ * The public booking page's looks. null = never picked, which the page shows as "luxe".
+ * Keep in step with PAGE_STYLES in the frontend's online-booking/utils/pageStyle.ts.
+ */
+export const PAGE_STYLES = ["luxe", "noir", "glass", "editorial", "minimal", "signature"] as const;
+export type PageStyle = (typeof PAGE_STYLES)[number];
+
+export type UpsertPageStyleBody = {
+  page_style: PageStyle | null;
 };
 
 export type UpsertEssentialsBody = {

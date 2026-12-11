@@ -79,6 +79,17 @@ export const marketplaceProfileRepo = {
     return rows[0] || null;
   },
 
+  // Public booking page style. Same contract as upsertTheme: null = no profile
+  // row; an unmigrated column bubbles up as 42703 to the service.
+  async upsertPageStyle(salonId: string, pageStyle: string | null): Promise<MarketplaceProfile | null> {
+    const { rows } = await pool.query(
+      `UPDATE marketplace_profiles SET page_style = $1, updated_at = NOW()
+       WHERE salon_id = $2 RETURNING *`,
+      [pageStyle, salonId]
+    );
+    return rows[0] || null;
+  },
+
   // Public booking page title/subtitle. Same contract as upsertTheme: null =
   // no profile row; an unmigrated column bubbles up as 42703 to the service.
   async upsertHeadline(salonId: string, headline: string | null, subheadline: string | null): Promise<MarketplaceProfile | null> {

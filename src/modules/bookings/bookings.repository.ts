@@ -275,6 +275,23 @@ export const bookingsRepository = {
         }
     },
 
+    // The look the salon picked in Online Booking > Booking Page Theme
+    // (one of PAGE_STYLES in marketplace.types.ts), or null for the page's default ("luxe").
+    // Its own query so an unmigrated column (Migration/add_marketplace_page_style.sql)
+    // can't take the theme colour down with it.
+    async findPageStyle(salonId: string): Promise<string | null> {
+        try {
+            const { rows } = await pool.query(
+                `SELECT page_style FROM marketplace_profiles WHERE salon_id = $1`,
+                [salonId]
+            );
+            return rows[0]?.page_style ?? null;
+        } catch (err: any) {
+            if (err?.code === UNDEFINED_TABLE || err?.code === UNDEFINED_COLUMN) return null;
+            throw err;
+        }
+    },
+
     // The salon's Meta Pixel for its public booking page, or null when tracking is
     // off, the stored ID isn't a plain number, or the columns don't exist yet
     // (Migration/add_marketplace_meta_pixel.sql). Keyed on this salon only, so

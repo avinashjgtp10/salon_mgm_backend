@@ -26,8 +26,13 @@ export type CampaignJobData = {
   contactIds: string[]
 }
 
+// Each environment gets its own queue. Environments that share a Redis server would otherwise take each other's batches, which
+// they then drop (the campaign is not in their database) and the real campaign sits idle until recovery re-queues it.
+export const CAMPAIGN_QUEUE_PREFIX = `bull:${process.env.DB_NAME || 'local'}`
+
 export const campaignQueue = new Queue<CampaignJobData>('wa-campaign-messages', {
   connection: redisConnection,
+  prefix: CAMPAIGN_QUEUE_PREFIX,
   // Without this, BullMQ's default is attempts: 1 — a single transient DB
   // blip (see campaign.processor.ts's unprotected top-of-job queries) meant
   // one failed batch of 50 contacts was stuck PENDING forever, with nothing

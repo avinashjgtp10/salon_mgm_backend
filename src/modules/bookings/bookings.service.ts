@@ -37,10 +37,11 @@ import { loadPublicProfile } from "./publicSalonProfile";
 // (publicSalonProfile.ts).
 async function attachPublicExtras(salon: any) {
     const aboutEnabled = salon?.about_enabled !== false;
-    const [bookingPolicy, brandKit, themeColor, headline, gallery, features, metaPixel, googleAnalytics, googleAds] = await Promise.all([
+    const [bookingPolicy, brandKit, themeColor, pageStyle, headline, gallery, features, metaPixel, googleAnalytics, googleAds] = await Promise.all([
         bookingsRepository.findBookingPolicy(salon.id),
         bookingsRepository.findBrandKit(salon.id),
         bookingsRepository.findThemeColor(salon.id),
+        bookingsRepository.findPageStyle(salon.id),
         bookingsRepository.findBookingHeadline(salon.id),
         salon?.marketplace_profile_id
             ? bookingsRepository.findGalleryImages(salon.marketplace_profile_id)
@@ -68,6 +69,8 @@ async function attachPublicExtras(salon: any) {
         // The salon's own pick from Online Booking > Theme Colour; the public
         // page prefers this over brand_kit and falls back to its default when null.
         theme_color: themeColor,
+        // The salon's pick of look (one of PAGE_STYLES in marketplace.types.ts); null = "luxe".
+        page_style: pageStyle,
         // Custom first-step title/subtitle (null = the page's built-in wording).
         booking_headline: headline.booking_headline,
         booking_subheadline: headline.booking_subheadline,
@@ -1234,9 +1237,12 @@ export const bookingsService = {
         const appointment = await appointmentsRepository.findById(appointmentId);
         if (!appointment) throw new AppError(404, "Booking not found", "NOT_FOUND");
         // The customer's manage/cancel page is part of the salon's public booking
-        // experience, so it carries the same Theme Colour (null = default).
-        const theme_color = await bookingsRepository.findThemeColor(appointment.salon_id);
-        return { ...appointment, theme_color };
+        // experience, so it carries the same Theme Colour and page style (null = default).
+        const [theme_color, page_style] = await Promise.all([
+            bookingsRepository.findThemeColor(appointment.salon_id),
+            bookingsRepository.findPageStyle(appointment.salon_id),
+        ]);
+        return { ...appointment, theme_color, page_style };
     },
 
     async cancelManagedAppointment(appointmentId: string, token: string | undefined | null, reason?: string | null) {
