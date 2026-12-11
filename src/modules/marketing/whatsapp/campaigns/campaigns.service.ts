@@ -333,6 +333,20 @@ export const campaignsService = {
   async resume(id: string, salonId: string) {
     const campaign = await this.getById(id, salonId)
 
+    // A campaign marked finished while some contacts were never tried: send just those.
+    if (campaign.status === 'COMPLETED' || campaign.status === 'FAILED') {
+      const unsent = await campaignsRepository.getPendingContactIds(id)
+      if (unsent.length === 0) throw new AppError(409, 'Every contact in this campaign has already been tried', 'NOTHING_LEFT_TO_SEND')
+      await assertWithinDailyLimit(salonId, unsent.length, true)
+      const reopened = await campaignsRepository.updateStatusIf(id, ['COMPLETED', 'FAILED'], 'SENDING')
+      if (!reopened) throw new AppError(409, 'These messages are already being sent', 'CAMPAIGN_ALREADY_SENDING')
+      const groups = chunk(unsent, campaign.batch_size)
+      for (let i = 0; i < groups.length; i++) {
+        await campaignQueue.add('send-batch', { campaignId: id, salonId, batchIndex: i, contactIds: groups[i] }, { delay: i * 500 })
+      }
+      return reopened
+    }
+
     // A campaign paused before its start time goes back to waiting for it,
     // rather than blasting out immediately.
     const waitsForSchedule = !!campaign.scheduled_at && new Date(campaign.scheduled_at).getTime() > Date.now()

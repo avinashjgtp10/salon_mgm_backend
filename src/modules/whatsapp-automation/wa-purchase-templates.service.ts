@@ -208,6 +208,14 @@ export const waPurchaseTemplatesService = {
         return whatsappAutomationRepository.upsertDraftTemplate(salonId, eventType, bodyText.trim());
     },
 
+    // Puts the current default wording on this message. Saved like any edit: a live template keeps sending its approved
+    // wording until the new one is submitted and approved.
+    async useDefaultWording(salonId: string, eventTypeRaw: string) {
+        const eventType = requirePurchaseEvent(eventTypeRaw);
+        const { bodyText } = await whatsappAutomationRepository.defaultWording(salonId, eventType);
+        return this.updateWording(salonId, eventType, bodyText);
+    },
+
     // Resubmittable anytime, regardless of current status. When a live
     // APPROVED template already exists, this submits pending_body_text as a
     // freshly-named Meta template and tracks its progress in the pending_*

@@ -45,7 +45,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         // both get rewarded" reads as marketing copy) — this event submits
         // under category UTILITY, and Meta's content-policy check rejects a
         // UTILITY submission whose wording looks like a MARKETING message.
-        bodyText: "Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nReferral code on your profile: {{referral_code}}",
+        bodyText: "Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nThis is an automated message about your new client profile.\nIf any detail here looks incorrect, please contact the salon.",
     },
     package_purchased: {
         label: "Package Purchased",
@@ -152,7 +152,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         category: "UTILITY",
         language: "en",
         // Sent 5 hours before the visit (see SERVICE_REMINDER_LEAD_HOURS), so the wording must not say "tomorrow".
-        bodyText: "Hi {{customer_name}},\nThis is a reminder for your upcoming appointment at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nStaff: {{staff_name}}",
+        bodyText: "Hi {{customer_name}},\nThis is a reminder for your upcoming appointment at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nStaff: {{staff_name}}\nPlease arrive a few minutes before your appointment time.\nIf any detail here looks incorrect, please contact the salon.",
     },
     reward_points_earned: {
         label: "Reward Points Earned",
@@ -241,7 +241,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         label: "Cash Counter Opened",
         category: "UTILITY",
         language: "en",
-        bodyText: "*Cash Counter Opened — {{salon_name}}*\n\nYour cash counter has been opened and is now ready for today's transactions.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}",
+        bodyText: "*Cash Counter Opened — {{salon_name}}*\n\nYour cash counter has been opened and is now ready for today's transactions.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}\n\nThis is an automated message about your cash counter.",
     },
     cash_counter_closed: {
         label: "Cash Counter Closed",
@@ -254,7 +254,7 @@ export const DEFAULT_PURCHASE_TEMPLATES: Record<
         label: "Cash Counter Updated (Opening)",
         category: "UTILITY",
         language: "en",
-        bodyText: "*Cash Counter Updated — {{salon_name}}*\n\nYour cash counter opening details have been updated successfully.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}",
+        bodyText: "*Cash Counter Updated — {{salon_name}}*\n\nYour cash counter opening details have been updated successfully.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}\n\nThis is an automated message about your cash counter.",
     },
     cash_counter_closed_updated: {
         label: "Cash Counter Updated (Closing)",
@@ -352,6 +352,8 @@ export function toMetaNumberedBody(bodyText: string, eventType: DefaultPurchaseE
 // bill_receipt's {{feedback_line}} is our own feedback link, which a salon may not want next to (or instead of) its own.
 const OPTIONAL_VARIABLE_NAMES: Partial<Record<DefaultPurchaseEventType, string[]>> = {
     bill_receipt: ["feedback_line"],
+    // Naming the referral code makes Meta class the welcome as MARKETING (billed higher, and limited per recipient).
+    client_welcome: ["referral_code"],
 };
 
 // Drops the values of optional placeholders the live (Meta-approved) wording doesn't use, because Meta rejects a send whose
@@ -406,6 +408,9 @@ export { FEEDBACK_FORM_BASE_URL };
 // to the current default (see findOrSeedSalonPurchaseTemplate). These were too short for the number of variables in them, and Meta
 // refuses a template with "too many variables for its length".
 export const SUPERSEDED_DEFAULT_BODIES: Record<string, string[]> = {
+    cash_counter_opened: ["*Cash Counter Opened — {{salon_name}}*\n\nYour cash counter has been opened and is now ready for today's transactions.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}"],
+    cash_counter_opened_updated: ["*Cash Counter Updated — {{salon_name}}*\n\nYour cash counter opening details have been updated successfully.\n\nDate: {{opening_date}}\nTime: {{opening_time}}\nOpening Cash Amount: {{opening_amount}}"],
+    client_welcome: ["Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nReferral code on your profile: {{referral_code}}", "Hi {{customer_name}},\nYour client profile at {{salon_name}} has been created.\nReferral code on your profile: {{referral_code}}\nThis is an automated message about your new client profile."],
     package_purchased: ["Hi {{customer_name}},\nYour purchase of {{package_name}} is confirmed.\n\nPackage: {{package_name}}\nServices: {{services}}\nSessions: {{total_sessions}}\nValid Until: {{expiry_date}}\nAmount: ¤{{package_value}}\nInvoice: {{invoice_number}}"],
     membership_purchased: ["Hi {{customer_name}},\n\nYour {{membership_name}} is now active.\n\nMembership: {{membership_name}}\nBenefit: {{benefit}}\nStart Date: {{start_date}}\nValid Until: {{expiry_date}}\nMembership Price: ¤{{membership_price}}\nInvoice: {{invoice_number}}"],
     bill_receipt: ["Hi {{customer_name}},\nYour bill from {{salon_name}} is attached with this message.\n{{items}}\n{{feedback_line}}"],
@@ -421,6 +426,7 @@ export const SUPERSEDED_DEFAULT_BODIES: Record<string, string[]> = {
     package_session_used: ["Hi {{customer_name}},\nA session of {{service_name}} was used from your {{package_name}} at {{salon_name}}.\nSession Used: 1\nSessions Remaining: {{remaining_sessions}}\nServices Remaining: {{remaining_services_breakdown}}"],
     membership_session_used: ["Hi {{customer_name}},\nYour {{service_name}} service at {{salon_name}} was paid from your membership.\nAmount Used: ¤{{amount_used}}\nRemaining Balance: ¤{{remaining_balance}}"],
     package_appointment_reminder_24h: ["Hi {{customer_name}},\nReminder: you have an appointment tomorrow at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nThis appointment will use 1 session from your {{package_name}}."],
+    service_reminder_24h: ["Hi {{customer_name}},\nThis is a reminder for your upcoming appointment at {{salon_name}}.\nDate: {{appointment_date}}\nTime: {{appointment_time}}\nService: {{service_name}}\nStaff: {{staff_name}}"],
     reward_points_earned: ["Hi {{customer_name}},\n{{points_earned}} reward points were added to your account for your visit to {{salon_name}}.\nPoints Added: {{points_earned}}\nTotal Points: {{total_points}}"],
     referral_reward: ["Hi {{customer_name}},\nYour referral {{referred_customer_name}} has completed their qualifying visit at {{salon_name}}.\nReferral Reward: {{reward}}\nYour Total Reward Points: {{total_points}}"],
     ewallet_used: ["Hi {{customer_name}},\nYour eWallet was used for a payment at {{salon_name}}.\nAmount Used: ¤{{amount_used}}\nRemaining Balance: ¤{{remaining_balance}}"],

@@ -1,5 +1,6 @@
 import { templatesRepository } from '../templates/templates.repository'
 import { AppError } from '../../../../middleware/error.middleware'
+import { refreshCampaignCountsSoon } from '../queue/campaign-recount'
 import { webhooksRepository } from './webhooks.repository'
 import { inboxService } from '../inbox/inbox.service'
 import { inboxRepository } from '../inbox/inbox.repository'
@@ -363,6 +364,6 @@ export const webhooksService = {
       await webhooksRepository.markFailed(wamid, isBlocked ? 'BLOCKED' : 'FAILED', errorCode, errorMsg)
     }
 
-    await webhooksRepository.refreshCampaignCounts(contact.campaign_id)
+    await refreshCampaignCountsSoon(contact.campaign_id)
   },
 }
