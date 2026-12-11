@@ -8,6 +8,7 @@ import { whatsappAutomationService } from "../whatsapp-automation/whatsapp-autom
 import { whatsappAutomationRepository } from "../whatsapp-automation/whatsapp-automation.repository";
 import { configRepository } from "../marketing/whatsapp/config/config.repository";
 import logger from "../../config/logger";
+import type { AutomationEventType } from "../whatsapp-automation/whatsapp-automation.types";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import type {
   CloseCounterBody,
@@ -66,14 +67,21 @@ const formatTimeIST = (d: Date | string, timeZone: string, locale: string) =>
 // silently stop working for existing salons.
 // The owner can list several alert numbers (Settings > Profile): the primary users.phone first, then the
 // extra users.alert_phones. Business Phone is still the fallback when none is set.
-async function resolveOwnerNotifyPhones(salon: any): Promise<string[]> {
+// `ownNumber` is set when a number was left out for being the salon's own WhatsApp number: WhatsApp cannot send a
+// message from a number to itself (Meta refuses it as "(#100) Invalid parameter").
+export async function resolveOwnerNotifyPhones(salon: any): Promise<{ phones: string[]; ownNumber: string | null }> {
   const out: string[] = [];
   const seen = new Set<string>();
+  const lastTen = (p: unknown) => String(p ?? "").replace(/\D/g, "").slice(-10);
+  const config = salon?.id ? await configRepository.findBySalonId(salon.id).catch(() => null) : null;
+  const sender = lastTen(config?.display_phone);
+  let ownNumber: string | null = null;
   const add = (p: unknown) => {
     const s = String(p ?? "").trim();
-    const key = s.replace(/\D/g, "").slice(-10);
+    const key = lastTen(s);
     if (!s || seen.has(key)) return;
     seen.add(key);
+    if (sender.length === 10 && key === sender) { ownNumber = s; return; }
     out.push(s);
   };
   if (salon?.owner_id) {
@@ -82,7 +90,19 @@ async function resolveOwnerNotifyPhones(salon: any): Promise<string[]> {
     for (const p of owner?.alert_phones ?? []) add(p);
   }
   if (out.length === 0) add(salon?.phone);
-  return out;
+  return { phones: out, ownNumber };
+}
+
+const OWN_NUMBER_REASON = "The owner's number is the salon's own WhatsApp number, and WhatsApp cannot message itself. Add a different owner number in Settings > Profile.";
+
+// Nobody left to alert: say why in Message Logs instead of skipping silently (or failing at Meta with no explanation).
+async function recordOwnNumberSkip(salonId: string, eventType: AutomationEventType, counterId: string, phone: string): Promise<void> {
+  if (!(await whatsappAutomationRepository.isSalonAutomationEnabled(salonId, eventType))) return;
+  const log = await whatsappAutomationRepository.createLog({
+    salonId, clientId: null, phone: phone.replace(/\D/g, ""), eventType, templateName: eventType,
+    referenceId: counterId, referenceType: "cash_management", status: "QUEUED",
+  });
+  await whatsappAutomationRepository.markFailed(log.id, OWN_NUMBER_REASON, {}, null);
 }
 
 // Sends one alert to every number. The first is a normal send; the rest get their own dedupe key (so the
@@ -107,8 +127,9 @@ async function triggerForOwnerPhones(phones: string[], payload: Omit<Parameters<
 async function notifyOwnerCashCounterOpened(salonId: string, counter: any, opts?: { updated?: boolean }): Promise<void> {
   try {
     const salon = await salonsRepository.findById(salonId);
-    const ownerPhones = await resolveOwnerNotifyPhones(salon);
+    const { phones: ownerPhones, ownNumber } = await resolveOwnerNotifyPhones(salon);
     if (ownerPhones.length === 0) {
+      if (ownNumber) await recordOwnNumberSkip(salonId, opts?.updated ? "cash_counter_opened_updated" : "cash_counter_opened", counter.id, ownNumber);
       logger.info(`[WA-AUTO] cash_counter_opened skipped — salon ${salonId} has no owner WhatsApp number on file`);
       return;
     }
@@ -142,8 +163,9 @@ async function notifyOwnerCashCounterClosed(
 ): Promise<void> {
   try {
     const salon = await salonsRepository.findById(salonId);
-    const ownerPhones = await resolveOwnerNotifyPhones(salon);
+    const { phones: ownerPhones, ownNumber } = await resolveOwnerNotifyPhones(salon);
     if (ownerPhones.length === 0) {
+      if (ownNumber) await recordOwnNumberSkip(salonId, opts?.updated ? "cash_counter_closed_updated" : "cash_counter_closed", counter.id, ownNumber);
       logger.info(`[WA-AUTO] cash_counter_closed skipped — salon ${salonId} has no owner WhatsApp number on file`);
       return;
     }

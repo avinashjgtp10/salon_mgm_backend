@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import { AppError } from "../../middleware/error.middleware";
 import { normalizeCustomBookingUrl } from "../link-builder/custom-booking-url";
+import { PAGE_STYLES } from "./marketplace.types";
 
 // ─── Limits ───────────────────────────────────────────────────────────────────
 
@@ -177,6 +178,17 @@ const cleanText = (v: unknown, label: string, max: number): string | null => {
   if (CONTROL_RE.test(t)) throw new AppError(400, `${label} contains invalid characters`, "VALIDATION_ERROR");
   if (t.length > max) throw new AppError(400, `${label} must be ${max} characters or fewer`, "VALIDATION_ERROR");
   return t;
+};
+
+export const validateUpsertPageStyle = (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const s = req.body?.page_style;
+    // null = back to the default look.
+    if (s === null) return next();
+    if (typeof s !== "string" || !(PAGE_STYLES as readonly string[]).includes(s))
+      throw new AppError(400, `page_style must be one of ${PAGE_STYLES.join(", ")} (or null for the default)`, "VALIDATION_ERROR");
+    return next();
+  } catch (err) { return next(err); }
 };
 
 export const validateUpsertHeadline = (req: Request, _res: Response, next: NextFunction) => {

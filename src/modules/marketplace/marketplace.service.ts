@@ -12,7 +12,7 @@ import {
   MarketplaceProfile, MarketplaceProfileFull, WorkingHoursDay,
   UpsertEssentialsBody, UpsertAboutBody, 
   UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
-  UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
+  UpsertBookingPolicyBody, UpsertThemeBody, UpsertPageStyleBody, UpsertHeadlineBody,
   UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
@@ -114,6 +114,24 @@ export const marketplaceService = {
       if (err?.code === "42703") {
         // Migration/add_marketplace_theme_color.sql not run on this database.
         throw new AppError(503, "Theme colour isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
+      }
+      throw err;
+    }
+  },
+
+  // ── Page style ──────────────────────────────────────────────────────────────
+
+  async upsertPageStyle(salonId: string, data: UpsertPageStyleBody) {
+    logger.info("marketplace.upsertPageStyle", { salonId });
+    await _ensureProfile(salonId);
+    try {
+      const updated = await marketplaceProfileRepo.upsertPageStyle(salonId, data.page_style);
+      if (!updated) throw new AppError(404, "Online booking profile not found", "NOT_FOUND");
+      return updated;
+    } catch (err: any) {
+      if (err?.code === "42703") {
+        // Migration/add_marketplace_page_style.sql not run on this database.
+        throw new AppError(503, "Page style isn't available on this environment yet. Ask your admin to apply the pending update.", "FEATURE_UNAVAILABLE");
       }
       throw err;
     }

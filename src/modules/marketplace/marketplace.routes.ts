@@ -11,7 +11,7 @@ import {
   validateUpsertEssentials, validateUpsertAbout,
   validateUpsertWorkingHours,
   validateAddImage, validateReorderImages, validateUpsertFeatures,
-  validateUpsertBookingPolicy, validateUpsertTheme, validateUpsertHeadline,
+  validateUpsertBookingPolicy, validateUpsertTheme, validateUpsertPageStyle, validateUpsertHeadline,
   validateUpsertBookingUrl, validateUpsertMetaPixel, validateUpsertGoogleAnalytics, validateUpsertGoogleAds, validateStatsRange,
 } from "./marketplace.validator";
 
@@ -47,6 +47,7 @@ router.put("/google-analytics/property",   auth, ownerAdminStaff, manageMarketpl
 router.put("/google-ads",       auth, ownerAdminStaff, manageMarketplace, validateUpsertGoogleAds,       marketplaceController.upsertGoogleAds);
 router.put("/meta-pixel",       auth, ownerAdminStaff, manageMarketplace, validateUpsertMetaPixel,       marketplaceController.upsertMetaPixel);
 router.put("/theme",            auth, ownerAdminStaff, manageMarketplace, validateUpsertTheme,         marketplaceController.upsertTheme);
+router.put("/page-style",       auth, ownerAdminStaff, manageMarketplace, validateUpsertPageStyle,     marketplaceController.upsertPageStyle);
 router.put("/headline",         auth, ownerAdminStaff, manageMarketplace, validateUpsertHeadline,      marketplaceController.upsertHeadline);
 router.put("/booking-url",      auth, ownerAdminStaff, manageMarketplace, validateUpsertBookingUrl,    marketplaceController.upsertBookingUrl);
 

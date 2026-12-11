@@ -5,7 +5,7 @@ import { marketplaceService } from "./marketplace.service";
 import { uploadAvatarToS3 } from "../utils/avatar.upload";
 import {
     UpsertEssentialsBody, UpsertAboutBody,     UpsertWorkingHoursBody, AddImageBody, ReorderImagesBody, UpsertFeaturesBody,
-    UpsertBookingPolicyBody, UpsertThemeBody, UpsertHeadlineBody,
+    UpsertBookingPolicyBody, UpsertThemeBody, UpsertPageStyleBody, UpsertHeadlineBody,
     UpsertBookingUrlBody, UpsertMetaPixelBody, UpsertGoogleAnalyticsBody, UpsertGoogleAdsBody,
 } from "./marketplace.types";
 
@@ -133,6 +133,13 @@ export const marketplaceController = {
         try {
             const data = await marketplaceService.upsertTheme(getSalonId(req), req.body as UpsertThemeBody);
             return sendSuccess(res, 200, data, "Theme colour saved");
+        } catch (err) { return next(err); }
+    },
+
+    async upsertPageStyle(req: AuthRequest, res: Response, next: NextFunction) {
+        try {
+            const data = await marketplaceService.upsertPageStyle(getSalonId(req), req.body as UpsertPageStyleBody);
+            return sendSuccess(res, 200, data, "Page style saved");
         } catch (err) { return next(err); }
     },
 
