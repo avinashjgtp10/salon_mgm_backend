@@ -295,8 +295,8 @@ export const servicesRepository = {
           price_type, price, duration_minutes,
           online_booking, commission_enabled, resource_required, is_active,
           commission_rate, commission_kind, reminder_after_days, gender_preference,
-          home_service_enabled, home_service_price, home_service_travel_minutes
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+          home_service_enabled, home_service_price, home_service_travel_minutes, price_options
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
         RETURNING *, duration_minutes AS duration`,
         [
           salonId,
@@ -320,6 +320,8 @@ export const servicesRepository = {
           data.home_service_enabled ?? false,
           data.home_service_price ?? null,
           data.home_service_travel_minutes ?? null,
+          // JSON text: pg would send a JS array as a Postgres array, which a JSONB column rejects.
+          JSON.stringify(data.price_options ?? []),
         ]
       );
       await client.query("COMMIT");
@@ -349,6 +351,7 @@ export const servicesRepository = {
       "gender_preference",
       // Explicit nulls clear the price and travel time when Home Service is turned off.
       "home_service_enabled", "home_service_price", "home_service_travel_minutes",
+      "price_options",
     ]);
 
     const raw = patch as Record<string, unknown>;
@@ -365,6 +368,7 @@ export const servicesRepository = {
         normalized[key] = raw[key];
       }
     }
+    if (normalized.price_options !== undefined) normalized.price_options = JSON.stringify(normalized.price_options);
 
     const keys = Object.keys(normalized);
     if (!keys.length) {

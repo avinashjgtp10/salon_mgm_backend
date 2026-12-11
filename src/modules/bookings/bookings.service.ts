@@ -1,3 +1,4 @@
+import { applyPriceOption } from "../services/price-options";
 import { findCustomBookingUrl, withBookingParams } from "../link-builder/custom-booking-url";
 import crypto from "crypto";
 import { AppError } from "../../middleware/error.middleware";
@@ -225,6 +226,12 @@ const overlapsBreak = (breaks: BreakRange[], start: number, end: number): boolea
 // duration and, when the customer picked a specific stylist for it, exactly
 // that id — absent means "any stylist eligible for this service" for that
 // line only, resolved independently of every other line's pick.
+/** Each service at the length the customer chose: that option's price, length and home price. */
+function atChosenLengths(rows: any[], serviceIds: string[], chosen?: PublicBookingRequest["service_options"]): any[] {
+    const durations = new Map((chosen ?? []).map((o) => [o.service_id, o.duration]));
+    return rows.map((s, i) => applyPriceOption(s, durations.get(serviceIds[i]!)));
+}
+
 type ServiceStaffLine = { serviceId: string; durationMinutes: number; staffId?: string | null };
 
 // ── Changing an existing booking (customer link and WhatsApp chat) ────────────
@@ -671,7 +678,7 @@ export const bookingsService = {
         // assignment — each service_id's own staff_id (or none, for "any").
         // Durations aren't trusted from the client: looked up fresh here, the
         // same way createBooking looks them up before ever using a duration.
-        serviceStaff?: { service_id: string; staff_id?: string }[] | null;
+        serviceStaff?: { service_id: string; staff_id?: string; duration?: number }[] | null;
         homeService?: boolean;
     }) {
         const salon = await bookingsRepository.findSalonById(params.salon_id);
@@ -681,12 +688,13 @@ export const bookingsService = {
         if (params.homeService && !params.serviceStaff?.length) return { slots: [] };
 
         if (params.serviceStaff && params.serviceStaff.length > 0) {
-            const services = await Promise.all(
+            const rows = await Promise.all(
                 params.serviceStaff.map((row) => bookingsRepository.findServiceById(row.service_id, params.salon_id))
             );
-            if (services.some((s) => !s)) {
+            if (rows.some((s) => !s)) {
                 throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
             }
+            const services = rows.map((s, i) => applyPriceOption(s!, params.serviceStaff![i]!.duration));
             const lines: ServiceStaffLine[] = params.serviceStaff.map((row, i) => ({
                 serviceId: row.service_id,
                 durationMinutes: Math.max(15, Number(services[i]!.duration) || 30),
@@ -727,12 +735,13 @@ export const bookingsService = {
      * price when it is one) through the same bill calculator the appointment bill uses, so the amount charged
      * on Tabby is exactly the bill total, GST included. Nothing the browser sends is trusted for money.
      */
-    async quoteBooking(body: { salon_id: string; service_ids: string[]; home_service?: boolean }) {
+    async quoteBooking(body: { salon_id: string; service_ids: string[]; home_service?: boolean; service_options?: PublicBookingRequest["service_options"] }) {
         const salon = await bookingsRepository.findSalonById(body.salon_id);
         if (!salon) throw new AppError(404, "This salon is not accepting online bookings", "NOT_FOUND");
         await assertSalonBookable(body.salon_id);
-        const found = await Promise.all(body.service_ids.map((id) => bookingsRepository.findServiceById(id, body.salon_id)));
-        if (found.length === 0 || found.some((s) => !s)) throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
+        const rows = await Promise.all(body.service_ids.map((id) => bookingsRepository.findServiceById(id, body.salon_id)));
+        if (rows.length === 0 || rows.some((s) => !s)) throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
+        const found = atChosenLengths(rows, body.service_ids, body.service_options);
         const homeConfig = body.home_service ? await bookingsRepository.findHomeServiceConfig(body.salon_id) : null;
         if (homeConfig && (!homeConfig.enabled || !found.every((s) => isHomeBookable(s!)))) {
             throw new AppError(409, "Home service isn't available for the selected services.", "HOME_SERVICE_UNAVAILABLE");
@@ -808,12 +817,13 @@ export const bookingsService = {
             );
         }
 
-        const found = await Promise.all(
+        const rows = await Promise.all(
             body.service_ids.map((id) => bookingsRepository.findServiceById(id, body.salon_id))
         );
-        if (found.some((s) => !s)) {
+        if (rows.some((s) => !s)) {
             throw new AppError(404, "Service not found for this salon", "NOT_FOUND");
         }
+        const found = atChosenLengths(rows, body.service_ids, body.service_options);
         const homeConfig = body.home_service ? await bookingsRepository.findHomeServiceConfig(body.salon_id) : null;
         if (homeConfig && (!homeConfig.enabled || !found.every((s) => isHomeBookable(s!)))) {
             throw new AppError(409, "Home service isn't available for the selected services.", "HOME_SERVICE_UNAVAILABLE");
@@ -955,6 +965,8 @@ export const bookingsService = {
                     name: s!.name,
                     price: Number(s!.price) || 0,
                     quantity: 1,
+                    // The calendar takes each line's length from here; without it a longer option would be drawn short.
+                    duration: Number(s!.duration) || 30,
                     staff_id: assignedStaffByService.get(body.service_ids[i]),
                 })),
             }, dbClient);

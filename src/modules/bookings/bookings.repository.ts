@@ -216,7 +216,7 @@ export const bookingsRepository = {
             `SELECT s.id, s.name, s.description, s.price, s.price_type,
                     s.duration_minutes AS duration,
                     s.category_id,
-                    s.home_service_enabled, s.home_service_price, s.home_service_travel_minutes,
+                    s.home_service_enabled, s.home_service_price, s.home_service_travel_minutes, s.price_options,
                     COALESCE(NULLIF(TRIM(c.name), ''), 'Other') AS category_name,
                     NULLIF(TRIM(COALESCE(s.image_url, '')), '') AS image_url,
                     COALESCE(b.booking_count, 0)::int AS booking_count
@@ -445,7 +445,7 @@ export const bookingsRepository = {
 
         const { rows } = await pool.query(
             `SELECT s.id, s.name, s.description, s.price, s.price_type, s.duration_minutes AS duration,
-                    s.home_service_enabled, s.home_service_price, s.home_service_travel_minutes
+                    s.home_service_enabled, s.home_service_price, s.home_service_travel_minutes, s.price_options
              FROM services s
              ${specific ? "JOIN digital_menu_services dms ON dms.service_id = s.id AND dms.menu_id = $3" : ""}
              WHERE s.id = $1 AND s.salon_id = $2 AND s.is_active = true`,

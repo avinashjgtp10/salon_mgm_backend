@@ -33,6 +33,11 @@ router.post('/eligibility', bookingWriteRateLimit, async (req: Request, res: Res
     const data = await checkOnlineEligibility({
       salon_id: str(b.salon_id, 64), service_ids: serviceIds, home_service: b.home_service === true,
       client_email: str(b.client_email), client_phone: str(b.client_phone, 32),
+      service_options: Array.isArray(b.service_options)
+        ? b.service_options
+          .filter((o: any) => uuid.test(str(o?.service_id, 64)) && Number.isInteger(o?.duration) && o.duration > 0)
+          .map((o: any) => ({ service_id: o.service_id, duration: o.duration }))
+        : undefined,
     });
     return sendSuccess(res, 200, data, 'Eligibility checked');
   } catch (err) { return next(err); }

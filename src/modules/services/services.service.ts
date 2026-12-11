@@ -1,6 +1,7 @@
 import logger from "../../config/logger";
 import { AppError } from "../../middleware/error.middleware";
 import { bundlesRepository, servicesRepository } from "./services.repository";
+import { readPriceOptions, withBaseFromOptions } from "./price-options";
 import pool from "../../config/database";
 import {
   BundleDetail,
@@ -33,8 +34,9 @@ export const servicesService = {
     salonId: string;
     body: CreateServiceBody;
   }): Promise<Service> {
-    const { requesterUserId, requesterRole, salonId, body } = params;
+    const { requesterUserId, requesterRole, salonId } = params;
     logger.info("servicesService.create", { requesterUserId, requesterRole, salonId });
+    const body = withBaseFromOptions(params.body, !!params.body.home_service_enabled);
 
     const duplicate = await servicesRepository.findDuplicate(
       body.name,
@@ -70,10 +72,20 @@ export const servicesService = {
     salonId: string;
     patch: UpdateServiceBody;
   }): Promise<Service> {
-    const { serviceId, requesterUserId, requesterRole, salonId, patch } = params;
+    const { serviceId, requesterUserId, requesterRole, salonId } = params;
     logger.info("servicesService.update", { serviceId, requesterUserId, requesterRole });
     const existing = await servicesRepository.findById(serviceId, salonId);
     if (!existing) throw new AppError(404, "Service not found", "NOT_FOUND");
+
+    const patch = withBaseFromOptions(params.patch, params.patch.home_service_enabled ?? !!existing.home_service_enabled);
+    // A service sold in several lengths takes its price and length from its options. Changing only the single
+    // value would leave the two saying different things.
+    if (patch.price_options === undefined && readPriceOptions(existing.price_options).length > 0 && (
+      (patch.price !== undefined && Number(patch.price) !== Number(existing.price)) ||
+      (patch.duration !== undefined && Number(patch.duration) !== Number(existing.duration))
+    )) {
+      throw new AppError(400, "This service has duration options. Change the price or duration in its options.", "VALIDATION_ERROR");
+    }
 
     const nameToCheck = patch.name !== undefined ? patch.name : existing.name;
     const durationToCheck = patch.duration !== undefined ? patch.duration : existing.duration;
