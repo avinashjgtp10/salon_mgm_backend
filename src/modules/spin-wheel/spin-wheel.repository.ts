@@ -88,20 +88,6 @@ export const spinWheelRepository = {
         return rows[0] ?? null;
     },
 
-    /** A salon runs one campaign at a time: is there a draft, or a published one that hasn't ended? */
-    async hasOpenCampaign(db: Db, salonId: string, today: string, exceptId: string | null = null) {
-        // Held to the end of the transaction, so two people can't both create one.
-        await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`spin-campaign:${salonId}`]);
-        const { rows } = await db.query(
-            `SELECT 1 FROM spin_campaigns
-              WHERE salon_id = $1 AND deleted_at IS NULL AND ($3::uuid IS NULL OR id <> $3)
-                AND (status = 'draft' OR (status IN ('active','paused') AND end_date >= $2::date))
-              LIMIT 1`,
-            [salonId, today, exceptId],
-        );
-        return rows.length > 0;
-    },
-
     async findBySlug(slug: string) {
         const { rows } = await pool.query(
             `SELECT ${CAMPAIGN_COLUMNS}, s.business_name, s.logo_url, s.phone AS salon_phone, s.country AS salon_country

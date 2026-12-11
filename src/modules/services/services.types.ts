@@ -1,3 +1,5 @@
+import type { PriceOption } from "./price-options";
+
 // ─── Shared ───────────────────────────────────────────────────────────────────
 export type PriceType = "fixed" | "from" | "free";
 // Who a service is for. 'unisex' (anyone) is the default and what every pre-existing service is.
@@ -52,6 +54,8 @@ export type Service = {
   home_service_enabled: boolean;
   home_service_price: string | null;
   home_service_travel_minutes: number | null;
+  /** Several lengths, each with its own price. Empty = one price and one length. */
+  price_options?: PriceOption[];
   consumables_used: ServiceConsumableItem[];
   // Read-only, from STAFF_COUNT_SUBQUERY. 0 means "all staff" (no
   // service_staff rows), not "nobody" — render it accordingly.
@@ -150,6 +154,7 @@ export type CreateServiceBody = {
   home_service_enabled?: boolean;
   home_service_price?: number | null;
   home_service_travel_minutes?: number | null;
+  price_options?: PriceOption[];
   staff_ids?: string[];
   consumables_used?: ServiceConsumableItem[];
 };

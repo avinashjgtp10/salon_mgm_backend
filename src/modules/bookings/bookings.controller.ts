@@ -34,7 +34,7 @@ export const bookingsController = {
             // multi-service, per-service-staff request sends it JSON-encoded —
             // already shape-checked in validateAvailabilityQuery.
             const parsedServiceStaff = typeof serviceStaff === "string" && serviceStaff.trim()
-                ? (JSON.parse(serviceStaff) as { service_id: string; staff_id?: string }[])
+                ? (JSON.parse(serviceStaff) as { service_id: string; staff_id?: string; duration?: number }[])
                 : null;
             const result = await bookingsService.getAvailability({
                 salon_id: salon_id as string,
