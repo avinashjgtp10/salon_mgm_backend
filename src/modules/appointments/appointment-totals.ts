@@ -10,7 +10,7 @@ import { computeBillTotals, rowsTotal, normalizeDiscountAppliesTo, ActiveTaxRow 
 export function computeAppointmentTotals(appt: {
     services?: any[]; package_items?: any[]; product_items?: any[]; membership_items?: any[];
     discount_type?: string; discount_value?: number; discount_applies_to?: unknown;
-    ex_charges?: number; tip_amount?: number; tip_added_to_salon?: boolean;
+    ex_charges?: number; travel_charge?: number | string; tip_amount?: number; tip_added_to_salon?: boolean;
     include_gst?: boolean; membership_discount_used?: number | string;
 }, activeTaxes: ActiveTaxRow[], roundingUnit: number = 1) {
     const toRow = (items: any[] = []) => (items || []).map((i) => ({
@@ -64,6 +64,7 @@ export function computeAppointmentTotals(appt: {
         // read-time backfill/reprice (see include_gst on the Appointment type).
         taxes: appt.include_gst === false ? [] : activeTaxes,
         exCharges: Number(appt.ex_charges) || 0,
+        travelCharge: Number(appt.travel_charge) || 0,
         tip: Number(appt.tip_amount) || 0,
         tipAddedToSalon: !!appt.tip_added_to_salon,
     });

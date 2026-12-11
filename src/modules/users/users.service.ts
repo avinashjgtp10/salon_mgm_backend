@@ -24,7 +24,7 @@ function normalizeAlertPhones(input: unknown, primary: string | null | undefined
   for (const raw of Array.isArray(input) ? input : []) {
     const digits = String(raw ?? "").replace(/\D/g, "");
     if (!digits) continue;   // a blank row is just removed
-    if (digits.length < 8 || digits.length > 15 || digits.startsWith("0")) {
+    if (digits.length < 8 || digits.length > 15) {
       throw new AppError(400, `"${raw}" is not a valid phone number`, "VALIDATION_ERROR");
     }
     if (seen.has(digits)) {

@@ -226,6 +226,8 @@ export type Appointment = {
     // ComputeBillTotalsInput.discountAppliesTo in pricing.engine.ts.
     discount_applies_to: DiscountScope[] | null;
     ex_charges: number;
+    /** Home Service travel charge; 0 for a salon visit. */
+    travel_charge?: number;
     tip_amount: number;
     // "Add Tip to Salon" checkbox — checked: tip counts toward Grand Total
     // and salon revenue (staff paid out separately, outside this
@@ -295,6 +297,7 @@ export type CreateAppointmentBody = {
     discount_type?: 'percentage' | 'flat';
     discount_applies_to?: DiscountScope[] | null;
     ex_charges?: number;
+    travel_charge?: number;
     tip_amount?: number;
     tip_added_to_salon?: boolean;
     tip_breakdown?: TipBreakdownEntry[] | null;

@@ -225,6 +225,10 @@ export function buildReceiptHtml(params: {
     const referralDisc = Number(sale.referral_discount_amount) || 0;
     const membershipDiscountAmt = Number(params.membershipDiscountUsed ?? 0);
     const exCharges = Number(sale.ex_charges) || 0;
+    const travelCharge = Number(sale.travel_charge) || 0;
+    // On a home visit the services' subtotal is the "Home Service Price"; with products or packages on the bill it stays "Subtotal".
+    const subtotalKey = travelCharge > 0 && items.every((i) => String(i.item_type) === "service")
+        ? "receipt.homeServicePrice" : "receipt.subtotal";
     const tipAmt = Number(sale.tip_amount) || 0;
     const tipBreakdown: TipBreakdownEntry[] = sale.tip_breakdown ?? [];
     const membershipWalletUsedAmt = Number(params.membershipWalletUsed ?? 0);
@@ -247,7 +251,7 @@ export function buildReceiptHtml(params: {
     // by the caller (never re-derived), so this is purely a display
     // reconciliation, not a re-run of pricing logic.
     const rawGrandTotal = subtotalAmt - couponDisc - membershipDiscountAmt - packageCoveredAmt + exclusiveTaxTotal
-        - manualDisc + exCharges + tipAmt - referralDisc
+        + travelCharge - manualDisc + exCharges + tipAmt - referralDisc
         - membershipWalletUsedAmt - ewalletUsedAmt - rewardPointsValuePaid - referralCreditUsedAmt;
     const roundOff = grandTotal - rawGrandTotal;
 
@@ -302,7 +306,8 @@ export function buildReceiptHtml(params: {
     const summaryRows = [
         itemDiscountAmt > 0 ? sumRow(tr("receipt.itemsTotal"), fmt(itemsCatalogTotal)) : "",
         itemDiscountAmt > 0 ? sumRow(tr("receipt.itemDiscount"), `−${fmt(itemDiscountAmt)}`, false, "#dc2626") : "",
-        subtotalAmt > 0 ? sumRow(tr("receipt.subtotal"), fmt(subtotalAmt)) : "",
+        subtotalAmt > 0 ? sumRow(tr(subtotalKey), fmt(subtotalAmt)) : "",
+        travelCharge > 0 ? sumRow(tr("receipt.homeServiceTravel"), `+${fmt(travelCharge)}`) : "",
         couponDisc > 0 ? sumRow(resolvedCouponCode ? tr("receipt.couponWith", { code: resolvedCouponCode }) : tr("receipt.coupon"), `−${fmt(couponDisc)}`, false, "#dc2626") : "",
         packageCoveredAmt > 0 ? sumRow(tr("receipt.packageCovered"), `−${fmt(packageCoveredAmt)}`, false, "#7c3aed") : "",
         membershipDiscountAmt > 0 ? sumRow(tr("receipt.membershipDiscount"), `−${fmt(membershipDiscountAmt)}`, false, "#dc2626") : "",
@@ -572,7 +577,8 @@ ${dir === "rtl" ? RTL_A4_CSS : ""}
     const lines: Array<{ label: string; value: string }> = [];
     const addLine = (label: string, value: string) => lines.push({ label, value });
     if (itemDiscountAmt > 0) addLine(tr("receipt.itemDiscount"), `−${fmt(itemDiscountAmt)}`);
-    if (subtotalAmt > 0) addLine(tr("receipt.subtotal"), fmt(subtotalAmt));
+    if (subtotalAmt > 0) addLine(tr(subtotalKey), fmt(subtotalAmt));
+    if (travelCharge > 0) addLine(tr("receipt.homeServiceTravel"), `+${fmt(travelCharge)}`);
     if (couponDisc > 0) addLine(resolvedCouponCode ? tr("receipt.couponWith", { code: resolvedCouponCode }) : tr("receipt.coupon"), `−${fmt(couponDisc)}`);
     if (packageCoveredAmt > 0) addLine(tr("receipt.packageCovered"), `−${fmt(packageCoveredAmt)}`);
     if (membershipDiscountAmt > 0) addLine(tr("receipt.membershipDiscount"), `−${fmt(membershipDiscountAmt)}`);

@@ -5,6 +5,8 @@ export interface HomeServiceConfig {
     enabled: boolean;
     /** The owner's minimum notice for online Home Service bookings; 0 when not set. */
     noticeMinutes: number;
+    /** Added once to each home visit; absent when the owner hasn't set one. */
+    travelCharge?: number;
 }
 
 export const DEFAULT_TRAVEL_MINUTES = 30;
@@ -18,9 +20,11 @@ export function parseHomeServiceConfig(raw: unknown): HomeServiceConfig {
         try { value = JSON.parse(raw); } catch { value = null; }
     }
     const hours = Number(value?.online_notice_hours);
+    const charge = Math.round(Number(value?.travel_charge) * 100) / 100;
     return {
         enabled: value?.enabled === true,
         noticeMinutes: Number.isFinite(hours) && hours > 0 ? Math.round(hours * 60) : 0,
+        ...(Number.isFinite(charge) && charge > 0 ? { travelCharge: charge } : {}),
     };
 }
 

@@ -94,7 +94,7 @@ export async function getHomeServiceReport(salonId: string, filters: HomeService
                 COALESCE((SELECT string_agg(DISTINCT NULLIF(x->>'staff_name', ''), ', ') FROM jsonb_array_elements(COALESCE(a.services, '[]'::jsonb)) x),
                          NULLIF(TRIM(CONCAT(st.first_name, ' ', COALESCE(st.last_name, ''))), ''), '') AS staff_text,
                 COALESCE(sale.total_amount, (SELECT SUM(COALESCE(NULLIF(i->>'price', '')::numeric, 0) * COALESCE(NULLIF(COALESCE(i->>'quantity', i->>'qty'), '')::numeric, 1))
-                                               FROM jsonb_array_elements(${ITEMS}) i), 0) AS bill_amount,
+                                               FROM jsonb_array_elements(${ITEMS}) i), 0) + CASE WHEN sale.total_amount IS NULL THEN COALESCE(a.travel_charge, 0) ELSE 0 END AS bill_amount,
                 COALESCE(pay.paid, 0) AS paid_amount, pay.methods AS payment_method, sale.invoice_number
            FROM appointments a
            LEFT JOIN clients c ON c.id = a.client_id

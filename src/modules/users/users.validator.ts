@@ -26,6 +26,12 @@ const phoneSchema = z
   .regex(/^\+?[1-9]\d{7,14}$/, "Invalid phone number format")
   .optional();
 
+// Editing your own profile: the number may be written with a leading 0 (it is dropped when a message is sent).
+const profilePhoneSchema = z
+  .string()
+  .regex(/^\+?\d{8,15}$/, "Invalid phone number format")
+  .optional();
+
 /**
  * Registration Schema
  * NOTE: Admin is NOT allowed in public registration
@@ -61,7 +67,7 @@ export const updateUserSchema = z.object({
   body: z.object({
     firstName: z.string().trim().min(1).max(50).optional(),
     lastName: z.string().trim().max(50).optional().nullable(),
-    phone: phoneSchema,
+    phone: profilePhoneSchema,
     // Extra WhatsApp Alerts numbers; the real rules (digits, repeats, cap) are applied in users.service.ts.
     alertPhones: z.array(z.string().max(30)).max(10).optional(),
     avatarUrl: z.string().url().optional().nullable(),

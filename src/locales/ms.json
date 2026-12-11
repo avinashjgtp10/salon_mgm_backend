@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "Harga Servis di Rumah",
+    "homeServiceTravel": "Caj Perjalanan Servis di Rumah",
     "salonFallback": "Salon",
     "notBilled": "Belum dibilkan",
     "walkIn": "Tanpa Janji",

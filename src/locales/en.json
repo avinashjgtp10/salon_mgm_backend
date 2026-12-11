@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "Home Service Price",
+    "homeServiceTravel": "Home Service Travel Charges",
     "salonFallback": "Salon",
     "notBilled": "Not billed yet",
     "walkIn": "Walk-In",
