@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "Giá dịch vụ tại nhà",
+    "homeServiceTravel": "Phí đi lại dịch vụ tại nhà",
     "salonFallback": "Salon",
     "notBilled": "Chưa xuất hóa đơn",
     "walkIn": "Khách vãng lai",

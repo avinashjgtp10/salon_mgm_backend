@@ -36,6 +36,7 @@ export async function recordTransaction(input: RecordTransactionInput): Promise<
         tip_added_to_salon: input.tip_added_to_salon,
         tip_breakdown:   input.tip_breakdown,
         ex_charges:      input.ex_charges      != null ? String(input.ex_charges)      : undefined,
+        travel_charge:   input.travel_charge   != null ? String(input.travel_charge)   : undefined,
         // Previously frozen at whatever a paid appointment's coupon/discount
         // was when its sale row was FIRST created — editing/topping-up an
         // already-paid appointment (e.g. a new coupon applied on the top-up)
@@ -87,6 +88,7 @@ export async function recordTransaction(input: RecordTransactionInput): Promise<
         tip_added_to_salon: input.tip_added_to_salon,
         tip_breakdown: input.tip_breakdown,
         ex_charges: input.ex_charges != null ? String(input.ex_charges) : undefined,
+        travel_charge: input.travel_charge != null ? String(input.travel_charge) : undefined,
         payment_method: method,
         payment_reference: reference,
         notes: input.notes,

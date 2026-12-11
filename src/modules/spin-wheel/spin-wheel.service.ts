@@ -135,8 +135,6 @@ function assertPublishable(rewards: Array<{ probability: number }>, endDate: str
     if (endDate < today) throw bad("The end date has passed");
 }
 
-const oneAtATime = () => new AppError(409, "You already have a campaign. End or delete it before creating a new one.", "CAMPAIGN_EXISTS");
-
 const REWARD_EVENT = "spin_reward_code";
 
 /** The salon's own WhatsApp message that carries the code: connected, approved and switched on? */
@@ -200,9 +198,7 @@ export const spinWheelService = {
 
     async create(salonId: string, userId: string, body: unknown) {
         const { campaign, rewards } = parseCampaign(body);
-        const today = await salonToday(salonId);
         const id = await inTransaction(async (db) => {
-            if (await repo.hasOpenCampaign(db, salonId, today)) throw oneAtATime();
             const newId = await repo.create(db, salonId, makeSlug(campaign.name), userId, campaign);
             await repo.saveRewards(db, newId, rewards.map((r: any) => ({ ...r, id: null })));
             return newId;
@@ -215,12 +211,8 @@ export const spinWheelService = {
         if (!existing) throw new AppError(404, "Campaign not found", "NOT_FOUND");
         const { campaign, rewards } = parseCampaign(body);
         // A live wheel must stay valid after the edit.
-        const today = await salonToday(salonId);
-        if (existing.status === "active") assertPublishable(rewards, campaign.end_date, today);
-        // Moving the end date of an expired campaign forward would bring it back alongside a newer one.
-        const revived = existing.status !== "draft" && existing.status !== "completed" && existing.end_date < today && campaign.end_date >= today;
+        if (existing.status === "active") assertPublishable(rewards, campaign.end_date, await salonToday(salonId));
         await inTransaction(async (db) => {
-            if (revived && (await repo.hasOpenCampaign(db, salonId, today, id))) throw oneAtATime();
             await repo.lockCampaign(db, id);
             await repo.update(db, id, salonId, campaign);
             await repo.saveRewards(db, id, rewards);

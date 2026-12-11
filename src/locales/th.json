@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "ราคาบริการถึงบ้าน",
+    "homeServiceTravel": "ค่าเดินทางบริการถึงบ้าน",
     "salonFallback": "ร้าน",
     "notBilled": "ยังไม่ออกบิล",
     "walkIn": "ลูกค้าทั่วไป",

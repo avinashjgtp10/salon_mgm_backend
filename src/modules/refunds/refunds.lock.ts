@@ -45,7 +45,7 @@ export function changesBill(existing: any, patch: any): boolean {
     if (patch.status === "cancelled" || patch.status === "deleted") return true;
     if (patch.client_id !== undefined && String(patch.client_id ?? "") !== String(existing.client_id ?? "")) return true;
     if (ITEM_LISTS.some((k) => k in patch && rowSignatures(patch[k]) !== rowSignatures(existing[k]))) return true;
-    if (["discount_value", "ex_charges", "tip_amount"].some((k) => k in patch && Math.abs((Number(patch[k]) || 0) - (Number(existing[k]) || 0)) > 0.005)) return true;
+    if (["discount_value", "ex_charges", "travel_charge", "tip_amount"].some((k) => k in patch && Math.abs((Number(patch[k]) || 0) - (Number(existing[k]) || 0)) > 0.005)) return true;
     if ("discount_type" in patch && Number(existing.discount_value) > 0 && patch.discount_type !== existing.discount_type) return true;
     return "include_gst" in patch && (patch.include_gst !== false) !== (existing.include_gst !== false);
 }

@@ -31,6 +31,7 @@ import spinWheelRoutes, { spinWheelPublicRoutes } from "./modules/spin-wheel/spi
 import giftCardsRoutes from "./modules/gift-cards/gift-cards.routes";
 import productsRoutes from "./modules/products/products.routes";
 import appointmentsRoutes from "./modules/appointments/appointments.routes";
+import homeServiceTrackingRoutes from "./modules/home-service-tracking/home-service-tracking.routes";
 import calendarRoutes from "./modules/calendar/calendar.routes";
 import salesRoutes from "./modules/sales/sales.routes";
 import bookingsRoutes from "./modules/bookings/bookings.routes";
@@ -274,6 +275,7 @@ app.use("/api/v1/spin-wheel", spinWheelRoutes);
 app.use("/api/v1/gift-cards", giftCardsRoutes);
 app.use("/api/v1/products", productsRoutes);
 app.use("/api/v1/appointments", appointmentsRoutes);
+app.use("/api/v1/home-service-tracking", homeServiceTrackingRoutes);
 app.use("/api/v1/bookings", bookingsRoutes);
 app.use("/api/v1/link-builder", linkBuilderRoutes);
 app.use("/api/v1/calendar", calendarRoutes);

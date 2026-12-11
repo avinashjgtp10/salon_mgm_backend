@@ -108,6 +108,24 @@ export const validateCreateBooking = (req: Request, _res: Response, next: NextFu
       }
     }
 
+    // ── Chosen lengths (only for services sold in several) ───────────────────
+    if (b.service_options !== undefined && b.service_options !== null) {
+      if (!Array.isArray(b.service_options)) fail("service_options must be an array");
+      const seen = new Set<string>();
+      for (const row of b.service_options) {
+        if (!row || typeof row !== "object" || !isNonEmptyString(row.service_id)) fail("Each service_options entry needs a service_id");
+        const key = row.service_id.trim().toLowerCase();
+        if (seen.has(key)) fail("service_options must not repeat a service_id");
+        seen.add(key);
+        if (!b.service_ids.some((id: string) => id.trim().toLowerCase() === key)) {
+          fail("service_options references a service_id not present in service_ids");
+        }
+        if (!Number.isInteger(row.duration) || row.duration <= 0 || row.duration > 24 * 60) {
+          fail("service_options.duration must be between 1 and 1440 minutes");
+        }
+      }
+    }
+
     // ── When ─────────────────────────────────────────────────────────────────
     if (!isNonEmptyString(b.scheduled_at)) fail("scheduled_at is required");
     const when = new Date(b.scheduled_at);
@@ -218,6 +236,9 @@ export const validateAvailabilityQuery = (req: Request, _res: Response, next: Ne
           if (!isNonEmptyString(row.staff_id) || !UUID_RE.test(row.staff_id.trim())) {
             fail("serviceStaff.staff_id must be a valid UUID when provided");
           }
+        }
+        if (row.duration !== undefined && (!Number.isInteger(row.duration) || row.duration <= 0 || row.duration > 24 * 60)) {
+          fail("serviceStaff.duration must be between 1 and 1440 minutes");
         }
       }
     }

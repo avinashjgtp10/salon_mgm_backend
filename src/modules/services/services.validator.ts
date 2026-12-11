@@ -2,6 +2,7 @@ import logger from '../../config/logger';
 import { NextFunction, Request, Response } from "express";
 import { AppError } from "../../middleware/error.middleware";
 import { assertServiceNameLength } from "./service-name.limit";
+import { validatePriceOptions } from "./price-options";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const isNonEmptyString      = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
@@ -61,7 +62,7 @@ const KNOWN_SERVICE_KEYS = new Set([
   "online_booking", "commission_enabled", "resource_required",
   "commission_rate", "commission_kind", "reminder_after_days", "gender_preference",
   "home_service_enabled", "home_service_price", "home_service_travel_minutes",
-  "staff_ids", "consumables_used",
+  "price_options", "staff_ids", "consumables_used",
 ]);
 
 // Turning Home Service on needs both a price and a travel time in the same request.
@@ -135,6 +136,7 @@ export const validateCreateService = (req: Request, _res: Response, next: NextFu
     if (!isEnum(b.gender_preference, ["unisex", "female", "male"])) throw new AppError(400, "gender_preference must be: unisex | female | male", "VALIDATION_ERROR");
     validateCommissionOverride(b);
     validateHomeService(b);
+    validatePriceOptions(b.price_options);
     validateUuidArray(b.staff_ids, "staff_ids");
     validateConsumablesUsed(b.consumables_used, "consumables_used");
     return next();
@@ -161,6 +163,7 @@ export const validateUpdateService =(req: Request, _res: Response, next: NextFun
     if (!isEnum(b.gender_preference, ["unisex", "female", "male"])) throw new AppError(400, "gender_preference must be: unisex | female | male", "VALIDATION_ERROR");
     validateCommissionOverride(b);
     validateHomeService(b);
+    validatePriceOptions(b.price_options);
     validateUuidArray(b.staff_ids, "staff_ids");
     validateConsumablesUsed(b.consumables_used, "consumables_used");
     return next();

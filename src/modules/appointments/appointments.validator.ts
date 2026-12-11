@@ -17,6 +17,9 @@ const validateHomeService = (b: Record<string, unknown>) => {
         throw new AppError(400, "is_home_service must be a boolean", "VALIDATION_ERROR");
     if (b.home_service_address !== null && !isOptionalString(b.home_service_address))
         throw new AppError(400, "home_service_address must be a string", "VALIDATION_ERROR");
+    const charge = b.travel_charge;
+    if (charge !== undefined && !(typeof charge === "number" && Number.isFinite(charge) && charge >= 0))
+        throw new AppError(400, "travel_charge must be a number, 0 or more", "VALIDATION_ERROR");
     const minutes = b.home_service_travel_minutes;
     if (minutes !== undefined && minutes !== null && !(typeof minutes === "number" && Number.isInteger(minutes) && minutes > 0))
         throw new AppError(400, "home_service_travel_minutes must be a positive integer", "VALIDATION_ERROR");

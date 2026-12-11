@@ -59,6 +59,9 @@ router.post("/message/submit", manage, wrap(async (req, res) =>
 router.post("/message/sync", manage, wrap(async (req, res) =>
     sendSuccess(res, 200, await giftCardsService.syncMessage(salon(req)), "Status checked")));
 
+router.get("/recipient", manage, wrap(async (req, res) =>
+    sendSuccess(res, 200, await giftCardsService.recipient(salon(req), req.query.dial, req.query.phone), "Recipient checked")));
+
 router.get("/", view, wrap(async (req, res) =>
     sendSuccess(res, 200, await giftCardsService.list(salon(req)), "Gift cards fetched")));
 

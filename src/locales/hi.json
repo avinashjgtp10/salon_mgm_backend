@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "होम सर्विस कीमत",
+    "homeServiceTravel": "होम सर्विस यात्रा शुल्क",
     "salonFallback": "सैलून",
     "notBilled": "अभी बिल नहीं बना",
     "walkIn": "वॉक-इन",

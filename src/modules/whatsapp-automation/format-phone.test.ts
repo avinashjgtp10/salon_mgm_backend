@@ -10,6 +10,9 @@ describe("WhatsApp number formatting", () => {
         ["971501234567", "+971", "971501234567"],
         ["634224378", "+31", "31634224378"],
         ["9876543210", null, "919876543210"],
+        ["09876543210", null, "919876543210"],
+        ["00971501234567", null, "971501234567"],
+        ["0501234567", "+971", "971501234567"],
     ])("%s with %s -> %s", (phone, code, full) => expect(formatPhone(phone, code)).toBe(full));
 
     it("splits a full number back into the same parts", () => {

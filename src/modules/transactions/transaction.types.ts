@@ -64,6 +64,8 @@ export interface RecordTransactionInput {
   tip_breakdown?: TipBreakdownEntry[] | null;
   /** A client-facing surcharge the business keeps — unlike tip_amount, this DOES count as revenue. */
   ex_charges?: number;
+  /** Home Service travel charge; counts as revenue, like ex_charges. */
+  travel_charge?: number;
   coupon_code?: string;
   discount_percent?: number;
   discount_type?: string;

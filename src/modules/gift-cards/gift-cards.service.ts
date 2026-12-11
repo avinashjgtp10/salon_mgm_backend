@@ -11,6 +11,7 @@ import { clientsRepository } from "../clients/clients.repository";
 import { generateUniqueReferralCode } from "../clients/clients.service";
 import { ewalletRepository } from "../ewallet/ewallet.repository";
 import { paymentMethodsService } from "../payment-methods/payment-methods.service";
+import { paymentsRepository } from "../payments/payments.repository";
 import { salesRepository } from "../sales/sales.repository";
 import type { CreateSaleBody } from "../sales/sales.types";
 import { salonsRepository } from "../salons/salons.repository";
@@ -142,12 +143,27 @@ async function redeem(card: GiftCardRow, clientId: string, userId: string | null
     }
 }
 
-async function findOrCreateRecipient(card: GiftCardRow): Promise<string> {
-    const { phoneMatch } = await clientsRepository.findActiveByPhoneOrEmail(card.recipient_phone, null, card.salon_id);
-    if (phoneMatch) {
-        if (!isRecipient(card, phoneMatch as any)) throw bad("A client has this number under a different country code. Correct it, then redeem again.");
-        if ((phoneMatch as any).is_blocked) throw bad("This client is blocked");
-        return phoneMatch.id as string;
+type Recipient = Pick<GiftCardRow, "salon_id" | "recipient_name" | "recipient_dial_code" | "recipient_phone">;
+
+/** The active client with this mobile number, or null. */
+async function matchRecipient(salonId: string, dial: string, phone: string) {
+    const { phoneMatch } = await clientsRepository.findActiveByPhoneOrEmail(phone, null, salonId);
+    if (!phoneMatch) return null;
+    const client = phoneMatch as any;
+    return {
+        id: client.id as string,
+        name: String(client.full_name || `${client.first_name ?? ""} ${client.last_name ?? ""}`).trim(),
+        problem: !isRecipient({ recipient_phone: phone, recipient_dial_code: dial }, client) ? "other_country" as const
+            : client.is_blocked ? "blocked" as const : null,
+    };
+}
+
+async function findOrCreateRecipient(card: Recipient): Promise<{ id: string; name: string }> {
+    const match = await matchRecipient(card.salon_id, card.recipient_dial_code, card.recipient_phone);
+    if (match) {
+        if (match.problem === "other_country") throw bad("A client has this number under a different country code. Correct the client first.");
+        if (match.problem === "blocked") throw bad("This client is blocked");
+        return { id: match.id, name: match.name || card.recipient_name };
     }
     const [first, ...rest] = card.recipient_name.split(/\s+/);
     const client = await clientsRepository.create(
@@ -155,7 +171,7 @@ async function findOrCreateRecipient(card: GiftCardRow): Promise<string> {
         card.salon_id,
         { code: await generateUniqueReferralCode(first, card.salon_id), rewardStatus: null },
     );
-    return client.id as string;
+    return { id: client.id as string, name: card.recipient_name };
 }
 
 export const giftCardsService = {
@@ -163,6 +179,14 @@ export const giftCardsService = {
         const today = await salonToday(salonId);
         return (await repo.list(salonId)).map((c) => present(c, today));
     }),
+
+    /** For the sell form: whose number this is, so staff can check the name before sending. */
+    async recipient(salonId: string, rawDial: unknown, rawPhone: unknown) {
+        const dial = `+${String(rawDial ?? "").replace(/\D/g, "")}`;
+        if (dial === "+" || !isValidNationalNumberForDial(rawPhone as string, dial)) throw bad(nationalNumberErrorForDial(dial), "INVALID_PHONE");
+        const match = await matchRecipient(salonId, dial, normalizeNationalNumberForDial(rawPhone as string, dial));
+        return match ? { found: true, name: match.name, problem: match.problem } : { found: false, name: null, problem: null };
+    },
 
     sell: (salonId: string, userId: string, body: any) => needTable(async () => {
         const amount = Math.round(Number(body?.amount) * 100) / 100;
@@ -191,6 +215,13 @@ export const giftCardsService = {
             buyerId = String(body.buyer_client_id);
         }
 
+        const collectorId = text(body?.collected_by_staff_id, 36);
+        if (collectorId && !(await paymentsRepository.isSalonStaff(collectorId, salonId))) throw bad("Money Collector is not a staff member of this salon");
+
+        // Last, once everything else is valid: an unknown number becomes a client.
+        const phone = normalizeNationalNumberForDial(body.recipient_phone, dial);
+        const recipient = await findOrCreateRecipient({ salon_id: salonId, recipient_name: recipientName, recipient_dial_code: dial, recipient_phone: phone });
+
         let id = "";
         for (let attempt = 0; !id; attempt++) {
             try {
@@ -200,9 +231,11 @@ export const giftCardsService = {
                     amount,
                     buyer_client_id: buyerId,
                     buyer_name: text(body?.buyer_name, 120),
-                    recipient_name: recipientName,
+                    recipient_name: recipient.name.slice(0, 120),
                     recipient_dial_code: dial,
-                    recipient_phone: normalizeNationalNumberForDial(body.recipient_phone, dial),
+                    recipient_phone: phone,
+                    recipient_client_id: recipient.id,
+                    collected_by_staff_id: collectorId,
                     payment_method: method,
                     expires_at: expiresAt,
                     created_by: userId,
@@ -234,7 +267,7 @@ export const giftCardsService = {
     redeemToRecipient: (id: string, salonId: string, userId: string) => needTable(async () => {
         const card = await getCard(id, salonId);
         if (giftCardState(card, await salonToday(salonId)) !== "active") throw bad("Only an active gift card can be redeemed", "GIFT_CARD_NOT_USABLE");
-        return redeem(card, await findOrCreateRecipient(card), userId);
+        return redeem(card, (await findOrCreateRecipient(card)).id, userId);
     }),
 
     /** From checkout: the typed code, for the client on the bill. */

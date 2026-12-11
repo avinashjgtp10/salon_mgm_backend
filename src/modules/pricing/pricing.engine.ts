@@ -145,6 +145,9 @@ export interface ComputeBillTotalsInput {
   referralDiscount?: number;
   taxes: ActiveTaxRow[];
   exCharges: number;
+  // Home Service travel charge. Its own bill line, taxed like a service; not part of
+  // the subtotal, so no discount or coupon (and no commission) ever touches it.
+  travelCharge?: number;
   tip: number;
   // Formerly gated whether `tip` counted toward the bill total ("Add Tip to
   // Salon" checkbox) — that control has been removed and tip is now NEVER
@@ -447,6 +450,7 @@ export function computeBillTotals(input: ComputeBillTotalsInput): BillTotalsResu
     roundSubtotalBeforeDiscount = false,
     roundingUnit = 1,
     rows,
+    travelCharge = 0,
   } = input;
 
   const { service: serviceBase, packages: packageBase, product: productBase, membership: membershipBase } = actualAmounts;
@@ -569,13 +573,22 @@ export function computeBillTotals(input: ComputeBillTotalsInput): BillTotalsResu
     }
   });
 
+  const travel = Math.max(0, travelCharge);
+  let travelGst = 0;
+  if (travel > 0) {
+    const { addOn, breakdown } = computeBucketTax(travel, "service", taxes);
+    travelGst = addOn;
+    gstAmount += addOn;
+    allBreakdown = allBreakdown.concat(breakdown);
+  }
+
   const taxBreakdown = mergeBreakdown(allBreakdown);
 
   // "Bill Total" — subtotal (after coupon/membership discounts) plus GST,
   // BEFORE Svc Discount. Svc Discount is a bill-level deduction applied here,
   // after tax, instead of reducing the pre-tax taxable base like coupon/
   // membership discount still do above.
-  const billTotal = taxable + gstAmount;
+  const billTotal = taxable + travel + gstAmount;
   // The bill discount's base: the selected buckets' POST-tax value (their
   // bucket sum plus their own share of exclusive GST), with whatever membership
   // wallet/discount already covered on those SAME rows netted out first —
@@ -591,7 +604,7 @@ export function computeBillTotals(input: ComputeBillTotalsInput): BillTotalsResu
     + (discountScope.has("product")
       ? Math.max(0, productBase - membershipProductWalletUsed - membershipProductDiscountUsed) : 0);
   const svcDiscountBase = wholeBillScope
-    ? Math.max(0, billTotal)
+    ? Math.max(0, billTotal - travel - travelGst)
     : Math.max(0, selectedBucketBase + selectedExclusiveGst);
   const itemDisc =
     discountType === "percentage"
