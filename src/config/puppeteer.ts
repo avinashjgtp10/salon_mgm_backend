@@ -48,7 +48,8 @@ export async function getSharedBrowser(): Promise<HeadlessBrowser> {
     browserPromise = (async () => {
       const puppeteer = (await import("puppeteer")).default;
       const b = (await puppeteer.launch({
-        headless: true,
+        // Full Chrome can leave a blank window on the Windows desktop.
+        headless: process.platform === "win32" && !process.env.PUPPETEER_EXECUTABLE_PATH ? "shell" : true,
         // --disable-dev-shm-usage avoids a very common container failure mode
         // where Chrome exhausts the small /dev/shm partition before it
         // exhausts real RAM.

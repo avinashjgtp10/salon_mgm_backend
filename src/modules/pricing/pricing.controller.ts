@@ -28,6 +28,7 @@ export const pricingController = {
         // Spin the Wheel code on this bill; this object is built field by field, so leaving it out drops the discount.
         spinRewardId: typeof body.spinRewardId === "string" ? body.spinRewardId : undefined,
         exCharges: Number(body.exCharges) || 0,
+        travelCharge: Math.max(0, Number(body.travelCharge) || 0),
         tip: Number(body.tip) || 0,
         tipAddedToSalon: !!body.tipAddedToSalon,
         includeGst: body.includeGst !== false,

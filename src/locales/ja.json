@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "出張サービス料金",
+    "homeServiceTravel": "出張交通費",
     "salonFallback": "サロン",
     "notBilled": "未請求",
     "walkIn": "飛び込み",

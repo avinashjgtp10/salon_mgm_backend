@@ -361,7 +361,7 @@ export const appointmentsRepository = {
                 services, package_items, product_items, membership_items,
                 discount_value, discount_type, discount_applies_to, ex_charges, tip_amount, tip_added_to_salon, tip_breakdown, gst_percent,
                 apply_membership_wallet, include_gst, booking_number,
-                is_home_service, home_service_address, home_service_travel_minutes
+                is_home_service, home_service_address, home_service_travel_minutes, travel_charge
             )
             VALUES (
                 $1, $2, $3, $4, $5,
@@ -372,7 +372,7 @@ export const appointmentsRepository = {
                 $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb,
                 $18, $19, $20::jsonb, $21, $22, $23, $24::jsonb, $25,
                 $26, $27, (SELECT last_number FROM n),
-                $29, $30, $31
+                $29, $30, $31, $32
             )
             RETURNING *`,
             [
@@ -413,6 +413,7 @@ export const appointmentsRepository = {
                 // An explicit null is a Home Service billed on the spot: no departure.
                 !data.is_home_service ? null
                     : data.home_service_travel_minutes === undefined ? 30 : data.home_service_travel_minutes,
+                data.is_home_service ? Number(data.travel_charge) || 0 : 0,
             ]
         );
         return rows[0];

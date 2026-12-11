@@ -26,6 +26,8 @@ export interface CalculateTotalsBody {
   spinRewardId?: string;
 
   exCharges: number;
+  /** Home Service travel charge; absent for a salon visit. */
+  travelCharge?: number;
   tip: number;
   // "Add Tip to Salon" checkbox — see ComputeBillTotalsInput.tipAddedToSalon.
   tipAddedToSalon?: boolean;

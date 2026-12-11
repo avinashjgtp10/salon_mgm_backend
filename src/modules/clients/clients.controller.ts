@@ -658,6 +658,7 @@ export const clientsController = {
                         -- deliberately not selected (see homeServiceAddress.ts).
                         a.is_home_service,
                         a.home_service_travel_minutes,
+                        a.travel_charge,
                         -- Actual cash/tender collected so far (NOT net_amount, which is
                         -- the recomputed bill total and is nonzero even when unpaid).
                         COALESCE(
@@ -748,6 +749,7 @@ export const clientsController = {
                         s.discount_amount,
                         s.tip_amount,
                         s.tax_amount,
+                        s.travel_charge,
                         s.total_amount,
                         s.payment_method,
                         s.payment_reference,

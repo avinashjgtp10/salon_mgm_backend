@@ -1,5 +1,7 @@
 {
   "receipt": {
+    "homeServicePrice": "上门服务价格",
+    "homeServiceTravel": "上门服务交通费",
     "salonFallback": "门店",
     "notBilled": "尚未开单",
     "walkIn": "散客",

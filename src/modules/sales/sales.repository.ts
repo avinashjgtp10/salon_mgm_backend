@@ -381,7 +381,8 @@ export const salesRepository = {
             // report reads) could differ from the real charged amount by up to
             // ~₹1 — e.g. a ₹1650.60 raw total showed as ₹1651 on the bill but
             // ₹1650.60 in reports, for the same sale.
-            const total = Math.round(subtotal - discountAmt + taxAmt + exChargesAmt);
+            const travelAmt = data.travel_charge ? parseFloat(data.travel_charge) : 0;
+            const total = Math.round(subtotal - discountAmt + taxAmt + exChargesAmt + travelAmt);
             const { invoice_prefix } = await getTaxModuleConfig(data.salon_id);
             const createdAtVal = parseCreatedAt(data.created_at);
 
@@ -417,8 +418,8 @@ export const salesRepository = {
                             payment_reference, notes, invoice_number, created_by, created_at,
                             coupon_code, discount_percent, discount_type,
                             manual_discount_amount, coupon_id, coupon_discount_amount, coupon_discount_type,
-                            referral_discount_amount, referral_id, referral_source
-                        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29) RETURNING *`,
+                            referral_discount_amount, referral_id, referral_source, travel_charge
+                        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30) RETURNING *`,
                         [
                             data.salon_id, data.client_id || null, data.appointment_id || null, data.staff_id || null,
                             data.status || 'draft', subtotal.toString(), data.discount_amount || '0',
@@ -430,6 +431,7 @@ export const salesRepository = {
                             data.manual_discount_amount || '0', data.coupon_id || null,
                             data.coupon_discount_amount || '0', data.coupon_discount_type || null,
                             data.referral_discount_amount || '0', data.referral_id || null, data.referral_source || null,
+                            data.travel_charge || '0',
                         ]
                     );
                     await client.query('RELEASE SAVEPOINT sale_insert_attempt');
@@ -481,7 +483,7 @@ export const salesRepository = {
         try {
             await client.query('BEGIN');
             // Taken first, so a checkout's stock step never reads this bill half-changed.
-            const { rows: lockedRows } = await client.query(`SELECT status FROM sales WHERE id = $1 FOR UPDATE`, [id]);
+            const { rows: lockedRows } = await client.query(`SELECT status, travel_charge FROM sales WHERE id = $1 FOR UPDATE`, [id]);
 
             const { items, ...rest } = patch;
             const salePatch = safeColumns(rest, { block: ["id", "salon_id", "updated_at"] });
@@ -531,14 +533,16 @@ export const salesRepository = {
                 const exChargesAmt = salePatch.ex_charges      ? parseFloat(salePatch.ex_charges)      : 0;
                 // tip_amount is never part of this total — see create()'s
                 // identical (unconditional) exclusion and comment.
-                const total        = Math.round(subtotal - discountAmt + taxAmt + exChargesAmt);
+                // A caller that doesn't mention the travel charge leaves the stored one in the total.
+                const travelAmt    = Number((salePatch as any).travel_charge ?? lockedRows[0]?.travel_charge) || 0;
+                const total        = Math.round(subtotal - discountAmt + taxAmt + exChargesAmt + travelAmt);
 
                 const setParts: string[] = ['subtotal = $1', 'total_amount = $2', 'updated_at = NOW()'];
                 const values: any[]      = [subtotal.toString(), total.toString()];
                 let idx = 3;
 
                 const extraFields = [
-                    'client_id', 'discount_amount', 'tip_amount', 'tip_added_to_salon', 'tip_breakdown', 'tax_amount', 'ex_charges', 'notes', 'status', 'payment_method', 'payment_reference', 'created_at',
+                    'client_id', 'discount_amount', 'tip_amount', 'tip_added_to_salon', 'tip_breakdown', 'tax_amount', 'ex_charges', 'travel_charge', 'notes', 'status', 'payment_method', 'payment_reference', 'created_at',
                     'coupon_code', 'discount_percent', 'discount_type',
                     'manual_discount_amount', 'coupon_id', 'coupon_discount_amount', 'coupon_discount_type',
                     'referral_discount_amount', 'referral_id', 'referral_source',

@@ -752,6 +752,7 @@ export interface SaleDetailHeader {
     tip_amount: number;
     tax_amount: number;
     ex_charges: number;
+    travel_charge: number;
     total_amount: number;
     payment_method: string | null;
     payment_reference: string | null;
