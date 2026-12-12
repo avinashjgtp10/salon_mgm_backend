@@ -20,6 +20,7 @@ import { resolveConversionRatio, FAMILY_MESSAGE } from "../inventory/unit-famili
 import type { UnitConversion } from "../inventory/consumable-inventory.types";
 import { commissionCalculationService } from "../commission/commissionCalculation.service";
 import { blockedTimesRepository } from "../blocked_times/blocked_times.repository";
+import { assertNotOnLeave } from "../staff-requests/leaveBlock";
 import { bedsAppointments } from "../beds/beds.service";
 import { recordTransaction } from "../transactions/transaction-recorder.service";
 import { whatsappAutomationService } from "../whatsapp-automation/whatsapp-automation.service";
@@ -621,6 +622,9 @@ export const appointmentsService = {
         if (!body.staff_id && body.services && body.services.length > 0 && body.services[0].staff_id) {
             body.staff_id = body.services[0].staff_id ?? undefined;
         }
+
+        // Approved full-day leave: the staff member cannot be booked that day (QA P2-06).
+        await assertNotOnLeave(body.salon_id, [body.staff_id, ...(body.services ?? []).map((s: any) => s.staff_id)], body.scheduled_at);
 
         // Consumables never affect billing and are never deducted at booking
         // time (see appointment-consumables sequence in the feature docs) —

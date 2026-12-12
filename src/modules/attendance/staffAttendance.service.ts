@@ -1,3 +1,4 @@
+import { applyGeofenceFlag } from "../roster/geofence.service";
 import { getSalonTimezone } from "../../config/salonTimezone";
 import pool from "../../config/database";
 import type { PoolClient } from "pg";
@@ -7,7 +8,7 @@ import type { Attendance, PunchPosition } from "./attendance.types";
 import { AppError } from "../../middleware/error.middleware";
 import { ownStaffId } from "../notifications/staffNotificationScope";
 import { attendanceRepository } from "./attendance.repository";
-import { assertNoOpenPreviousSession, notifyAttendanceBreak, notifyAttendancePunch } from "./attendance.service";
+import { assertNoOpenPreviousSession, notifyAttendanceBreak, notifyAttendancePunch, statusForPunch } from "./attendance.service";
 import { salonDate, shiftWindow, type Shift } from "./staffAttendance.rules";
 import { logPunch, snapshotDay, type Snapshot } from "./attendance.undo";
 
@@ -123,13 +124,18 @@ export async function staffSelfCheckIn(userId: string, salonId: string, now = ne
       }
       await assertNoOpenPreviousSession(state.staff_id, state.date);
       punch = { staffId: state.staff_id, date: state.date, before: await snapshotDay(salonId, state.staff_id, state.date, client) };
+      // Same rule as the web and the devices (own shift, salon time zone, grace, Half Day Rule). It used to be saved as Present always.
+      const status = await statusForPunch(salonId, state.staff_id, state.date, { checkIn: punchTime.toISOString() });
       await client.query(`INSERT INTO attendance (salon_id, staff_id, date, check_in, status, source, check_in_location, check_in_latitude, check_in_longitude, scheduled_start, scheduled_end)
-        VALUES ($1,$2,$3::date,$4,'present','manual',$5,$6,$7,$8,$9)
+        VALUES ($1,$2,$3::date,$4,$10,'manual',$5,$6,$7,$8,$9)
         ON CONFLICT (salon_id,staff_id,date) DO UPDATE SET check_in = EXCLUDED.check_in,
+        status = CASE WHEN attendance.status = 'on_leave' THEN attendance.status ELSE EXCLUDED.status END,
         check_in_location = EXCLUDED.check_in_location, check_in_latitude = EXCLUDED.check_in_latitude,
         check_in_longitude = EXCLUDED.check_in_longitude, scheduled_start = EXCLUDED.scheduled_start,
         scheduled_end = EXCLUDED.scheduled_end, updated_at = NOW()`,
-        [salonId, state.staff_id, state.date, punchTime.toISOString(), position.location, position.latitude, position.longitude, state.shift_start, state.shift_end]);
+        [salonId, state.staff_id, state.date, punchTime.toISOString(), position.location, position.latitude, position.longitude, state.shift_start, state.shift_end, status]);
+      // Geofence (QA P3-12..14): flag a punch made far from the branch, or with location off. Information only, never blocks.
+      await applyGeofenceFlag(client, salonId, state.staff_id, state.date, position);
     }
     if (record) await client.query("UPDATE attendance SET updated_at = NOW() WHERE id = $1", [record.id]);
   }, () => { if (resumed) void notifyAttendanceBreak(resumed.record, resumed.brk, "end"); });
@@ -177,12 +183,20 @@ export async function staffSelfCheckOut(userId: string, salonId: string, now = n
     if (punchTime <= new Date(last)) throw new AppError(400, "Checkout must be after your current check-in.", "INVALID_CHECKOUT");
     const activity = attendanceActivity(record, breaks, punchTime);
     punch = { staffId: _state.staff_id, date: _state.date, before: await snapshotDay(salonId, _state.staff_id, _state.date, client) };
+    const workedHours = activity.total_worked_seconds / 3600;
+    // A Half Day set at check-in stays; otherwise the day is judged again by hours worked, against this staff member's own shift.
+    let status = record.status;
+    if (status !== "half_day") {
+      status = await statusForPunch(salonId, _state.staff_id, _state.date, { checkIn: record.check_in, checkOut: punchTime.toISOString(), workedHours });
+      if (record.status === "late" && status === "present") status = "late";
+    }
     await client.query(`UPDATE attendance SET check_out = $2, hours_worked = $3,
       check_out_location = COALESCE($4, check_out_location),
       check_out_latitude = COALESCE($5, check_out_latitude),
       check_out_longitude = COALESCE($6, check_out_longitude),
+      status = $7,
       updated_at = NOW() WHERE id = $1`,
-      [record.id, punchTime.toISOString(), Number((activity.total_worked_seconds / 3600).toFixed(2)), position.location, position.latitude, position.longitude]);
+      [record.id, punchTime.toISOString(), Number(workedHours.toFixed(2)), position.location, position.latitude, position.longitude, status]);
   });
   const checkedOut = punch as { staffId: string; date: string; before: Snapshot | null | undefined } | null;
   if (checkedOut) await logPunch({ salonId, ...checkedOut, action: "check_out", source: "app", userId });

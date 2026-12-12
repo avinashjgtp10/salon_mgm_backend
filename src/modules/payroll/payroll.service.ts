@@ -3,6 +3,7 @@ import logger from "../../config/logger";
 import { AppError } from "../../middleware/error.middleware";
 import { staffWagesRepository } from "../staff/staffSettings.repository";
 import { attendanceService } from "../attendance/attendance.service";
+import { staffRequestsService } from "../staff-requests/staffRequests.service";
 import { commissionCalculationService } from "../commission/commissionCalculation.service";
 import { tipCalculationService } from "../tips/tipCalculation.service";
 import { emailService } from "../utils/email.service";
@@ -19,6 +20,7 @@ import {
     CreateSalaryAdvanceBody, SalaryAdvanceListQuery, UpdateSalaryAdvanceBody,
 } from "./payroll.types";
 import { amountInWords } from "../salon-client-invoices/amount-in-words.util";
+import { payableDays, salaryBase, attendanceBonusAmount, belowCommissionThreshold, type AttendanceDayCounts } from "./payroll.payableDays";
 
 type SalonBranding = { business_name: string; logo_url: string | null; email: string | null; phone: string | null; address: string | null; timezone: string | null; currency: string | null };
 
@@ -117,6 +119,58 @@ async function getHoursWorkedByStaff(salonId: string, startDate: string, endDate
     return hours;
 }
 
+// Days each staff member was rostered in the period, and how many of those were Absent / Half Day (approved-leave days are left out of
+// both: leave is paid). A date-specific schedule row beats the weekly one, and a day off is not a rostered day. Used for the
+// fixed-salary base pay (payroll.payableDays.ts), so payroll, the Attendance report and the auto-absent job all read the same rows.
+async function getAttendanceDayCounts(salonId: string, startDate: string, endDate: string): Promise<Map<string, AttendanceDayCounts>> {
+    // Unpaid leave (Phase 2) needs staff_leaves.unpaid_days; before that SQL has run the older, unpaid-free count is used.
+    try {
+        return await queryAttendanceDayCounts(salonId, startDate, endDate, true);
+    } catch (e: any) {
+        if (e?.code !== "42703" && e?.code !== "42P01") throw e;
+        return queryAttendanceDayCounts(salonId, startDate, endDate, false);
+    }
+}
+
+async function queryAttendanceDayCounts(salonId: string, startDate: string, endDate: string, withUnpaid: boolean): Promise<Map<string, AttendanceDayCounts>> {
+    // Unpaid approved leave, plus an unpaid salon holiday, come off the payable days like an absence (QA P1-14, P3-11).
+    const unpaidPart = withUnpaid
+        ? `(COALESCE((SELECT SUM(l.unpaid_days / GREATEST(1, (l.end_date::date - l.start_date::date + 1))) FROM staff_leaves l
+                     WHERE l.staff_id = s.id AND l.status = 'approved' AND days.day BETWEEN l.start_date::date AND l.end_date::date), 0)
+           + (SELECT COUNT(*) FROM salon_holidays h WHERE h.salon_id = s.salon_id AND h.date = days.day AND NOT h.is_paid))::float`
+        : `0::float`;
+    const holidayPart = withUnpaid ? `EXISTS (SELECT 1 FROM salon_holidays h WHERE h.salon_id = s.salon_id AND h.date = days.day)` : `false`;
+    const { rows } = await pool.query(
+        `WITH days AS (SELECT d::date AS day FROM generate_series($2::date, $3::date, interval '1 day') AS d),
+         roster AS (
+           SELECT s.id AS staff_id, days.day,
+                  EXISTS (SELECT 1 FROM staff_leaves l WHERE l.staff_id = s.id AND l.status = 'approved'
+                          AND days.day BETWEEN l.start_date::date AND l.end_date::date) AS on_leave,
+                  ${unpaidPart} AS unpaid_part,
+                  ${holidayPart} AS on_holiday
+           FROM staff s CROSS JOIN days
+           JOIN LATERAL (
+             SELECT ss.is_available, ss.start_time, ss.end_time FROM staff_schedules ss
+             WHERE ss.staff_id = s.id AND (ss.date = days.day OR (ss.date IS NULL AND ss.day_of_week = EXTRACT(DOW FROM days.day)))
+             ORDER BY ss.date NULLS LAST LIMIT 1
+           ) sh ON sh.is_available = true AND sh.start_time IS NOT NULL AND sh.end_time IS NOT NULL
+           WHERE s.salon_id = $1 AND s.is_active = true
+         )
+         SELECT r.staff_id,
+                COUNT(*)::int AS rostered_days,
+                COUNT(*) FILTER (WHERE a.status = 'absent' AND NOT r.on_leave AND NOT r.on_holiday)::int AS absent_days,
+                COUNT(*) FILTER (WHERE a.status = 'half_day' AND NOT r.on_leave AND NOT r.on_holiday)::int AS half_days,
+                (COUNT(*) FILTER (WHERE a.status IN ('present','late') AND NOT r.on_leave)
+                 + 0.5 * COUNT(*) FILTER (WHERE a.status = 'half_day' AND NOT r.on_leave))::float AS present_days,
+                COALESCE(SUM(r.unpaid_part) FILTER (WHERE r.on_leave OR r.on_holiday), 0)::float AS unpaid_leave_days
+         FROM roster r
+         LEFT JOIN attendance a ON a.salon_id = $1 AND a.staff_id = r.staff_id AND a.date = r.day
+         GROUP BY r.staff_id`,
+        [salonId, startDate, endDate]
+    );
+    return new Map(rows.map((r: any) => [String(r.staff_id), { rostered_days: Number(r.rostered_days), absent_days: Number(r.absent_days), half_days: Number(r.half_days), present_days: Number(r.present_days), unpaid_leave_days: Number(r.unpaid_leave_days) }]));
+}
+
 // "Rupees Three Hundred Sixty Two and Twenty Five Paise Only". The shared helper is Indian-rupee only,
 // so for any other currency the statement simply leaves the line out rather than print the wrong currency.
 function netPayInWords(amount: number, currency: string | null): string | null {
@@ -185,13 +239,17 @@ function dateOnly(value: unknown): string | null {
 
 export const payrollService = {
     async getStaffSummary(salonId: string, periodStart: string, periodEnd: string): Promise<StaffPayrollSummary[]> {
-        const [staffRows, commissionByStaff, tipsByStaff, entries, hoursByStaff] = await Promise.all([
+        const [staffRows, commissionByStaff, tipsByStaff, entries, hoursByStaff, dayCounts, attSettings] = await Promise.all([
             getActiveStaffForSalon(salonId),
             getCommissionByCategoryForSalon(salonId, periodStart, periodEnd),
             tipCalculationService.getEarnedBySalon(salonId, periodStart, periodEnd),
             payrollEntryRepository.listForPeriod(salonId, periodStart, periodEnd),
             getHoursWorkedByStaff(salonId, periodStart, periodEnd),
+            getAttendanceDayCounts(salonId, periodStart, periodEnd),
+            attendanceService.getSettings(salonId),
         ]);
+        const bonusSetting = Number(attSettings.attendance_bonus ?? 0);
+        const thresholdDays = Number(attSettings.commission_threshold_days ?? 0);
 
         const tipsMap = new Map(tipsByStaff.map((t) => [t.staff_id, t]));
         const entryMap = new Map(entries.map((e) => [e.staff_id, e]));
@@ -222,24 +280,31 @@ export const payrollService = {
             const isHourly = wage?.compensation_type === "hourly";
             const hourlyRate = isHourly ? Number(wage?.hourly_rate ?? 0) : null;
             const hoursWorked = isHourly ? Math.round((hoursByStaff.get(staff.id) ?? 0) * 100) / 100 : null;
+            // A fixed salary is cut for the days the person was rostered but absent (half a day for a half day). No roster, or no
+            // absences, means the full salary as before.
+            const days = !isHourly ? dayCounts.get(String(staff.id)) : undefined;
             const calculatedBase = isHourly
                 ? Math.round((hoursWorked ?? 0) * (hourlyRate ?? 0) * 100) / 100
-                : Number(wage?.salary_amount ?? 0);
+                : salaryBase(Number(wage?.salary_amount ?? 0), days);
             const baseSalary = Number(entry?.base_salary && entry.base_salary > 0 ? entry.base_salary : calculatedBase);
             // commission/tips columns on payroll_entries hold a manual
             // adjustment override once one has been made (see
             // payroll.repository.updateField's comment) — otherwise the
             // live calculated total is authoritative, matching the plan's
             // "re-fetch live totals at pay time" requirement.
-            const commissionTotal = Number(entry && entry.commission > 0 ? entry.commission : commission.total);
+            // Owner's minimum-days rule: below it the live commission is held back (a manual commission adjustment still wins).
+            const commissionHeld = !(entry && entry.commission > 0) && belowCommissionThreshold(thresholdDays, days);
+            const commissionTotal = commissionHeld ? 0 : Number(entry && entry.commission > 0 ? entry.commission : commission.total);
             const tipsTotal = Number(entry && entry.tips > 0 ? entry.tips : (tips?.total_tips ?? 0));
             const bonus = Number(entry?.bonus ?? 0);
+            // Automatic clean-attendance bonus, kept separate from the manual bonus so an adjustment never hides or doubles it.
+            const attendanceBonus = !isHourly ? attendanceBonusAmount(bonusSetting, days) : 0;
             const deductions = Number(entry?.deductions ?? 0);
             const otherEarning = Number(entry?.other_earning ?? 0);
             // payroll_entries.salary_advance holds a manual adjustment override once
             // one has been made; otherwise the recorded advances total applies.
             const advance = Number(entry && entry.salary_advance > 0 ? entry.salary_advance : advanceTotal);
-            const netSalary = baseSalary + commissionTotal + tipsTotal + bonus + otherEarning - deductions - advance;
+            const netSalary = baseSalary + commissionTotal + tipsTotal + bonus + attendanceBonus + otherEarning - deductions - advance;
 
             const adjustments = entry ? await payrollAdjustmentRepository.listByEntry(entry.id) : [];
 
@@ -254,6 +319,14 @@ export const payrollService = {
                 compensation_type: wage?.compensation_type ?? "none",
                 hourly_rate: hourlyRate,
                 hours_worked: hoursWorked,
+                rostered_days: days ? days.rostered_days : null,
+                absent_days: days ? days.absent_days : null,
+                half_days: days ? days.half_days : null,
+                payable_days: days ? payableDays(days) : null,
+                unpaid_leave_days: days ? (days.unpaid_leave_days ?? 0) : null,
+                present_days: days && days.present_days !== undefined ? days.present_days : null,
+                attendance_bonus: attendanceBonus,
+                commission_note: commissionHeld ? `Below ${thresholdDays} days` : null,
                 commission_by_category: { services: commission.services, products: commission.products, memberships: commission.memberships, packages: commission.packages, other: commission.other },
                 commission_total: commissionTotal,
                 tips_total: tipsTotal,
@@ -338,6 +411,14 @@ export const payrollService = {
         if (!summary) throw new AppError(404, "Staff member not found for this salon", "NOT_FOUND");
         if (summary.status === "paid") {
             throw new AppError(409, "This payroll period has already been paid", "ALREADY_PAID");
+        }
+
+        // Payroll checklist (QA P2-20): a leave request or correction still waiting in this period blocks Pay until it is decided or skipped.
+        if (!body.skip_pending_checks) {
+            const waiting = await staffRequestsService.pendingForPayroll(salonId, body.period_start, body.period_end, staffId).catch(() => []);
+            if (waiting.length) {
+                throw new AppError(409, `${waiting.length} request${waiting.length === 1 ? " is" : "s are"} still waiting for this period. Decide ${waiting.length === 1 ? "it" : "them"} first, or skip.`, "PENDING_REQUESTS");
+            }
         }
 
         const entry = await payrollEntryRepository.ensureForPeriod(salonId, staffId, body.period_start, body.period_end);
@@ -511,7 +592,8 @@ export const payrollService = {
         const mine = attendance.records.filter((r) => r.staff_id === staffId);
         const onLeave = (r: (typeof mine)[number]) => r.on_approved_leave === true;
         const att = {
-            scheduled_days: Number(schedRows[0]?.n ?? 0),
+            // Same rostered-day count payroll uses for base pay, so the statement, slip and Attendance report agree.
+            scheduled_days: summary.rostered_days ?? Number(schedRows[0]?.n ?? 0),
             working_days: mine.filter((r) => !onLeave(r) && (r.status === "present" || r.status === "late")).length,
             half_days: mine.filter((r) => !onLeave(r) && r.status === "half_day").length,
             leave_days: mine.filter(onLeave).length,

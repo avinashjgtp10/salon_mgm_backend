@@ -8,6 +8,7 @@ export type Attendance = Partial<ReturnType<typeof attendanceActivity>> & {
     staff_id: string;
     date: string;            // YYYY-MM-DD
     status: AttendanceStatus;
+    edited?: boolean;          // true when an owner or approved correction changed the punches
     check_in: string | null;   // ISO timestamp
     check_in_location: string | null;
     check_out_location: string | null;

@@ -22,6 +22,7 @@ import { loadStaffPresence } from "./attendance.presence";
 import { distanceInMetres, getSalonPosition, toCoordinate, type Position } from "./attendance.distance";
 import { logPunch, snapshotDay, type PunchSource } from "./attendance.undo";
 import { shiftWindow, zonedInstant } from "./staffAttendance.rules";
+import { calcStatus } from "./attendance.status";
 import { getIO, salonRoom, salonStaffRoom } from "../../config/socket";
 import { getSalonDateLocale } from "../../config/currency";
 import { salonTranslator } from "../../config/i18n";
@@ -38,39 +39,34 @@ async function todayInSalon(salonId: string): Promise<string> {
     return new Date().toLocaleDateString("en-CA", { timeZone: await getSalonTimezone(salonId) }); // YYYY-MM-DD
 }
 
-function parseTimeToMinutes(hhmm: string): number {
-    const [h, m] = hhmm.split(":").map(Number);
-    return h * 60 + m;
-}
-
 function hoursFromTimestamps(checkIn: string, checkOut: string): number {
     const diff = new Date(checkOut).getTime() - new Date(checkIn).getTime();
     return Math.max(0, parseFloat((diff / 3_600_000).toFixed(2)));
 }
 
-function calcStatus(
-    checkIn: string,
-    checkOut: string | null,
-    settings: AttendanceSettings,
-    workedHours?: number
-): AttendanceStatus {
-    const checkInDate = new Date(checkIn);
-    const checkInMinutes = checkInDate.getUTCHours() * 60 + checkInDate.getUTCMinutes();
-    const shiftStartMinutes = parseTimeToMinutes(settings.shift_start);
-    const isLate = checkInMinutes > shiftStartMinutes + settings.grace_minutes;
-
-    if (!checkOut) {
-        return isLate ? "late" : "present";
-    }
-
-    const hours = workedHours ?? hoursFromTimestamps(checkIn, checkOut);
-
-    if (hours < settings.min_half_day_hours) return "absent";
-    if (hours < settings.min_full_day_hours) return "half_day";
-    return isLate ? "late" : "present";
+// The instant this staff member's shift starts on `date`, in the SALON's time zone (never UTC, never the server's zone).
+// Their own assigned shift wins; with no schedule row at all the salon-wide shift_start is used. A scheduled day off (or a shift
+// with no start) has nothing to be late for, so it returns null.
+export async function resolveShiftStart(salonId: string, staffId: string, date: string, settings?: AttendanceSettings): Promise<Date | null> {
+    const tz = await getSalonTimezone(salonId);
+    const shift = await attendanceRepository.findAssignedShift(staffId, date);
+    if (shift) return shift.is_available && shift.start_time ? zonedInstant(date, shift.start_time.slice(0, 5), tz) : null;
+    const s = settings ?? await attendanceService.getSettings(salonId);
+    return zonedInstant(date, String(s.shift_start).slice(0, 5), tz);
 }
 
-const VALID_STATUSES: AttendanceStatus[] = ["present", "absent", "half_day", "late", "on_leave"];
+// The ONE way a status is decided on the server. A status sent by a client is never used: web, staff app and device punches
+// all go through here, so the same times always give the same result.
+export async function statusForPunch(
+    salonId: string,
+    staffId: string,
+    date: string,
+    punch: { checkIn: string; checkOut?: string | null; workedHours?: number },
+): Promise<AttendanceStatus> {
+    const settings = await attendanceService.getSettings(salonId);
+    const shiftStart = await resolveShiftStart(salonId, staffId, date, settings);
+    return calcStatus({ ...punch, shiftStart, settings, staffId });
+}
 
 function salonClock(timestamp: string, timeZone: string) {
     const offsetMs = salonWallClockAt(new Date(timestamp), timeZone).getTime() - new Date(timestamp).getTime();
@@ -361,7 +357,7 @@ export const attendanceService = {
     // ── Check In ──────────────────────────────────────────────────────────────
 
     async checkIn(salonId: string, body: CheckInBody, userId?: string): Promise<Attendance> {
-        const { staff_id, check_in, status: clientStatus, note, location } = body;
+        const { staff_id, check_in, note, location } = body;
         const checkInTs = check_in || new Date().toISOString();
         const date = new Date(checkInTs).toLocaleDateString("en-CA", { timeZone: await getSalonTimezone(salonId) });
         const existing = await attendanceRepository.findByStaffAndDate(staff_id, date);
@@ -372,18 +368,9 @@ export const attendanceService = {
         const onLeave = await attendanceRepository.hasApprovedLeave(staff_id, date);
         if (onLeave) throw new AppError(400, "Staff member is on approved leave today", "ON_LEAVE");
 
-        // The owner's Half Day Rule (configured in Settings) is evaluated on the
-        // frontend against the staff's shift start time, so a caller-supplied
-        // status takes priority here. Callers that can't compute it themselves
-        // (e.g. biometric device push) omit it and fall back to the shift/grace
-        // based calculation below.
-        let status: AttendanceStatus;
-        if (clientStatus && VALID_STATUSES.includes(clientStatus)) {
-            status = clientStatus;
-        } else {
-            const settings = await attendanceService.getSettings(salonId);
-            status = calcStatus(checkInTs, null, settings);
-        }
+        // The server decides the status itself (own shift, salon time zone, grace and the owner's Half Day Rule). A status in the
+        // request body is ignored, so every channel gives the same result for the same punch.
+        const status = await statusForPunch(salonId, staff_id, date, { checkIn: checkInTs });
 
         const before = await snapshotDay(salonId, staff_id, date);
         const record = await attendanceRepository.upsertCheckIn({
@@ -417,8 +404,8 @@ export const attendanceService = {
         // silently flip it back to present/absent once check-out is recorded.
         let status: AttendanceStatus = existing.status;
         if (status !== "half_day") {
-            const settings = await attendanceService.getSettings(salonId);
-            status = calcStatus(existing.check_in, checkOutTs, settings, hours);
+            // Worked out again from THIS staff member's own shift (not the salon-wide one), so an on-time evening shift stays Present.
+            status = await statusForPunch(salonId, staff_id, date, { checkIn: existing.check_in, checkOut: checkOutTs, workedHours: hours });
             // A Late mark given at check-in (manually or by rule) is kept; only too few hours can still turn the day into half day / absent.
             if (existing.status === "late" && status === "present") status = "late";
         }
@@ -488,8 +475,7 @@ export const attendanceService = {
         const hours = attendanceActivity(existing, breaksAfter, new Date(checkOutTs)).total_worked_seconds / 3600;
         let status: AttendanceStatus = existing.status;
         if (status !== "half_day") {
-            const settings = await attendanceService.getSettings(salonId);
-            status = calcStatus(existing.check_in, checkOutTs, settings, hours);
+            status = await statusForPunch(salonId, existing.staff_id, String(existing.date).slice(0, 10), { checkIn: existing.check_in, checkOut: checkOutTs, workedHours: hours });
             if (existing.status === "late" && status === "present") status = "late";
         }
         const day = String(existing.date).slice(0, 10);
@@ -545,8 +531,7 @@ export const attendanceService = {
                 void notifyAttendancePunch(record, "in");
                 return logged(record, "check_in");
             }
-            const settings = await attendanceService.getSettings(salonId);
-            const status = calcStatus(ts, null, settings);
+            const status = await statusForPunch(salonId, staff_id, date, { checkIn: ts });
             const record = await attendanceRepository.upsertCheckIn({ salonId, staffId: staff_id, date, checkIn: ts, status, source });
             void notifyAttendancePunch(record, "in");
             return logged(record, "check_in");
@@ -563,10 +548,9 @@ export const attendanceService = {
             return logged(record, "check_out");
         }
 
-        const settings = await attendanceService.getSettings(salonId);
         if (existing.active_break) throw new AppError(409, "Finish the break before checkout", "ON_BREAK");
         const hours = attendanceActivity(existing, existing.breaks, new Date(ts)).total_worked_seconds / 3600;
-        const status = calcStatus(existing.check_in, ts, settings, hours);
+        const status = await statusForPunch(salonId, staff_id, date, { checkIn: existing.check_in, checkOut: ts, workedHours: hours });
         const record = await attendanceRepository.upsertCheckOut({
             salonId, staffId: staff_id, date, checkOut: ts, status, hoursWorked: hours,
         });
@@ -596,7 +580,7 @@ export const attendanceService = {
 
     // ── Edit existing record ──────────────────────────────────────────────────
 
-    async updateRecord(id: string, patch: UpdateAttendanceBody, editor: string, team: boolean): Promise<Attendance> {
+    async updateRecord(id: string, patch: UpdateAttendanceBody, editor: string, team: boolean, audit?: { reason?: string | null; via?: string }): Promise<Attendance> {
         const existing = await attendanceRepository.findById(id);
         if (!existing) throw new AppError(404, "Attendance record not found", "NOT_FOUND");
         // The web Edit dialog always resends the current punches at minute
@@ -628,11 +612,10 @@ export const attendanceService = {
         // Day Rule) status. Punch edits are refused above when breaks exist, so
         // gross hours equal worked hours here.
         if (patch.status === undefined && (checkInChanged || checkOutChanged) && checkIn && checkOut) {
-            const settings = await attendanceService.getSettings(existing.salon_id);
             const netHours = hoursFromTimestamps(checkIn, checkOut) - (existing.total_break_seconds ?? 0) / 3600;
-            finalPatch.status = calcStatus(checkIn, checkOut, settings, netHours);
+            finalPatch.status = await statusForPunch(existing.salon_id, existing.staff_id, String(existing.date).slice(0, 10), { checkIn, checkOut, workedHours: netHours });
         }
-        const saved = await attendanceRepository.updateById(existing, finalPatch, editor, team);
+        const saved = await attendanceRepository.updateById(existing, finalPatch, editor, team, audit);
         emitAttendanceUpdated(existing.salon_id);
         return saved;
     },

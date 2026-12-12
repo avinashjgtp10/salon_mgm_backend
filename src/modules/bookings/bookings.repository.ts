@@ -1,3 +1,4 @@
+import { staffOnLeave } from "../staff-requests/leaveBlock";
 import pool from "../../config/database";
 import { getSalonTimezone, DEFAULT_SALON_TIMEZONE } from "../../config/salonTimezone";
 import { digitalMenuRepository } from "../digital-menu/digital-menu.repository";
@@ -594,7 +595,12 @@ export const bookingsRepository = {
              ORDER BY staff_id, date NULLS LAST`,
             [staffIds, dateStr, dayOfWeek]
         );
-        return rows;
+        // Approved full-day leave makes the staff member unavailable that day (QA P2-06), same as an explicit day off.
+        const onLeave = new Set(await staffOnLeave(staffIds, dateStr));
+        if (!onLeave.size) return rows;
+        const kept = rows.filter((r) => !onLeave.has(String(r.staff_id)));
+        for (const id of onLeave) kept.push({ staff_id: id, is_available: false, start_time: null, end_time: null, breaks: null });
+        return kept;
     },
 
     async findMarketplaceDayHours(salonId: string, dayOfWeek: number) {

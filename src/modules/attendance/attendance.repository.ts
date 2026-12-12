@@ -169,7 +169,8 @@ export const attendanceRepository = {
         const { rows } = await pool.query(
             `SELECT a.*,
                     TRIM(CONCAT(st.first_name, ' ', COALESCE(st.last_name, ''))) AS staff_name,
-                    COALESCE(st.designation, '') AS staff_role
+                    COALESCE(st.designation, '') AS staff_role,
+                    EXISTS (SELECT 1 FROM attendance_time_edits te WHERE te.attendance_id = a.id) AS edited
              FROM attendance a
              JOIN staff st ON st.id = a.staff_id
              WHERE a.staff_id = $1 AND a.date = $2::date`,
@@ -274,7 +275,8 @@ export const attendanceRepository = {
         const { rows } = await pool.query(
             `SELECT a.*,
                     TRIM(CONCAT(st.first_name, ' ', COALESCE(st.last_name, ''))) AS staff_name,
-                    COALESCE(st.designation, '') AS staff_role
+                    COALESCE(st.designation, '') AS staff_role,
+                    EXISTS (SELECT 1 FROM attendance_time_edits te WHERE te.attendance_id = a.id) AS edited
              FROM attendance a
              JOIN staff st ON st.id = a.staff_id
              WHERE a.id = $1`,
@@ -289,7 +291,8 @@ export const attendanceRepository = {
         const { rows } = await safeQuery(() => pool.query(
             `SELECT a.*,
                     TRIM(CONCAT(st.first_name, ' ', COALESCE(st.last_name, ''))) AS staff_name,
-                    COALESCE(st.designation, '') AS staff_role
+                    COALESCE(st.designation, '') AS staff_role,
+                    EXISTS (SELECT 1 FROM attendance_time_edits te WHERE te.attendance_id = a.id) AS edited
              FROM attendance a
              JOIN staff st ON st.id = a.staff_id
              WHERE a.salon_id = $1 AND a.date = $2::date
@@ -306,7 +309,8 @@ export const attendanceRepository = {
         const { rows } = await pool.query(
             `SELECT a.*,
                     TRIM(CONCAT(st.first_name, ' ', COALESCE(st.last_name, ''))) AS staff_name,
-                    COALESCE(st.designation, '') AS staff_role
+                    COALESCE(st.designation, '') AS staff_role,
+                    EXISTS (SELECT 1 FROM attendance_time_edits te WHERE te.attendance_id = a.id) AS edited
              FROM attendance a
              JOIN staff st ON st.id = a.staff_id
              WHERE a.salon_id = $1
@@ -323,7 +327,8 @@ export const attendanceRepository = {
         const { rows } = await pool.query(
             `SELECT a.*,
                     TRIM(CONCAT(st.first_name, ' ', COALESCE(st.last_name, ''))) AS staff_name,
-                    COALESCE(st.designation, '') AS staff_role
+                    COALESCE(st.designation, '') AS staff_role,
+                    EXISTS (SELECT 1 FROM attendance_time_edits te WHERE te.attendance_id = a.id) AS edited
              FROM attendance a
              JOIN staff st ON st.id = a.staff_id
              WHERE a.salon_id = $1
@@ -493,7 +498,7 @@ export const attendanceRepository = {
         return rows[0];
     },
 
-    async updateById(existing: Attendance, patch: UpdateAttendanceBody, editor: string, team: boolean): Promise<Attendance> {
+    async updateById(existing: Attendance, patch: UpdateAttendanceBody, editor: string, team: boolean, audit?: { reason?: string | null; via?: string }): Promise<Attendance> {
         const keys = Object.keys(patch) as (keyof UpdateAttendanceBody)[];
         if (!keys.length) return existing;
         const client = await pool.connect();
@@ -519,8 +524,8 @@ export const attendanceRepository = {
                 "UPDATE attendance SET " + assignments.join(", ") + ", updated_at=now() WHERE id=$1 RETURNING *",
                 values);
             if (moved) await client.query(
-                "INSERT INTO attendance_time_edits (salon_id, attendance_id, editor_id, old_in, new_in, old_out, new_out) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-                [existing.salon_id, existing.id, editor, before.check_in, saved.check_in, before.check_out, saved.check_out]);
+                "INSERT INTO attendance_time_edits (salon_id, attendance_id, editor_id, old_in, new_in, old_out, new_out, reason, via) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                [existing.salon_id, existing.id, editor, before.check_in, saved.check_in, before.check_out, saved.check_out, audit?.reason ?? null, audit?.via ?? "owner"]);
             await client.query("COMMIT");
             return saved;
         } catch (error) {

@@ -52,6 +52,7 @@ export function buildPayrollReceiptHtml(params: {
         { label: "Commission", basis: "—", amount: summary.commission_total },
         { label: "Tips", basis: "—", amount: summary.tips_total },
         { label: "Bonus", basis: "—", amount: summary.bonus },
+        ...(summary.attendance_bonus > 0 ? [{ label: "Attendance Bonus", basis: "No absence", amount: summary.attendance_bonus }] : []),
         { label: "Other Earnings", basis: "—", amount: summary.other_earning },
     ];
     const deductions = [

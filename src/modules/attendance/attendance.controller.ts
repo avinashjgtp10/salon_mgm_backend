@@ -255,7 +255,9 @@ export const attendanceController = {
                 await assertStaffScope(req, existing.staff_id);
                 if (req.body.status !== undefined) throw new AppError(403, "Status editing requires attendance permission", "FORBIDDEN");
             }
-            const record = await attendanceService.updateRecord(id, req.body as UpdateAttendanceBody, req.user!.userId, team);
+            const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 500) : "";
+            const { reason: _ignored, ...patchBody } = (req.body ?? {}) as UpdateAttendanceBody & { reason?: string };
+            const record = await attendanceService.updateRecord(id, patchBody as UpdateAttendanceBody, req.user!.userId, team, { reason: reason || null, via: "owner" });
             return sendSuccess(res, 200, record, "Attendance updated");
         } catch (err) { return next(err); }
     },

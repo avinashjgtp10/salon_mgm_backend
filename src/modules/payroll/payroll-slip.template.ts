@@ -38,13 +38,29 @@ export function buildPayrollSlipHtml(params: {
         summary.commission_by_category.memberships > 0 ? row("Membership Commission", `+${fmt(summary.commission_by_category.memberships)}`, false, "#15803d") : "",
         summary.commission_by_category.packages > 0 ? row("Package Commission", `+${fmt(summary.commission_by_category.packages)}`, false, "#15803d") : "",
         summary.commission_by_category.other > 0 ? row("Other Commission", `+${fmt(summary.commission_by_category.other)}`, false, "#15803d") : "",
+        summary.commission_note ? row(`Commission (${summary.commission_note})`, fmt(0), false, "#6b7280") : "",
         summary.tips_total > 0 ? row("Tips", `+${fmt(summary.tips_total)}`, false, "#15803d") : "",
         summary.bonus > 0 ? row("Bonus", `+${fmt(summary.bonus)}`, false, "#15803d") : "",
+        summary.attendance_bonus > 0 ? row("Attendance Bonus (No Absence)", `+${fmt(summary.attendance_bonus)}`, false, "#15803d") : "",
         summary.other_earning > 0 ? row("Other Earnings", `+${fmt(summary.other_earning)}`, false, "#15803d") : "",
         summary.salary_advance > 0 ? row("Salary Advance", `−${fmt(summary.salary_advance)}`, false, "#dc2626") : "",
         summary.deductions > 0 ? row("Deductions", `−${fmt(summary.deductions)}`, false, "#dc2626") : "",
         row("Net Salary", fmt(summary.net_salary), true),
     ].filter(Boolean).join("");
+
+    // Attendance for the period (QA plan P1-20), from the same counts that set the base pay. Shown for fixed-salary staff with a roster.
+    const num = (n: number) => String(Math.round(n * 100) / 100);
+    const attendanceBlock = summary.rostered_days != null && summary.rostered_days > 0
+        ? `<div class="doc-title" style="font-size:14px">Attendance</div>
+  <table>${[
+            row("Scheduled Days", num(summary.rostered_days)),
+            row("Days Worked", num(summary.present_days ?? 0)),
+            row("Absent Days", num(summary.absent_days ?? 0)),
+            row("Half Days", num(summary.half_days ?? 0)),
+            (summary.unpaid_leave_days ?? 0) > 0 ? row("Unpaid Leave Days", num(summary.unpaid_leave_days ?? 0)) : "",
+            row("Payable Days", num(summary.payable_days ?? summary.rostered_days), true),
+        ].join("")}</table>`
+        : "";
 
     const logoSrc = pdfLogoUrl(salon.logo_url);
     const logoBlock = logoSrc
@@ -105,6 +121,7 @@ export function buildPayrollSlipHtml(params: {
   </div>
 
   <table>${rows}</table>
+  ${attendanceBlock}
   <div class="footer">This is a computer-generated salary slip. No signature required.</div>
 </div>
 </body>

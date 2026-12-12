@@ -14,6 +14,7 @@ const repo = {
     findById: jest.fn(),
     getSettings: jest.fn(async () => null),
     hasApprovedLeave: jest.fn(async () => false),
+    findAssignedShift: jest.fn(async () => null),
     upsertCheckIn: jest.fn(async (p: any) => ({ id: "new", ...p })),
     upsertCheckOut: jest.fn(async (p: any) => ({ id: "old", ...p })),
 };

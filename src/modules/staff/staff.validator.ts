@@ -407,8 +407,10 @@ export const validateCreateStaffLeave = (
         if (!b.end_date || !isOptionalISODate(b.end_date))
             throw new AppError(400, "end_date is required and must be a valid date (YYYY-MM-DD)", "VALIDATION_ERROR");
 
-        if (!isNonEmptyString(b.leave_type))
-            throw new AppError(400, "leave_type is required and must be a non-empty string", "VALIDATION_ERROR");
+        // Free-text leave types are refused (QA P2-12). Real leave goes through /staff-requests with a leave_type_id;
+        // only the two markers the Scheduled Shifts page writes for time off and days off are still accepted here.
+        if (b.leave_type !== "timeoff" && b.leave_type !== "dayoff")
+            throw new AppError(400, "Use leave_type_id with /staff-requests to add leave; free-text leave_type is not accepted", "VALIDATION_ERROR");
 
         if (!isOptionalString(b.status))
             throw new AppError(400, "status must be a string", "VALIDATION_ERROR");

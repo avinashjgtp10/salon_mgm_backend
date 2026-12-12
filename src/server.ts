@@ -13,6 +13,8 @@ import { startWaLimitSyncScheduler, stopWaLimitSyncScheduler } from './modules/m
 import { startWaPricingSyncScheduler, stopWaPricingSyncScheduler } from './modules/marketing/whatsapp/pricing/wa-pricing-sync.scheduler'
 import { startUpkeepReminderScheduler } from './modules/upkeep/upkeep.reminders'
 import { startAttendanceReminderScheduler, stopAttendanceReminderScheduler } from './modules/attendance/staffAttendance.scheduler'
+import { startAutoAbsentScheduler, stopAutoAbsentScheduler } from './modules/attendance/staffAttendance.autoAbsent'
+import { startRequestReminderScheduler, stopRequestReminderScheduler } from './modules/staff-requests/staffRequests.scheduler'
 import { startFestivalReminderScheduler, stopFestivalReminderScheduler } from './modules/festivals/festival-reminder.scheduler'
 import { startReceptionistFollowUpScheduler, stopReceptionistFollowUpScheduler } from './modules/wa-receptionist/receptionist.followup'
 import { startCallbackDeadlineScheduler, stopCallbackDeadlineScheduler } from './modules/support/support.callbackScheduler'
@@ -69,6 +71,9 @@ httpServer.listen(PORT, () => {
   // Auto-flip overdue unpaid appointments to no-show
   startNoShowScheduler()
   startAttendanceReminderScheduler()
+  // Marks a rostered no-show as Absent once their shift has ended (hourly, safe to repeat)
+  startAutoAbsentScheduler()
+  startRequestReminderScheduler()
   startUpkeepReminderScheduler()
   // Upcoming-festival reminders to each salon owner (in-app bell, once per festival)
   startFestivalReminderScheduler()
@@ -123,6 +128,8 @@ process.on('SIGTERM', () => {
   stopWaPricingSyncScheduler()
   stopNoShowScheduler()
   stopAttendanceReminderScheduler()
+  stopAutoAbsentScheduler()
+  stopRequestReminderScheduler()
   stopFestivalReminderScheduler()
   stopReceptionistFollowUpScheduler()
   stopCallbackDeadlineScheduler()

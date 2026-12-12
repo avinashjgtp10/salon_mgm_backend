@@ -1,3 +1,4 @@
+import { isSalonHoliday } from "../staff-requests/leaveBlock";
 import { findCustomBookingUrl, withBookingParams } from "../link-builder/custom-booking-url";
 import crypto from "crypto";
 import { AppError } from "../../middleware/error.middleware";
@@ -284,6 +285,9 @@ async function getStaffWindowsForDate(
     dateStr: string
 ): Promise<{ windowByStaff: Map<string, { open: number; close: number; breaks: BreakRange[] }>; stepMin: number }> {
     const dayOfWeek = new Date(`${dateStr}T00:00:00Z`).getUTCDay();
+
+    // A salon holiday closes the day: nobody is bookable (QA P3-11).
+    if (await isSalonHoliday(salonId, dateStr)) return { windowByStaff: new Map(), stepMin: DEFAULT_SLOT_INTERVAL_MINUTES };
 
     const [scheduleRows, marketplaceDayHours] = await Promise.all([
         bookingsRepository.findStaffScheduleForDate(staffIds, dateStr, dayOfWeek),
